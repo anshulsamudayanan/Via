@@ -32,10 +32,12 @@ interface Props {
   className?: string;
   /** Finding regions and components/nets to highlight (e.g. the selected finding). */
   highlight?: Highlight;
+  /** Just the board and its zoom controls, without the layers and components panel (small embedded views). */
+  compact?: boolean;
 }
 
 /** Loads the parsed design (in a Web Worker when available) and renders the interactive viewer. */
-export function BoardViewer({ designId, revisionId, designName, expandHref, className, highlight }: Props) {
+export function BoardViewer({ designId, revisionId, designName, expandHref, className, highlight, compact }: Props) {
   const client = useApi();
   const board = useAsync((s) => loadBoard(client, designId, revisionId, s), [client, designId, revisionId]);
 
@@ -56,6 +58,7 @@ export function BoardViewer({ designId, revisionId, designName, expandHref, clas
       expandHref={expandHref}
       className={className}
       highlight={highlight ?? EMPTY_HIGHLIGHT}
+      compact={compact}
     />
   );
 }
@@ -74,12 +77,14 @@ function ViewerCanvas({
   expandHref,
   className,
   highlight,
+  compact,
 }: {
   board: LoadedBoard;
   designName: string;
   expandHref?: string;
   className?: string;
   highlight: Highlight;
+  compact?: boolean;
 }) {
   const model = board.model;
   const theme = useTheme();
@@ -248,8 +253,12 @@ function ViewerCanvas({
   }, [setViewport]);
 
   useEffect(() => () => {
+    // Reset the refs too: React Strict Mode (dev) runs this cleanup and then keeps the component, and a stale
+    // frame id would stop every later draw from being scheduled.
     if (frameRef.current !== null) window.cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
     if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+    idleTimerRef.current = null;
   }, []);
 
   const zoomBy = (factor: number) => {
@@ -387,7 +396,7 @@ function ViewerCanvas({
         </div>
         {selected ? <SelectionPanel component={selected} onClose={() => select(null)} /> : null}
       </div>
-      <aside className="flex max-h-[45vh] w-full shrink-0 flex-col border-t border-border lg:max-h-none lg:w-72 lg:border-t-0 lg:border-l">
+      {compact ? null : <aside className="flex max-h-[45vh] w-full shrink-0 flex-col border-t border-border lg:max-h-none lg:w-72 lg:border-t-0 lg:border-l">
         <div role="tablist" aria-label="Viewer panels" className="flex border-b border-border">
           {(["layers", "components"] as const).map((p) => (
             <button
@@ -411,7 +420,7 @@ function ViewerCanvas({
             <ComponentsPanel model={model} selected={selected} onSelect={(c) => select(c, true)} />
           )}
         </div>
-      </aside>
+      </aside>}
     </div>
   );
 }

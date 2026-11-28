@@ -7,34 +7,35 @@ import Link from "next/link";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { useApi } from "@/components/api-context";
+import { FindingGroupsList } from "@/components/analysis/finding-groups-list";
+import { FindingSheet } from "@/components/analysis/finding-sheet";
+import { SeverityCards } from "@/components/analysis/severity-cards";
 import { PageHeader } from "@/components/app-shell";
 import { errorMessage } from "@/lib/errors";
-import { SEVERITIES, severityTone, SOURCE_LABEL, VERIFICATION_LABEL } from "@/lib/findings";
+import { SEVERITIES, severityTone } from "@/lib/findings";
 import { formatDateTime, relativeTime } from "@/lib/format";
 import { useAsync } from "@/lib/use-async";
 import { pick, useUrlParams } from "@/lib/use-url-params";
 
 const PAGE_SIZE = 25;
+/** Findings are grouped by rule on the page, so fetch enough of them for groups to be meaningful. */
+const FINDINGS_PAGE_SIZE = 100;
 const VIEWS = ["findings", "runs"] as const;
 const FINDING_STATUSES = ["open", "reviewed", "dismissed", "all"] as const;
 const RUN_STATUSES = ["all", "succeeded", "failed", "running", "queued"] as const;
 const ACTIVE_RUN = new Set(["queued", "running"]);
 
-function findingHref(f: FindingListItem) {
-  return `/projects/${f.project.id}/designs/${f.design.id}?tab=analysis&revision=${f.revision_id}&finding=${f.id}`;
-}
-
-function Pager({ page, total, shown, onPage }: { page: number; total: number; shown: number; onPage: (p: number) => void }) {
+function Pager({ page, total, shown, onPage, size = PAGE_SIZE }: { page: number; total: number; shown: number; onPage: (p: number) => void; size?: number }) {
   return (
     <>
       <span className="tabular-nums">
-        {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + shown} of {total}
+        {page * size + 1}–{page * size + shown} of {total}
       </span>
       <div className="flex gap-1">
         <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => onPage(page - 1)} aria-label="Previous page">
           <ChevronLeft />
         </Button>
-        <Button size="sm" variant="ghost" disabled={(page + 1) * PAGE_SIZE >= total} onClick={() => onPage(page + 1)} aria-label="Next page">
+        <Button size="sm" variant="ghost" disabled={(page + 1) * size >= total} onClick={() => onPage(page + 1)} aria-label="Next page">
           <ChevronRight />
         </Button>
       </div>
@@ -114,47 +115,20 @@ function FindingsView() {
       client.analysis.browseFindings(
         {
           severity: severity || undefined, status, q: q || undefined, project_id: projectId || undefined, include_archived: archived,
-          limit: PAGE_SIZE, offset: page * PAGE_SIZE,
+          limit: FINDINGS_PAGE_SIZE, offset: page * FINDINGS_PAGE_SIZE,
         },
         s,
       ),
     [client, severity, status, q, projectId, archived, page],
   );
   const data = result.data;
+  const [opened, setOpened] = useState<FindingListItem | null>(null);
 
   return (
     <>
-      <div role="group" aria-label="Filter by severity" className="mb-3 grid grid-cols-3 overflow-hidden rounded-lg border border-border bg-surface sm:grid-cols-5">
-        {SEVERITIES.map((s, i) => {
-          const active = severity === s;
-          return (
-            <button
-              key={s}
-              type="button"
-              aria-pressed={active}
-              onClick={() => update({ severity: active ? null : s })}
-              className={cn(
-                "flex flex-col items-start gap-0.5 border-border px-4 py-2.5 text-left transition-colors duration-100 hover:bg-surface-hover",
-                i > 0 && "border-l",
-                i === 3 && "max-sm:border-l-0 max-sm:border-t",
-                i === 4 && "max-sm:border-t",
-                active && "bg-accent-soft hover:bg-accent-soft",
-              )}
-            >
-              <span className="flex items-center gap-1.5 text-xs capitalize text-muted">
-                <Badge tone={severityTone(s)} className="px-1">
-                  {s}
-                </Badge>
-              </span>
-              <span className="font-mono text-lg font-medium leading-7 tabular-nums text-foreground">
-                {data ? (data.by_severity[s] ?? 0) : <Skeleton className="my-1 h-5 w-8" />}
-              </span>
-            </button>
-          );
-        })}
-      </div>
+      <SeverityCards counts={data ? data.by_severity : null} active={severity} onSelect={(sv) => update({ severity: sv || null })} />
 
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="mb-5 flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle" aria-hidden="true" />
           <Input type="search" aria-label="Search findings" placeholder="Title or rule, or an exact reference or net (R12, +3V3)" className="pl-8" maxLength={100} value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -173,7 +147,7 @@ function FindingsView() {
         aria-busy={result.loading}
         title="Findings"
         meta={data ? `latest analysis of ${data.designs_analysed} ${data.designs_analysed === 1 ? "design" : "designs"}` : undefined}
-        footer={data && data.total > 0 ? <Pager page={page} total={data.total} shown={data.items.length} onPage={(p) => update({ page: p ? String(p) : null })} /> : undefined}
+        footer={data && data.total > 0 ? <Pager page={page} total={data.total} shown={data.items.length} size={FINDINGS_PAGE_SIZE} onPage={(p) => update({ page: p ? String(p) : null })} /> : undefined}
       >
         {result.error ? (
           <Failed what="findings" error={result.error} onRetry={result.reload} />
@@ -186,36 +160,12 @@ function FindingsView() {
             <EmptyState icon={<SearchX />} title={status === "open" && !q && !severity ? "No open findings" : "No matching findings"} description={status === "open" && !q && !severity ? "Every finding in the latest analyses has been reviewed or dismissed." : "Try a different search or filter."} />
           )
         ) : (
-          <ul className={cn("divide-y divide-border", result.loading && "opacity-60")} aria-label="Findings">
-            {data.items.map((f) => (
-              <li key={f.id}>
-                <Link href={findingHref(f)} className="flex gap-3 px-4 py-2.5 hover:bg-surface-hover">
-                  <Badge tone={severityTone(f.severity)} className="mt-0.5 h-5 w-16 shrink-0 self-start justify-center capitalize">
-                    {f.severity}
-                  </Badge>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-medium text-foreground">{f.title}</p>
-                    <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-subtle">
-                      <Mono className="text-muted">{f.rule}</Mono>
-                      <span>{SOURCE_LABEL[f.source]}</span>
-                      <span>{VERIFICATION_LABEL[f.verification]}</span>
-                      {f.components.length ? <Mono>{f.components.slice(0, 4).join(", ")}{f.components.length > 4 ? "…" : ""}</Mono> : null}
-                      {f.nets.length ? <Mono>{f.nets.slice(0, 2).join(", ")}{f.nets.length > 2 ? "…" : ""}</Mono> : null}
-                      {f.status !== "open" ? <Badge>{f.status}</Badge> : null}
-                    </p>
-                  </div>
-                  <div className="hidden w-48 shrink-0 text-right sm:block">
-                    <p className="truncate text-[13px] text-foreground">{f.design.name}</p>
-                    <p className="truncate text-xs text-subtle">
-                      {f.project.name} · <Mono>r{f.revision_number}</Mono>
-                    </p>
-                  </div>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <div className={cn(result.loading && "opacity-60")}>
+            <FindingGroupsList items={data.items} disabled={opened !== null} onOpen={setOpened} />
+          </div>
         )}
       </Panel>
+      <FindingSheet item={opened} onClose={() => setOpened(null)} />
     </>
   );
 }
