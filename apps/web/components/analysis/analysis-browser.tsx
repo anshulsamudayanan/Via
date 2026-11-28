@@ -11,6 +11,7 @@ import { FindingGroupsList } from "@/components/analysis/finding-groups-list";
 import { FindingSheet } from "@/components/analysis/finding-sheet";
 import { SeverityCards } from "@/components/analysis/severity-cards";
 import { PageHeader } from "@/components/app-shell";
+import { TabNav } from "@/components/tab-nav";
 import { errorMessage } from "@/lib/errors";
 import { SEVERITIES, severityTone } from "@/lib/findings";
 import { formatDateTime, relativeTime } from "@/lib/format";
@@ -281,22 +282,12 @@ export function AnalysisBrowser() {
   return (
     <>
       <PageHeader title="Analysis" description="Findings from the latest analysis of each design, and every analysis run, across your projects." />
-      <nav aria-label="Analysis views" className="mb-4 flex gap-1 border-b border-border">
-        {VIEWS.map((v) => (
-          <button
-            key={v}
-            type="button"
-            aria-current={view === v ? "page" : undefined}
-            onClick={() => (view === v ? null : update({ view: v === "findings" ? null : v, status: null, severity: null, q: null }))}
-            className={cn(
-              "-mb-px border-b-2 px-3 py-2 text-[13px] capitalize transition-colors duration-100",
-              view === v ? "border-accent font-medium text-foreground" : "border-transparent text-muted hover:text-foreground",
-            )}
-          >
-            {v}
-          </button>
-        ))}
-      </nav>
+      <TabNav
+        label="Analysis views"
+        tabs={VIEWS.map((v) => ({ value: v, label: v === "findings" ? "Findings" : "Runs" }))}
+        value={view}
+        onChange={(v) => update({ view: v === "findings" ? null : v, status: null, severity: null, q: null })}
+      />
       {view === "findings" ? <FindingsView key="findings" /> : <RunsView key="runs" />}
     </>
   );

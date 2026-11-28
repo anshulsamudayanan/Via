@@ -75,6 +75,11 @@ test("sidebar pages: dashboard, designs, analysis and components", async ({ page
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Designs" }).click();
   await expect(page).toHaveURL(/\/designs$/);
   await expect(page.getByRole("heading", { name: "Designs" })).toBeVisible();
+  // Cards are the default view; the table is the List view.
+  const cards = page.getByRole("list", { name: "Designs" });
+  await expect(cards.getByRole("link", { name: "alpha", exact: true })).toBeVisible();
+  await expect(cards.getByRole("link", { name: "beta", exact: true })).toBeVisible();
+  await page.getByRole("radio", { name: "List" }).click();
   const table = page.getByRole("table");
   await expect(table.getByRole("link", { name: "alpha", exact: true })).toBeVisible();
   await expect(table.getByRole("link", { name: "beta", exact: true })).toBeVisible();
@@ -112,11 +117,17 @@ test("sidebar pages: dashboard, designs, analysis and components", async ({ page
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Analysis" }).click();
   await expect(page.getByRole("heading", { name: "Analysis" })).toBeVisible();
   await expect(page.getByText("latest analysis of 1 design")).toBeVisible();
-  const findings = page.getByRole("list", { name: "Findings" });
-  const first = findings.getByRole("link").first();
+  const findings = page.getByRole("list", { name: "Findings, grouped by rule" });
+  const first = findings.getByRole("button").first();
   await expect(first).toBeVisible();
-  const title = (await first.locator("p").first().textContent())!;
-  await first.click();
+  // A single finding opens in a sheet; a group of several expands first.
+  if ((await first.getAttribute("aria-expanded")) !== null) await first.click();
+  const row = (await first.getAttribute("aria-expanded")) !== null ? findings.getByRole("button").nth(1) : first;
+  const title = (await row.locator("span.truncate").first().textContent())!;
+  await row.click();
+  const sheet = page.getByRole("dialog");
+  await expect(sheet.getByRole("heading", { name: title, exact: true })).toBeVisible();
+  await sheet.getByRole("link", { name: "Open in design" }).click();
   await expect(page).toHaveURL(/tab=analysis.*finding=/);
   await expect(page.getByLabel("Finding details").getByRole("heading", { name: title })).toBeVisible();
 

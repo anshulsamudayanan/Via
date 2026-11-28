@@ -59,7 +59,7 @@ export default function DashboardPage() {
       <div className="mb-8 flex flex-wrap items-end justify-between gap-x-4 gap-y-4">
         <div className="min-w-0">
           <h1 className="font-display text-[32px] font-normal leading-[1.1] tracking-[-0.02em] text-foreground sm:text-[36px]">Dashboard</h1>
-          <p className="mt-2 text-[14px] text-muted">
+          <div className="mt-2 text-[14px] text-muted">
             {summary.data ? (
               isNew ? (
                 "Upload a KiCad board to get deterministic, evidence-backed findings."
@@ -72,7 +72,7 @@ export default function DashboardPage() {
             ) : (
               <Skeleton className="inline-block h-4 w-72 max-w-full align-middle" />
             )}
-          </p>
+          </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {isNew ? null : (

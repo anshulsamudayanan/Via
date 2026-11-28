@@ -11,7 +11,27 @@ const named = (i: ActivityItem, fallback: string) => {
   return name ? `"${name}"` : fallback;
 };
 
+const SCOPE: Record<string, string> = {
+  external_ai_processing: "AI processing",
+  via_learn_contribution: "contributions to VIA Learn",
+  supplier_lookup: "supplier price lookups",
+};
+const scope = (i: ActivityItem) => SCOPE[str(i.details.scope)] ?? "data use";
+const forProject = (i: ActivityItem) => (i.project ? ` for ${i.project.name}` : "");
+
 const DESCRIPTIONS: Record<string, Describer> = {
+  "consent.granted": (i) => `allowed ${scope(i)}${forProject(i)}`,
+  "consent.revoked": (i) => `withdrew permission for ${scope(i)}${forProject(i)}`,
+  "learn.consent_granted": (i) => `allowed contributions to VIA Learn${forProject(i)}`,
+  "learn.consent_revoked": (i) => `withdrew permission for contributions to VIA Learn${forProject(i)}`,
+  "learn.draft_created": () => "started a VIA Learn contribution draft",
+  "learn.submitted": () => "submitted a contribution to VIA Learn for review",
+  "learn.approved": () => "approved a VIA Learn contribution",
+  "learn.rejected": () => "rejected a VIA Learn contribution",
+  "learn.withdrawn": () => "withdrew a VIA Learn contribution",
+  "learn.permissions_set": () => "changed how a VIA Learn contribution may be used",
+  "learn.verification_set": (i) => `set a VIA Learn entry to ${str(i.details.verification) || "a new verification level"}`,
+  "feedback.submitted": (i) => `gave feedback on an AI recommendation${str(i.details.type) ? ` (${str(i.details.type).replace(/_/g, " ")})` : ""}`,
   "user.registered": () => "created their VIA account",
   "auth.login_succeeded": () => "signed in",
   "auth.login_failed": () => "had a failed sign-in attempt",
@@ -72,7 +92,18 @@ const DESCRIPTIONS: Record<string, Describer> = {
   "ai.reviewed": () => "requested an AI design review (unverified suggestion)",
 };
 
-export type ActivityKind = "account" | "project" | "design" | "analysis" | "change" | "ai";
+export type ActivityKind = "account" | "project" | "design" | "analysis" | "change" | "ai" | "consent" | "learn";
+
+export const KIND_LABEL: Record<ActivityKind, string> = {
+  account: "Account",
+  project: "Projects",
+  design: "Designs and imports",
+  analysis: "Analysis",
+  change: "Change sets",
+  ai: "AI",
+  consent: "Consent",
+  learn: "VIA Learn",
+};
 
 /** Broad category, for icons and for hiding account events from engineering feeds. */
 export function activityKind(item: ActivityItem): ActivityKind {
@@ -91,7 +122,12 @@ export function activityKind(item: ActivityItem): ActivityKind {
     case "change_set":
       return "change";
     case "ai":
+    case "feedback":
       return "ai";
+    case "consent":
+      return "consent";
+    case "learn":
+      return "learn";
     default:
       return "project";
   }
@@ -102,6 +138,60 @@ export function activityFailed(item: ActivityItem): boolean {
   return /\.(failed|parse_failed|upload_rejected|login_failed)$/.test(item.action);
 }
 
+/** "some_event.did_thing" -> "some event did thing": an unknown event still reads as words, never a raw key. */
+function humanizeAction(action: string): string {
+  return action.replace(/[._]/g, " ");
+}
+
 export function describeActivity(item: ActivityItem): string {
-  return DESCRIPTIONS[item.action]?.(item) ?? item.action;
+  return DESCRIPTIONS[item.action]?.(item) ?? humanizeAction(item.action);
+}
+
+/** Whether VIA has wording for this event (tests keep this in step with the events the API records). */
+export const isKnownActivity = (action: string) => action in DESCRIPTIONS;
+
+export interface DayGroup {
+  /** "Today", "Yesterday" or a date. */
+  label: string;
+  key: string;
+  items: ActivityItem[];
+}
+
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+
+/** Newest-first items grouped by local calendar day. */
+export function groupByDay(items: ActivityItem[], now: Date = new Date()): DayGroup[] {
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const groups: DayGroup[] = [];
+  for (const item of items) {
+    const d = new Date(item.created_at);
+    const key = dayKey(d);
+    let g = groups[groups.length - 1];
+    if (!g || g.key !== key) {
+      const label = key === dayKey(now) ? "Today" : key === dayKey(yesterday) ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+      g = { label, key, items: [] };
+      groups.push(g);
+    }
+    g.items.push(item);
+  }
+  return groups;
+}
+
+export interface ActivityRun {
+  /** The newest entry of the run, shown when collapsed. */
+  head: ActivityItem;
+  items: ActivityItem[];
+}
+
+/** Consecutive entries that say exactly the same thing (same person, event, project and wording) become one run. */
+export function collapseRuns(items: ActivityItem[]): ActivityRun[] {
+  const runs: ActivityRun[] = [];
+  const signature = (i: ActivityItem) => `${i.actor?.id ?? ""}|${i.project?.id ?? ""}|${i.action}|${describeActivity(i)}`;
+  for (const item of items) {
+    const last = runs[runs.length - 1];
+    if (last && signature(last.head) === signature(item)) last.items.push(item);
+    else runs.push({ head: item, items: [item] });
+  }
+  return runs;
 }

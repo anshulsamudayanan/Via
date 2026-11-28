@@ -65,7 +65,7 @@ describe("describeActivity", () => {
     expect(activityFailed(item("design.parse_failed"))).toBe(true);
     expect(activityFailed(item("design.parsed"))).toBe(false);
   });
-  it("falls back to the raw action name", () => {
-    expect(describeActivity(item("something.new"))).toBe("something.new");
+  it("falls back to the action's words, never a raw key", () => {
+    expect(describeActivity(item("something.new_thing"))).toBe("something new thing");
   });
 });

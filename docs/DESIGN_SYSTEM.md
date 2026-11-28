@@ -355,3 +355,13 @@ grain, a display serif (Instrument Serif, self-hosted) and entrance animations (
 `MotionConfig reducedMotion="user"`; the scan line and marching dashes stop under reduced
 motion). Every colour still derives from the theme tokens, so the light theme follows. The
 signed-in app stays flat and dense.
+
+
+## Spacing, density and cards (UI polish)
+
+- **Page rhythm:** content is at most 1440px wide, padded 32px (40px from 1280px). Page titles are 30px with a 15px subtitle and 32px below. Toolbars sit 20px above their content and cards 24px apart; card padding is 20-24px. Body text is 14px, secondary text 13px in the muted token (not raw opacity, so text on glass keeps 4.5:1).
+- **Table density:** `--row-h` on `<html>` is 52px (comfortable) or 44px (compact, `data-density="compact"`). Table rows use `h-(--row-h)`; headers are 40px and sticky. The choice is stored in this browser (`lib/use-density.ts`) and set from Settings and from list toolbars (`DensityToggle`).
+- **Cards and thumbnails:** Projects and Designs default to a card grid (`Grid`/`List` toggle, remembered per page). A card's hero is a stylised SVG of the board's own parsed model (`lib/pcb/thumbnail.ts`): copper tinted to the accent, gold pads, vias, silkscreen, zones, outline. It is drawn once per revision and cached in IndexedDB (`thumbnail-cache.ts`, keyed by revision id and `THUMBNAIL_VERSION`; bump the version when the drawing changes). Boards render only when scrolled into view, two at a time. No API is involved beyond the normalized board the viewer already reads.
+- **Severity:** five clickable cards with a shared-layoutId ring, a distribution bar, and findings grouped by rule. High and critical use the danger tone, medium warning, low and info neutral: purple stays for interaction.
+- **Motion:** route change fades and lifts 8px as blur clears (fade only under reduced motion); tabs use a shared-layoutId underline (`TabNav`); the first 12 cards stagger in; everything is transform, opacity or filter.
+- **Not done:** 21st.dev components were reviewed (timeline, empty state) but not vendored; the timeline and empty states are built from our own tokens. shadcn tabs/select/hover-card/command were not added: the existing `@via/ui` primitives (plus a small `Switch`) cover the pages, and the "+N" reference overflow uses the existing `Tooltip`, shown on hover and on focus.

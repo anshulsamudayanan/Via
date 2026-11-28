@@ -14,6 +14,7 @@ export {
 export { Field, Input, Label, Select, Textarea } from "./components/form";
 export { EmptyState, ErrorState, Skeleton, Spinner } from "./components/states";
 export { StatusDot, type StatusTone } from "./components/status-dot";
+export { Switch } from "./components/switch";
 export { Table, TBody, TD, TH, THead, TR } from "./components/table";
 export { Tooltip, TooltipProvider } from "./components/tooltip";
 export { Kbd, Mono, Panel } from "./components/primitives";

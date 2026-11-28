@@ -24,7 +24,9 @@ describe("PartsBrowser", () => {
 
     const table = await screen.findByRole("table");
     const row = within(table).getByText("10k").closest("tr")!;
-    expect(within(row).getByText("R1, R2, R10, …")).toBeTruthy();
+    for (const ref of ["R1", "R2", "R10"]) expect(within(row).getByText(ref)).toBeTruthy();
+    expect(within(row).getByText("+…")).toBeTruthy();
+    expect(within(row).getByText("Resistor_SMD")).toBeTruthy();
     expect(within(row).getByText("14")).toBeTruthy();
     expect(within(row).getByText("R_0603_1608Metric")).toBeTruthy();
     expect(within(row).getByRole("link", { name: "Motor board" }).getAttribute("href")).toBe("/projects/p1/designs/d1?tab=components&q=10k");

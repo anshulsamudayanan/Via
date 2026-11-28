@@ -2,7 +2,7 @@
 
 import { ApiError } from "@via/api-client";
 import type { ImportResponse, Revision, UploadLimits } from "@via/types";
-import { Button, Card, CardContent, cn, ErrorState, Spinner } from "@via/ui";
+import { Button, Card, CardContent, cn, ErrorState, Spinner, useToast } from "@via/ui";
 import { CheckCircle2, FileUp, UploadCloud, X } from "lucide-react";
 import Link from "next/link";
 import { type DragEvent, useEffect, useRef, useState } from "react";
@@ -43,6 +43,7 @@ export function validateFile(file: File, limits: UploadLimits): string | null {
 
 export function UploadPanel({ projectId, designId, onUploaded, onSettled }: Props) {
   const client = useApi();
+  const { push } = useToast();
   const limits = useAsync(() => client.pcb.limits(), [client]);
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const [dragging, setDragging] = useState(false);
@@ -78,6 +79,7 @@ export function UploadPanel({ projectId, designId, onUploaded, onSettled }: Prop
     const ac = new AbortController();
     abortRef.current = ac;
     setStage({ kind: "uploading", file, loaded: 0, total: file.size });
+    push({ tone: "info", title: "Upload started", description: file.name });
     try {
       const result = await client.pcb.upload({
         projectId,

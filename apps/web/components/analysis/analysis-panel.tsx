@@ -2,10 +2,10 @@
 
 import { ApiError } from "@via/api-client";
 import type { AIOutput, AIStatus, AnalysisRun, Finding, FindingDetail, FindingFilters, FindingStatus, Recommendation } from "@via/types";
-import { Badge, Button, Card, CardHeader, CardTitle, cn, EmptyState, ErrorState, Input, Select, Skeleton, Spinner, Textarea } from "@via/ui";
+import { Badge, Button, Card, CardHeader, CardTitle, cn, EmptyState, ErrorState, Input, Select, Skeleton, Spinner, Textarea, useToast } from "@via/ui";
 import { Bot, CheckCircle2, ShieldCheck, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useApi } from "@/components/api-context";
 import { RecommendationFeedback } from "@/components/learn/recommendation-feedback";
@@ -42,6 +42,17 @@ export function AnalysisPanel({ projectId, designId, revisionId, canEdit, isOwne
   const ai = useAsync((s) => client.ai.status(s), [client]);
   const run = runs.data?.items.find((r) => r.revision_id === revisionId) ?? null;
   usePolling(Boolean(run && ACTIVE.has(run.status)), runs.reload);
+  // Tell the user when a run they were waiting on finishes (not for runs that were already done when the page opened).
+  const { push } = useToast();
+  const seenStatus = useRef<{ id: string; status: string } | null>(null);
+  useEffect(() => {
+    if (!run) return;
+    const before = seenStatus.current;
+    seenStatus.current = { id: run.id, status: run.status };
+    if (!before || before.id !== run.id || !ACTIVE.has(before.status)) return;
+    if (run.status === "succeeded") push({ tone: "success", title: "Analysis complete", description: `${run.summary?.finding_count ?? 0} findings on revision ${run.revision_number}.` });
+    else if (run.status === "failed") push({ tone: "error", title: "Analysis failed", description: run.error_message ?? "The analysis did not finish." });
+  }, [run, push]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 

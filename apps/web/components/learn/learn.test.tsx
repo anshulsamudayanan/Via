@@ -3,7 +3,7 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { me, mockClient, navigation, page, renderWith, router } from "@/test/helpers";
+import { me, mockClient, navigation, page, project, renderWith, router } from "@/test/helpers";
 
 import { LearnBrowser } from "./learn-browser";
 import { RecommendationFeedback } from "./recommendation-feedback";
@@ -116,6 +116,41 @@ describe("Insights", () => {
     expect(await screen.findByText(/Not measurable: false positive and false negative rates/)).toBeTruthy();
     expect(screen.getByText("thermal")).toBeTruthy();
     expect(screen.getAllByText("50%").length).toBeGreaterThan(0);
+  });
+});
+
+describe("Insights with no recommendations", () => {
+  const zero = { recommendations: 0, accepted: 0, rejected: 0, acceptance_rate: null, rejection_rate: null, helpful: 0, unhelpful: 0, helpful_rate: null, corrections: 0, incorrect_assumptions: 0, evidence_resolved: 0, evidence_persisting: 0, evidence_not_checkable: 0, evidence_resolution_rate: null };
+  const evaluation = (grounding: Evaluation["grounding"]): Evaluation => ({
+    scope: "projects", projects: 1, capped: false, summary: zero, grounding, by_category: [], by_version: [], by_board_bucket: [],
+    not_measurable: [{ metric: "false positive and false negative rates", reason: "No ground truth." }], notes: [],
+  });
+
+  it("shows n/a, not 100%, for discarded answers, says what was seen, and offers one empty state with a way forward", async () => {
+    navigation.search = new URLSearchParams("view=insights");
+    renderWith(<LearnBrowser />, mockClient({ learn: { evaluation: vi.fn().mockResolvedValue(evaluation({ reviews: 3, rejected: 3, rejection_rate: 1 })) } }));
+    expect(await screen.findByText("Nothing to evaluate yet")).toBeTruthy();
+    expect(screen.queryByText("100%")).toBeNull();
+    expect(screen.getByText("3 of 3 AI reviews were discarded")).toBeTruthy();
+    expect(screen.getAllByText("n/a").length).toBe(3);
+    expect(screen.getByRole("link", { name: "Run an AI design review" }).getAttribute("href")).toBe("/designs");
+    expect(screen.queryByText("By category")).toBeNull();
+    expect(screen.getByText(/Not measurable: false positive/)).toBeTruthy();
+  });
+});
+
+describe("Project contribution switch", () => {
+  it("is off by default, turns consent on, and says what it did", async () => {
+    navigation.search = new URLSearchParams("view=contributions");
+    const consent = vi.fn().mockResolvedValue({ project_id: "p1", granted: false, policy_version: "v", granted_at: null, withdrawn_entries: 0 });
+    const grantConsent = vi.fn().mockResolvedValue({ project_id: "p1", granted: true, policy_version: "v", granted_at: "2026-11-28T10:00:00Z", withdrawn_entries: 0 });
+    renderWith(<LearnBrowser />, mockClient({ learn: { consent, grantConsent }, projects: { list: vi.fn().mockResolvedValue(page([project()])) } }));
+    const toggle = await screen.findByRole("switch");
+    await waitFor(() => expect(consent).toHaveBeenCalled());
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByText("Contributions not allowed")).toBeTruthy();
+    await userEvent.setup().click(toggle);
+    expect(grantConsent).toHaveBeenCalledWith("p1");
   });
 });
 
