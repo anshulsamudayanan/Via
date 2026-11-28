@@ -3,6 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { resetViewModes } from "@/lib/use-view-mode";
 import { mockClient, navigation, page, project, renderWith, router } from "@/test/helpers";
 
 import { DesignsBrowser } from "./designs-browser";
@@ -23,6 +24,28 @@ beforeEach(() => {
   navigation.pathname = "/designs";
   navigation.search = new URLSearchParams();
   router.replace.mockReset();
+  resetViewModes();
+  localStorage.setItem("via-view-designs", "list");
+});
+
+describe("DesignsBrowser cards", () => {
+  it("shows each design as a card with its counts, import state and real finding counts, and can switch to the list", async () => {
+    localStorage.setItem("via-view-designs", "grid");
+    resetViewModes();
+    const browse = vi.fn().mockResolvedValue(page([item(), item({ id: "d2", name: "Sensor board", latest_analysis: null, latest_revision: rev({ id: "r3", status: "failed" }) })], 2));
+    const run = { id: "run1", status: "succeeded", design: { id: "d1", name: "Motor board" }, project: { id: "p1", name: "Motor Controller" }, project_archived: false, revision_id: "r2", revision_number: 2, finding_count: 7, by_severity: { high: 3, low: 4 }, error_code: null, triggered_by: null, created_at: "2026-11-25T10:00:00Z", finished_at: null };
+    renderWith(<DesignsBrowser />, mockClient({ designs: { browse }, analysis: { browseRuns: vi.fn().mockResolvedValue(page([run])) }, projects: { list: vi.fn().mockResolvedValue(page([project()])) } }));
+    const motor = (await screen.findByRole("link", { name: "Motor board" })).closest("article")!;
+    expect(within(motor).getByText("42")).toBeTruthy();
+    expect(within(motor).getByText("r2")).toBeTruthy();
+    await waitFor(() => expect(within(motor).getByRole("img", { name: /Findings: 3 high or critical, 4 low or info/ })).toBeTruthy());
+    const sensor = screen.getByRole("link", { name: "Sensor board" }).closest("article")!;
+    expect(within(sensor).getByText("Import failed")).toBeTruthy();
+    expect(within(sensor).getByText("Not analysed")).toBeTruthy();
+    await userEvent.setup().click(screen.getByRole("radio", { name: "List" }));
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(localStorage.getItem("via-view-designs")).toBe("list");
+  });
 });
 
 describe("DesignsBrowser", () => {

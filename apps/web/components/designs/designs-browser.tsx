@@ -9,10 +9,16 @@ import { useEffect, useState } from "react";
 
 import { useApi } from "@/components/api-context";
 import { PageHeader } from "@/components/app-shell";
+import { CardGrid, CardGridSkeleton } from "@/components/boards/card-grid";
+import { DensityToggle } from "@/components/density-toggle";
+import { DesignCard } from "@/components/designs/design-card";
+import { designHref, latestSeverityByDesign, UPLOAD } from "@/components/designs/design-status";
 import { UploadShortcut } from "@/components/designs/upload-shortcut";
+import { ViewToggle } from "@/components/view-toggle";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, relativeTime } from "@/lib/format";
 import { useAsync } from "@/lib/use-async";
+import { useViewMode } from "@/lib/use-view-mode";
 
 const PAGE_SIZE = 25;
 const STATUSES: { value: DesignStatusFilter; label: string }[] = [
@@ -29,17 +35,6 @@ const SORTS: { value: DesignSort; label: string }[] = [
 
 function pick<T extends string>(value: string | null, allowed: readonly T[], fallback: T): T {
   return allowed.includes(value as T) ? (value as T) : fallback;
-}
-
-const UPLOAD: Record<RevisionBrief["status"], { label: string; tone: StatusTone }> = {
-  pending: { label: "Queued", tone: "accent" },
-  processing: { label: "Importing", tone: "accent" },
-  ready: { label: "Imported", tone: "ok" },
-  failed: { label: "Import failed", tone: "error" },
-};
-
-function designHref(d: DesignListItem, tab?: string) {
-  return `/projects/${d.project.id}/designs/${d.id}${tab ? `?tab=${tab}` : ""}`;
 }
 
 /** Most recent upload. If it failed or is still importing, say which revision is being shown instead. */
@@ -100,6 +95,7 @@ export function DesignsBrowser() {
   const q = params.get("q") ?? "";
   const page = Math.max(0, Number.parseInt(params.get("page") ?? "0", 10) || 0);
   const [search, setSearch] = useState(q);
+  const [view, setView] = useViewMode("designs");
 
   function update(changes: Record<string, string | null>) {
     const next = new URLSearchParams(params.toString());
@@ -129,6 +125,12 @@ export function DesignsBrowser() {
     [client, q, status, sort, projectId, archived, page],
   );
   const data = result.data;
+  // Open-finding counts per design for the cards' severity bars (the newest succeeded run of each design).
+  const runs = useAsync(
+    (s) => (view === "grid" ? client.analysis.browseRuns({ status: "succeeded", include_archived: archived, limit: 100 }, s) : Promise.resolve(null)),
+    [client, view, archived],
+  );
+  const severity = runs.data ? latestSeverityByDesign(runs.data.items) : null;
   // Keep importing rows current: refresh while any upload on this page is queued or importing.
   const importing = data?.items.some((d) => d.latest_revision && ["pending", "processing"].includes(d.latest_revision.status)) ?? false;
   const { reload } = result;
@@ -143,7 +145,7 @@ export function DesignsBrowser() {
     <>
       <PageHeader title="Designs" description="PCB designs across every project you can access." actions={<UploadShortcut />} />
 
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="mb-5 flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle" aria-hidden="true" />
           <Input
@@ -192,6 +194,10 @@ export function DesignsBrowser() {
           <input type="checkbox" checked={archived} onChange={(e) => update({ archived: e.target.checked ? "1" : null, project: null })} className="size-3.5 accent-accent" />
           Include archived
         </label>
+        <div className="ml-auto flex items-center gap-2">
+          {view === "list" ? <DensityToggle /> : null}
+          <ViewToggle value={view} onChange={setView} />
+        </div>
       </div>
 
       {result.error ? (
@@ -204,6 +210,33 @@ export function DesignsBrowser() {
             </Button>
           }
         />
+      ) : view === "grid" && (!data || data.items.length > 0) ? (
+        <div aria-busy={result.loading} className={cn(result.loading && data && "opacity-60 transition-opacity")}>
+          {!data ? (
+            <CardGridSkeleton />
+          ) : (
+            <>
+              <CardGrid label="Designs">
+                {data.items.map((d) => (
+                  <DesignCard key={d.id} d={d} bySeverity={severity ? (severity.get(d.id)?.bySeverity ?? null) : null} />
+                ))}
+              </CardGrid>
+              <div className="mt-6 flex items-center justify-between text-xs text-muted">
+                <span className="tabular-nums">
+                  {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + data.items.length} of {data.total}
+                </span>
+                <div className="flex gap-1">
+                  <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => update({ page: page - 1 ? String(page - 1) : null })} aria-label="Previous page">
+                    <ChevronLeft />
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={(page + 1) * PAGE_SIZE >= data.total} onClick={() => update({ page: String(page + 1) })} aria-label="Next page">
+                    <ChevronRight />
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
       ) : (
         <Panel
           aria-busy={result.loading}
@@ -257,7 +290,7 @@ export function DesignsBrowser() {
                 </colgroup>
                 <thead className="border-b border-border bg-surface-sunken text-left text-xs text-muted">
                   <tr>
-                    <th scope="col" className="h-8 pl-4 pr-3 font-medium">Design</th>
+                    <th scope="col" className="h-10 pl-4 pr-3 font-medium">Design</th>
                     <th scope="col" className="h-8 px-3 font-medium">Last upload</th>
                     <th scope="col" className="hidden h-8 px-3 text-right font-medium lg:table-cell">Components</th>
                     <th scope="col" className="hidden h-8 px-3 text-right font-medium lg:table-cell">Nets</th>
@@ -268,8 +301,8 @@ export function DesignsBrowser() {
                 </thead>
                 <tbody>
                   {data.items.map((d) => (
-                    <tr key={d.id} className="border-b border-border last:border-0 hover:bg-surface-hover">
-                      <td className="py-1.5 pl-4 pr-3">
+                    <tr key={d.id} className="h-(--row-h) border-b border-border last:border-0 hover:bg-surface-hover">
+                      <td className="py-2 pl-4 pr-3">
                         <Link href={designHref(d)} className="block truncate font-medium text-foreground hover:underline">
                           {d.name}
                         </Link>

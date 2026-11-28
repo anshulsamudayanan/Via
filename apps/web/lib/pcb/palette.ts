@@ -66,3 +66,18 @@ export function layerColor(name: string, kind: LayerKind, side: Side, innerIndex
       return name.startsWith("B.") ? (dark ? "#8a93a6" : "#5d6577") : dark ? "#9fb3c8" : "#56708a";
   }
 }
+
+/**
+ * Stylised board thumbnails (project and design cards). Raw colours are allowed here for the same reason as
+ * above. Copper takes the accent hue, so the thumbnail is the only place that reads the accent as a data colour.
+ */
+export const THUMBNAIL_COLORS = {
+  substrate: "#0d1117",
+  substrateEdge: "#2a313c",
+  copperTop: "#ad9be4",
+  copperBottom: "#6f7fd1",
+  zone: "#ad9be4",
+  pad: "#c9a85c",
+  via: "#d9dce2",
+  silk: "#aab2bf",
+} as const;

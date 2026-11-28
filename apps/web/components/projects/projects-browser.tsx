@@ -10,10 +10,16 @@ import { useEffect, useState } from "react";
 import { useApi } from "@/components/api-context";
 import { PageHeader } from "@/components/app-shell";
 import { ArchivedBadge, RoleBadge, VisibilityBadge } from "@/components/projects/badges";
+import { CardGrid, CardGridSkeleton } from "@/components/boards/card-grid";
+import { DensityToggle } from "@/components/density-toggle";
+import { latestSeverityByDesign, sumSeverity } from "@/components/designs/design-status";
 import { NewProjectDialog } from "@/components/projects/new-project-dialog";
+import { ProjectCard } from "@/components/projects/project-card";
+import { ViewToggle } from "@/components/view-toggle";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime, relativeTime } from "@/lib/format";
 import { useAsync } from "@/lib/use-async";
+import { useViewMode } from "@/lib/use-view-mode";
 
 const PAGE_SIZE = 25;
 const STATUSES: ProjectStatusFilter[] = ["active", "archived", "all"];
@@ -33,6 +39,7 @@ export function ProjectsBrowser() {
   const q = params.get("q") ?? "";
   const page = Math.max(0, Number.parseInt(params.get("page") ?? "0", 10) || 0);
   const [search, setSearch] = useState(q);
+  const [view, setView] = useViewMode("projects");
 
   function update(changes: Record<string, string | null>) {
     const next = new URLSearchParams(params.toString());
@@ -58,6 +65,16 @@ export function ProjectsBrowser() {
     [client, q, status, sort, page],
   );
   const data = result.data;
+  // Findings per project for the cards: the newest succeeded run of each of its designs, summed.
+  const runs = useAsync(
+    (s) => (view === "grid" ? client.analysis.browseRuns({ status: "succeeded", include_archived: true, limit: 100 }, s) : Promise.resolve(null)),
+    [client, view],
+  );
+  const bySeverity = (projectId: string) => {
+    if (!runs.data) return null;
+    const mine = [...latestSeverityByDesign(runs.data.items).values()].filter((x) => x.projectId === projectId);
+    return mine.length ? sumSeverity(mine.map((x) => x.bySeverity)) : null;
+  };
   const filtered = Boolean(q) || status !== "active";
 
   return (
@@ -67,7 +84,7 @@ export function ProjectsBrowser() {
         description="Projects you own or that are shared with you."
         actions={<NewProjectDialog onCreated={(p) => router.push(`/projects/${p.id}`)} />}
       />
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="mb-5 flex flex-wrap items-center gap-2">
         <div className="relative min-w-56 flex-1">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-subtle" aria-hidden="true" />
           <Input
@@ -90,6 +107,10 @@ export function ProjectsBrowser() {
           <option value="created">Recently created</option>
           <option value="name">Name</option>
         </Select>
+        <div className="ml-auto flex items-center gap-2">
+          {view === "list" ? <DensityToggle /> : null}
+          <ViewToggle value={view} onChange={setView} />
+        </div>
       </div>
 
       {result.error ? (
@@ -102,6 +123,33 @@ export function ProjectsBrowser() {
             </Button>
           }
         />
+      ) : view === "grid" && (!data || data.items.length > 0) ? (
+        <div aria-busy={result.loading}>
+          {!data ? (
+            <CardGridSkeleton />
+          ) : (
+            <>
+              <CardGrid label="Projects">
+                {data.items.map((p) => (
+                  <ProjectCard key={p.id} p={p} bySeverity={bySeverity(p.id)} />
+                ))}
+              </CardGrid>
+              <div className="mt-6 flex items-center justify-between text-xs text-muted">
+                <span className="tabular-nums">
+                  {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + data.items.length} of {data.total}
+                </span>
+                <div className="flex gap-1">
+                  <Button size="sm" variant="ghost" disabled={page === 0} onClick={() => update({ page: page - 1 ? String(page - 1) : null })} aria-label="Previous page">
+                    <ChevronLeft />
+                  </Button>
+                  <Button size="sm" variant="ghost" disabled={(page + 1) * PAGE_SIZE >= data.total} onClick={() => update({ page: String(page + 1) })} aria-label="Next page">
+                    <ChevronRight />
+                  </Button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
       ) : (
         <Card aria-busy={result.loading}>
           {!data ? (
