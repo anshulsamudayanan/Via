@@ -8,6 +8,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { CommandMenuProvider, useOpenCommandMenu } from "@/components/shell/command-menu";
 import { SidebarContent } from "@/components/shell/sidebar";
+import { useDensity } from "@/lib/use-density";
 import { setSidebarCollapsed, useSidebarCollapsed } from "@/components/shell/use-sidebar";
 import { ViaLogo } from "@/components/via-logo";
 
@@ -49,6 +50,10 @@ function MobileTopBar() {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const collapsed = useSidebarCollapsed();
+  const density = useDensity();
+  useEffect(() => {
+    document.documentElement.dataset.density = density;
+  }, [density]);
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === "[" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping(e.target)) setSidebarCollapsed(!collapsed);
@@ -73,7 +78,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </m.div>
             </m.aside>
             <main id="main" className="min-w-0 flex-1">
-              <div className="mx-auto max-w-[1440px] px-4 py-5 md:px-7 md:py-6">{children}</div>
+              <div className="mx-auto max-w-[1440px] px-4 py-6 md:px-8 md:py-8 xl:px-10">{children}</div>
             </main>
           </div>
         </CommandMenuProvider>
@@ -83,10 +88,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 /** Consistent page heading with optional actions on the right. */
 export function PageHeader({ title, description, actions }: { title: ReactNode; description?: ReactNode; actions?: ReactNode }) {
   return (
-    <div className="mb-6 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+    <div className="mb-8 flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
       <div className="min-w-0">
-        <h1 className="truncate font-display text-[28px] font-normal leading-9 tracking-[-0.02em]">{title}</h1>
-        {description ? <div className="mt-0.5 text-[14px] text-muted">{description}</div> : null}
+        <h1 className="truncate font-display text-[30px] font-normal leading-10 tracking-[-0.02em]">{title}</h1>
+        {description ? <div className="mt-1 text-[15px] text-muted">{description}</div> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>

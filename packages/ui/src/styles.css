@@ -308,6 +308,11 @@
   }
   html {
     -webkit-text-size-adjust: 100%;
+    /* Table density: comfortable rows by default, compact on request (data-density on <html>). */
+    --row-h: 52px;
+  }
+  html[data-density="compact"] {
+    --row-h: 44px;
   }
   body {
     background-color: var(--color-background);

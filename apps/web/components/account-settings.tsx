@@ -5,6 +5,7 @@ import { LogOut, Monitor } from "lucide-react";
 import { type FormEvent, useState } from "react";
 
 import { useApi } from "@/components/api-context";
+import { DensityToggle } from "@/components/density-toggle";
 import { MIN_PASSWORD_LENGTH, passwordError } from "@/components/auth/password-rules";
 import { useSession } from "@/components/session";
 import { errorMessage, fieldErrors } from "@/lib/errors";
@@ -140,6 +141,20 @@ function Password({ onChanged }: { onChanged: () => void }) {
   );
 }
 
+function Appearance() {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Table density</CardTitle>
+        <CardDescription>Comfortable rows are easier to scan. Compact fits more rows on screen. Saved on this device only.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <DensityToggle />
+      </CardContent>
+    </Card>
+  );
+}
+
 function describeAgent(ua: string | null): string {
   if (!ua) return "Unknown device";
   const browser = /Firefox\//.test(ua) ? "Firefox" : /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : null;
@@ -208,8 +223,9 @@ export function AccountSettings() {
   const { signOut } = useSession();
   const [version, setVersion] = useState(0);
   return (
-    <div className="max-w-3xl space-y-4">
+    <div className="max-w-3xl space-y-6">
       <Profile />
+      <Appearance />
       <Password onChanged={() => setVersion((v) => v + 1)} />
       <Sessions version={version} />
       <div className="flex justify-end">

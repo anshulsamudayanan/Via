@@ -12,7 +12,7 @@ export function Table({ className, ...props }: HTMLAttributes<HTMLTableElement>)
 }
 
 export function THead({ className, ...props }: HTMLAttributes<HTMLTableSectionElement>) {
-  return <thead className={cn("border-b border-border bg-surface-sunken/60 text-left text-xs text-muted", className)} {...props} />;
+  return <thead className={cn("sticky top-0 z-10 border-b border-border bg-surface-sunken text-left text-xs text-muted", className)} {...props} />;
 }
 
 export function TBody(props: HTMLAttributes<HTMLTableSectionElement>) {
@@ -24,9 +24,9 @@ export function TR({ className, ...props }: HTMLAttributes<HTMLTableRowElement>)
 }
 
 export function TH({ className, ...props }: ThHTMLAttributes<HTMLTableCellElement>) {
-  return <th scope="col" className={cn("h-8 px-3 font-medium whitespace-nowrap", className)} {...props} />;
+  return <th scope="col" className={cn("h-10 px-4 font-medium whitespace-nowrap", className)} {...props} />;
 }
 
 export function TD({ className, ...props }: TdHTMLAttributes<HTMLTableCellElement>) {
-  return <td className={cn("h-10 px-3 py-1.5 align-middle", className)} {...props} />;
+  return <td className={cn("h-(--row-h) px-4 py-2 align-middle", className)} {...props} />;
 }

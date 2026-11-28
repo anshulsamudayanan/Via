@@ -50,7 +50,7 @@ function MaybeTooltip({ show, content, children }: { show: boolean; content: Rea
 }
 
 const itemBase =
-  "relative isolate flex h-9 w-full items-center gap-2.5 rounded-xl px-2.5 text-[14px] whitespace-nowrap outline-none transition-colors duration-150 [&>svg]:size-4 [&>svg]:shrink-0";
+  "relative isolate flex h-10 w-full items-center gap-2.5 rounded-xl px-2.5 text-[14px] whitespace-nowrap outline-none transition-colors duration-150 [&>svg]:size-4 [&>svg]:shrink-0";
 
 function NavItem({ entry, collapsed, layoutGroup, onNavigate, count }: { entry: NavEntry; collapsed: boolean; layoutGroup: string; onNavigate?: () => void; count?: number }) {
   const pathname = usePathname();
@@ -258,7 +258,7 @@ export function SidebarContent({ collapsed = false, onToggleCollapsed, onNavigat
 
       <nav aria-label="Main" className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
         {NAV_GROUPS.map((group) => (
-          <div key={group.label} className="pt-6 first:pt-2">
+          <div key={group.label} className="pt-7 first:pt-2">
             {collapsed ? (
               <div className="mx-auto mb-1 h-px w-5 bg-border" aria-hidden="true" />
             ) : (
@@ -266,7 +266,7 @@ export function SidebarContent({ collapsed = false, onToggleCollapsed, onNavigat
                 {group.label}
               </h2>
             )}
-            <ul aria-labelledby={collapsed ? undefined : `${layoutGroup}-${group.label}`} aria-label={collapsed ? group.label : undefined} className="space-y-0.5">
+            <ul aria-labelledby={collapsed ? undefined : `${layoutGroup}-${group.label}`} aria-label={collapsed ? group.label : undefined} className="space-y-1">
               {group.items.map((entry) => (
                 <li key={entry.label}>
                   <NavItem entry={entry} collapsed={collapsed} layoutGroup={layoutGroup} onNavigate={onNavigate} count={entry.href ? counts[entry.href] : undefined} />
