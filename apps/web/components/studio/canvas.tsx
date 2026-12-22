@@ -68,14 +68,29 @@ export function StudioCanvas({ designName }: { designName: string }) {
     };
   }, [controller]);
   useEffect(() => controller.setTheme(theme), [controller, theme]);
+  // Follows the pointer, so it doesn't go through React.
+  useEffect(() => {
+    const show = () => {
+      if (wrap.current) wrap.current.style.cursor = controller.mouse;
+    };
+    show();
+    const off = [controller.subscribe(show), controller.subscribeView(show)];
+    return () => off.forEach((f) => f());
+  }, [controller]);
+
+  const carrying = state.carrying !== null;
+  // Enter and Escape are for what is being carried now, not for the button that was pressed to pick it up.
+  useEffect(() => {
+    if (carrying) wrap.current?.focus({ preventScroll: true });
+  }, [carrying]);
 
   const input = (e: PointerEvent): PointerInput => {
     const r = wrap.current!.getBoundingClientRect();
-    return { id: e.pointerId, x: e.clientX - r.left, y: e.clientY - r.top, button: e.button, additive: e.shiftKey || e.ctrlKey || e.metaKey, touch: e.pointerType === "touch" };
+    return { id: e.pointerId, x: e.clientX - r.left, y: e.clientY - r.top, button: e.button, additive: e.shiftKey || e.ctrlKey || e.metaKey, touch: e.pointerType === "touch", free: e.ctrlKey || e.metaKey };
   };
 
   const { selection } = state;
-  const announced = selection.length === 1 ? `Selected ${describe(controller, selection[0]!)}` : selection.length ? `${selection.length} objects selected` : "Nothing selected";
+  const announced = carrying ? `${state.carrying}. Move with the pointer or the arrow keys, Enter to put down, Escape to put back` : selection.length === 1 ? `Selected ${describe(controller, selection[0]!)}` : selection.length ? `${selection.length} objects selected` : "Nothing selected";
   return (
     <div className="relative h-full w-full">
       <div
@@ -84,7 +99,6 @@ export function StudioCanvas({ designName }: { designName: string }) {
         role="application"
         aria-label={`Board canvas for ${designName}. Press ? for keyboard and mouse help.`}
         className="absolute inset-0 touch-none overflow-hidden select-none focus-visible:outline-offset-[-2px]"
-        style={{ cursor: state.tool === "pan" ? "grab" : "crosshair" }}
         onPointerDown={(e) => {
           if (e.button === 2) return; // The object menu; see onContextMenu.
           if (e.button === 1) e.preventDefault();
@@ -97,6 +111,7 @@ export function StudioCanvas({ designName }: { designName: string }) {
         onPointerLeave={() => controller.pointerLeave()}
         onContextMenu={(e) => {
           e.preventDefault();
+          if (!controller.opensMenu()) return;
           controller.pointerCancel();
           const r = wrap.current!.getBoundingClientRect();
           const [x, y] = [e.clientX - r.left, e.clientY - r.top];
@@ -118,13 +133,16 @@ export function StudioCanvas({ designName }: { designName: string }) {
 }
 
 const item = "rounded-md px-2 py-1 text-xs";
+const Keys = ({ children }: { children: string }) => <span aria-hidden="true" className="ml-auto pl-6 font-mono text-[11px] text-subtle">{children}</span>;
 
 function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => void; focusCanvas: () => void }) {
   const leftByClick = useRef(false);
   const { controller, state } = useStudio();
   const { push } = useToast();
-  const { scene } = controller;
+  const { scene, editor } = controller;
   const { selection } = state;
+  const parts = state.editable ? editor.selected() : [];
+  const locked = parts.length > 0 && parts.every((i) => scene.locked[i]);
   const single = selection.length === 1 ? selection[0]! : null;
   const net = controller.selectedNet();
   const parent = single !== null && scene.kind[single] === KIND.pad ? scene.parent[single]! : null;
@@ -166,6 +184,21 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
         <DropdownMenuLabel className="truncate px-2 py-1">
           {single !== null ? describe(controller, single) : selection.length ? `${selection.length} objects` : "Board"}
         </DropdownMenuLabel>
+        {parts.length ? (
+          <>
+            {locked ? null : (
+              <>
+                <DropdownMenuItem className={item} onSelect={() => editor.pickUp()}>Move<Keys>M</Keys></DropdownMenuItem>
+                <DropdownMenuItem className={item} onSelect={() => editor.rotate(90)}>Rotate<Keys>R</Keys></DropdownMenuItem>
+                <DropdownMenuItem className={item} onSelect={() => editor.flip()}>Flip to the other side<Keys>Shift+F</Keys></DropdownMenuItem>
+              </>
+            )}
+            <DropdownMenuItem className={item} onSelect={() => editor.duplicate()}>Duplicate<Keys>Ctrl+D</Keys></DropdownMenuItem>
+            <DropdownMenuItem className={item} onSelect={() => editor.lock(!locked)}>{locked ? "Unlock" : "Lock"}</DropdownMenuItem>
+            {locked ? null : <DropdownMenuItem className={item} onSelect={() => editor.remove()}>Delete<Keys>Del</Keys></DropdownMenuItem>}
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         {parent !== null ? <DropdownMenuItem className={item} onSelect={() => controller.reveal([parent], true)}>Select component {scene.labels[parent]}</DropdownMenuItem> : null}
         {net !== null ? (
           <>

@@ -1,10 +1,10 @@
 "use client";
 
 import {
-  ArrowLeft, Crosshair, Download, Grid3x3, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move, PanelBottom, PanelLeft, PanelRight, Plus, Redo2,
-  Save, ScanSearch, Route, Spline, SunDim, Tag, Undo2, Hand,
+  ArrowLeft, Cable, CopyPlus, Crosshair, Download, FlipHorizontal2, Grid3x3, Hand, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move, PanelBottom,
+  PanelLeft, PanelRight, Plus, Redo2, RotateCcw, Route, Save, ScanSearch, Spline, SunDim, Tag, Trash2, Undo2,
 } from "lucide-react";
-import { Badge, Dialog, DialogContent, Kbd } from "@via/ui";
+import { Badge, cn, Dialog, DialogContent, Kbd, Spinner, Tooltip } from "@via/ui";
 import Link from "next/link";
 import { useContext, useSyncExternalStore } from "react";
 
@@ -12,14 +12,23 @@ import { useApi } from "@/components/api-context";
 import { GRID_SIZES, gridLabel } from "@/lib/studio/grid";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 
-import { StudioContext, useStudio } from "./context";
+import { StudioContext, useStudio, useSync } from "./context";
 import { ToolButton, ToolSeparator } from "./parts";
 
-const SHORTCUTS: [string, string][] = [
-  ["Select tool", "S"], ["Pan tool", "H"], ["Pan with any tool", "Space + drag, middle drag"], ["Zoom", "Wheel, + and -"], ["Fit board", "F or 0"], ["Fit everything, inside and outside the outline", "Home"],
-  ["Zoom to selection", "Z"], ["Move the view", "Arrow keys"], ["Add or remove from selection", "Shift or Ctrl + click"], ["Next object under the pointer", "Click again"],
-  ["Select what is inside", "Drag left to right"], ["Select what is touched", "Drag right to left"], ["Highlight the selected net", "N"], ["Front / back copper", "Page Up / Page Down"],
-  ["Next copper layer", "L"], ["Grid finer / coarser", "[ and ]"], ["Show or hide the grid", "G"], ["Millimetres or mils", "U"], ["Object menu", "Right click"], ["Clear selection, then highlight", "Esc"],
+const SHORTCUTS: [string, [string, string][]][] = [
+  ["Edit", [
+    ["Move the selected parts", "Drag them, or M"], ["Put them down", "Click or Enter"], ["Put them back", "Esc or right click"], ["Off the grid while moving", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
+    ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"], ["Duplicate", "Ctrl + D"], ["Delete", "Del"],
+    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Save as the next revision", "Ctrl + S"],
+  ]],
+  ["Select", [
+    ["Select tool", "S"], ["Add or remove from selection", "Shift or Ctrl + click"], ["Next object under the pointer", "Click again"], ["Select what is inside", "Drag left to right"],
+    ["Select what is touched", "Drag right to left"], ["Everything", "Ctrl + A"], ["Highlight the selected net", "N"], ["Object menu", "Right click"], ["Clear selection, then highlight", "Esc"],
+  ]],
+  ["View", [
+    ["Pan tool", "H"], ["Pan with any tool", "Space + drag, middle drag"], ["Move the view", "Arrow keys, nothing selected"], ["Zoom", "Wheel, + and -"], ["Fit board", "F or 0"], ["Fit everything, inside and outside the outline", "Home"],
+    ["Zoom to selection", "Z"], ["Front / back copper", "Page Up / Page Down"], ["Next copper layer", "L"], ["Grid finer / coarser", "[ and ]"], ["Show or hide the grid", "G"], ["Millimetres or mils", "U"],
+  ]],
 ];
 
 interface Props {
@@ -28,12 +37,19 @@ interface Props {
   backHref: string;
   help: boolean;
   setHelp: (open: boolean) => void;
+  /** Another revision is on its way. */
+  loading: boolean;
 }
 
-export function Toolbar({ panels, onToggle, backHref, help, setHelp }: Props) {
-  const { controller, state, design, revision } = useStudio();
+export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: Props) {
+  const { controller, state, design, revision, readOnly } = useStudio();
   const client = useApi();
   const isCurrent = revision.id === design.current_revision?.id;
+  const { editor } = controller;
+  const { transactions, cursor } = editor.history;
+  const moving = state.carrying !== null;
+  // Turning and flipping work on the way too.
+  const idle = !state.editable || (!moving && !editor.selected().length);
   return (
     <header className="flex h-10 shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border px-2 [scrollbar-width:none]">
       <Link href={backHref} aria-label="Back to the design" className="flex size-7 shrink-0 items-center justify-center rounded-[4px] text-muted hover:bg-surface-hover hover:text-foreground">
@@ -43,16 +59,26 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp }: Props) {
         <h1 className="max-w-56 truncate text-[13px] font-medium" title={design.name}>{design.name}</h1>
         <span className="font-mono text-xs text-muted">r{revision.revision_number}</span>
         {isCurrent ? null : <Badge tone="warning">Not current</Badge>}
-        <Badge>View only</Badge>
+        {readOnly ? (
+          <Tooltip side="bottom" content={readOnly}>
+            <button type="button" aria-label={`View only. ${readOnly}`} className="rounded-full"><Badge>View only</Badge></button>
+          </Tooltip>
+        ) : null}
+        {loading ? <Spinner label="Loading the revision" /> : null}
       </div>
       <ToolSeparator />
-      <ToolButton label="Save" icon={<Save />} planned="arrives with component editing (Milestone 5.2)" />
-      <ToolButton label="Undo" icon={<Undo2 />} planned="arrives with component editing (Milestone 5.2)" />
-      <ToolButton label="Redo" icon={<Redo2 />} planned="arrives with component editing (Milestone 5.2)" />
+      {readOnly ? null : <SaveButton />}
+      <ToolButton label={cursor ? `Undo: ${transactions[cursor - 1]!.label}` : "Undo"} keys="Ctrl+Z" icon={<Undo2 />} disabled={!state.editable || (!cursor && !moving)} onClick={editor.undo} />
+      <ToolButton label={cursor < transactions.length ? `Redo: ${transactions[cursor]!.label}` : "Redo"} keys="Ctrl+Shift+Z" icon={<Redo2 />} disabled={!state.editable || cursor === transactions.length} onClick={editor.redo} />
       <ToolSeparator />
-      <ToolButton label="Select" keys="S" icon={<MousePointer2 />} tool pressed={state.tool === "select"} onClick={() => controller.setTool("select")} />
+      <ToolButton label="Select" keys="S" icon={<MousePointer2 />} tool pressed={state.tool === "select" && !moving} onClick={() => controller.setTool("select")} />
       <ToolButton label="Pan" keys="H" icon={<Hand />} tool pressed={state.tool === "pan"} onClick={() => controller.setTool("pan")} />
-      <ToolButton label="Move" icon={<Move />} planned="arrives with component editing (Milestone 5.2)" />
+      <ToolButton label="Move" keys="M" icon={<Move />} tool pressed={moving} disabled={idle} onClick={() => (moving ? editor.cancel() : editor.pickUp())} />
+      <ToolButton label="Rotate" keys="R" icon={<RotateCcw />} disabled={idle} onClick={() => editor.rotate(90)} />
+      <ToolButton label="Flip to the other side" keys="Shift+F" icon={<FlipHorizontal2 />} disabled={idle} onClick={() => editor.flip()} />
+      <ToolButton label="Duplicate" keys="Ctrl+D" icon={<CopyPlus />} disabled={idle || moving} onClick={() => editor.duplicate()} />
+      <ToolButton label="Delete" keys="Del" icon={<Trash2 />} disabled={idle || moving} onClick={() => editor.remove()} />
+      <ToolButton label="Tracks follow moved parts" icon={<Cable />} pressed={state.follow} disabled={!state.editable} onClick={() => controller.setPrefs({ follow: !state.follow })} />
       <ToolButton label="Route" icon={<Route />} planned="arrives with the routing engine (Milestone 5.3)" />
       <ToolSeparator />
       <ToolButton label="Zoom out" keys="-" icon={<Minus />} onClick={() => controller.zoom(-1)} />
@@ -96,7 +122,7 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp }: Props) {
         <a
           href={client.files.downloadUrl(revision.source_file.id)}
           download
-          title={`Download ${revision.source_file.original_filename}, exactly as stored`}
+          title={`Download ${revision.source_file.original_filename}, r${revision.revision_number} as stored${cursor ? ", without your unsaved edits" : ""}`}
           aria-label="Download board file"
           className="flex size-7 shrink-0 items-center justify-center rounded-[4px] text-muted hover:bg-surface-hover hover:text-foreground"
         >
@@ -113,17 +139,51 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp }: Props) {
       </div>
       <Dialog open={help} onOpenChange={setHelp}>
         <DialogContent title="Keyboard and mouse">
-          <dl className="grid max-h-[60vh] grid-cols-[1fr_auto] gap-x-6 gap-y-1.5 overflow-y-auto text-[13px]">
-            {SHORTCUTS.map(([what, keys]) => (
-              <div key={what} className="contents">
-                <dt className="text-muted">{what}</dt>
-                <dd className="text-right"><Kbd>{keys}</Kbd></dd>
-              </div>
+          <div className="max-h-[60vh] space-y-4 overflow-y-auto text-[13px]">
+            {SHORTCUTS.map(([group, list]) => (
+              <section key={group} aria-label={group}>
+                <h3 className="mb-1.5 text-xs font-medium">{group}</h3>
+                <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1.5">
+                  {list.map(([what, keys]) => (
+                    <div key={what} className="contents">
+                      <dt className="text-muted">{what}</dt>
+                      <dd className="text-right"><Kbd>{keys}</Kbd></dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
             ))}
-          </dl>
+          </div>
         </DialogContent>
       </Dialog>
     </header>
+  );
+}
+
+/** The one thing here that changes the design itself, so it says what it will do. */
+function SaveButton() {
+  const { controller, sync, revision } = useStudio();
+  const { saving } = useSync();
+  const { cursor } = controller.editor.history;
+  const ready = cursor > 0 && !saving;
+  return (
+    <Tooltip side="bottom" content={<>{cursor ? `Save ${cursor} ${cursor === 1 ? "edit" : "edits"} as the next revision. r${revision.revision_number} stays as it is.` : "There is nothing to save"}<span className="ml-1.5 font-mono text-subtle">Ctrl+S</span></>}>
+      <button
+        type="button"
+        aria-disabled={!ready || undefined}
+        aria-label={saving ? "Saving" : cursor ? `Save ${cursor} unsaved ${cursor === 1 ? "edit" : "edits"}` : "Save"}
+        onClick={ready ? () => void sync?.save() : undefined}
+        className={cn(
+          // As wide as it gets with a count, so the other tools stay where they are.
+          "flex h-7 min-w-22 shrink-0 items-center justify-center gap-1.5 rounded-[4px] px-2 text-xs [&>svg]:size-4",
+          ready ? "bg-accent text-accent-foreground hover:bg-accent-hover" : "cursor-not-allowed text-subtle",
+        )}
+      >
+        {saving ? <Spinner label="" /> : <Save aria-hidden="true" />}
+        {saving ? "Saving" : "Save"}
+        {cursor && !saving ? <span className="tabular-nums">{cursor}</span> : null}
+      </button>
+    </Tooltip>
   );
 }
 

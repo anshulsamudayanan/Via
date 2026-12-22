@@ -202,6 +202,9 @@ export function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className="border-b border-border bg-surface-sunken px-3 py-1 text-[11px] text-muted">{children}</h3>;
 }
 
+/** "through_hole" as people write it. */
+export const words = (v: string) => (v === "smd" ? "SMD" : v.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()));
+
 /** A read-only property. `mono` for engineering values. */
 export function Prop({ label, value, mono = true }: { label: string; value: ReactNode; mono?: boolean }) {
   return (

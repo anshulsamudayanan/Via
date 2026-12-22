@@ -1,17 +1,18 @@
 "use client";
 
 import { ApiError } from "@via/api-client";
-import type { DesignDetail, Project, Revision } from "@via/types";
-import { Button, cn, EmptyState, ErrorState, Spinner } from "@via/ui";
+import type { DesignDetail, DesignDraft, Project, Revision } from "@via/types";
+import { Button, cn, EmptyState, ErrorState, Spinner, useToast } from "@via/ui";
 import { FolderX } from "lucide-react";
 import Link from "next/link";
-import { useParams, useSearchParams } from "next/navigation";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { loadStudioBoard, type StudioBoard } from "@/lib/pcb/board-loader";
-import { StudioController } from "@/lib/studio/controller";
+import { StudioController, type View } from "@/lib/studio/controller";
+import { DraftSync } from "@/lib/studio/draft-sync";
 import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, savePanels, savePrefs } from "@/lib/studio/preferences";
 import { useAsync } from "@/lib/use-async";
 
@@ -20,6 +21,7 @@ import { BrowserPanel } from "./browser-panel";
 import { StudioCanvas } from "./canvas";
 import { StudioContext } from "./context";
 import { Inspector } from "./inspector";
+import { Notices } from "./notices";
 import { Resizer } from "./parts";
 import { StatusBar } from "./status-bar";
 import { Toolbar } from "./toolbar";
@@ -32,7 +34,13 @@ export function Studio() {
   const revisionId = useSearchParams().get("revision") ?? undefined;
   const project = useAsync((s) => client.projects.get(projectId, s), [client, projectId]);
   const design = useAsync((s) => client.designs.get(designId, s), [client, designId]);
-  const back = `/projects/${projectId}/designs/${designId}${revisionId ? `?revision=${revisionId}` : ""}`;
+  const router = useRouter();
+  const page = `/projects/${projectId}/designs/${designId}`;
+  const back = `${page}${revisionId ? `?revision=${revisionId}` : ""}`;
+  const saved = () => {
+    design.reload();
+    if (revisionId) router.replace(`${page}/studio`); // the current revision, which is the new one
+  };
 
   const error = design.error ?? project.error;
   if (error) {
@@ -66,7 +74,7 @@ export function Studio() {
       </Centred>
     );
   }
-  return <BoardGate key={revision.id} project={project.data} design={design.data} revision={revision} back={back} />;
+  return <BoardGate key={design.data.id} project={project.data} design={design.data} revision={revision} back={back} onSaved={saved} />;
 }
 
 const Centred = ({ children }: { children: ReactNode }) => <main id="main" className="flex h-dvh items-center justify-center bg-background p-6">{children}</main>;
@@ -76,31 +84,87 @@ interface OpenProps {
   design: DesignDetail;
   revision: Revision;
   back: string;
+  /** The edits have become a new revision. */
+  onSaved: () => void;
 }
 
+interface Opened {
+  revision: Revision;
+  board: StudioBoard;
+  /** The person's unsaved edits to it. Null for people who can't edit the project. */
+  draft: DesignDraft | null;
+  /** What they were looking at when they came from another revision. */
+  from: View | null;
+}
+
+/** Loads a revision with the person's unsaved edits. The one on screen stays until the next is there. */
 function BoardGate(props: OpenProps) {
   const client = useApi();
-  const { design, revision } = props;
-  const board = useAsync((s) => loadStudioBoard(client, design.id, revision.id, s), [client, design.id, revision.id]);
-  useEffect(() => () => board.data?.dispose(), [board.data]);
-  if (board.error) {
+  const { push } = useToast();
+  const { project, design, revision } = props;
+  const shown = useRef<StudioController | null>(null);
+  const savedFrom = useRef<string | null>(null);
+  const editor = project.my_role !== "viewer" && !project.archived_at;
+  const opened = useAsync(async (signal): Promise<Opened> => {
+    const [board, draft] = await Promise.allSettled([
+      loadStudioBoard(client, design.id, revision.id, signal),
+      editor ? client.drafts.get(design.id, revision.id, signal) : null,
+    ]);
+    if (board.status === "rejected") throw board.reason;
+    if (draft.status === "rejected") {
+      board.value.dispose();
+      throw draft.reason;
+    }
+    if (savedFrom.current && savedFrom.current !== revision.id) push({ title: `Saved as r${revision.revision_number}`, tone: "success" });
+    savedFrom.current = null;
+    return { revision, board: board.value, draft: draft.value, from: shown.current?.view() ?? null };
+  }, [client, design.id, revision.id, editor]);
+  useEffect(() => () => opened.data?.board.dispose(), [opened.data]);
+  const onShow = useCallback((c: StudioController) => {
+    shown.current = c;
+  }, []);
+  if (opened.error) {
     return (
       <Centred>
-        <ErrorState title="Couldn't load the board" description={errorMessage(board.error)} action={<Button size="sm" onClick={board.reload}>Retry</Button>} />
+        <ErrorState title="Couldn't load the board" description={errorMessage(opened.error)} action={<Button size="sm" onClick={opened.reload}>Retry</Button>} />
       </Centred>
     );
   }
-  if (!board.data) return <Centred><Spinner label="Loading the board" /></Centred>;
-  return <Workspace {...props} board={board.data} />;
+  if (!opened.data) return <Centred><Spinner label="Loading the board" /></Centred>;
+  const onSaved = () => {
+    savedFrom.current = revision.id;
+    props.onSaved();
+  };
+  return <Workspace key={opened.data.revision.id} {...props} {...opened.data} loading={opened.loading} onShow={onShow} onSaved={onSaved} />;
 }
 
-function Workspace({ project, design, revision, back, board }: OpenProps & { board: StudioBoard }) {
-  const [controller] = useState(() => new StudioController(board, loadPrefs(), savePrefs));
+/** Why a board can only be looked at, or null when it can be edited. */
+function whyReadOnly({ project, design, revision, board }: Pick<OpenProps, "project" | "design"> & Pick<Opened, "revision" | "board">): string | null {
+  if (project.my_role === "viewer") return "You can view this project, but not edit it.";
+  if (project.archived_at) return "This project is archived.";
+  if (revision.id !== design.current_revision?.id) return "Only the current revision can be edited.";
+  if (!board.scene.stableIds) return "This revision was imported by an older parser and has no lasting object ids. Upload the board again to edit it.";
+  return null;
+}
+
+function Workspace({ project, design, revision, back, board, draft, from, loading, onShow, onSaved }: OpenProps & Opened & { loading: boolean; onShow: (c: StudioController) => void }) {
+  const client = useApi();
+  const { push } = useToast();
+  const [{ controller, sync }] = useState(() => {
+    const controller = new StudioController(board, loadPrefs(), savePrefs, from);
+    return { controller, sync: draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved) };
+  });
   const [panels, setPanels] = useState(() => loadPanels(window.matchMedia("(max-width: 1023px)").matches));
   const [help, setHelp] = useState(false);
-  const value = useMemo(() => ({ controller, project, design, revision }), [controller, project, design, revision]);
+  const readOnly = whyReadOnly({ project, design, revision, board });
+  const others = draft?.others;
+  const value = useMemo(() => ({ controller, sync, readOnly, others: others ?? [], project, design, revision }), [controller, sync, readOnly, others, project, design, revision]);
 
-  useShortcuts(controller, () => setHelp(true));
+  useEffect(() => onShow(controller), [onShow, controller]);
+  useEffect(() => controller.editor.onNotice((title) => push({ title })), [controller, push]);
+  useEffect(() => controller.setEditable(readOnly === null && !sync?.state.saving), [controller, sync, readOnly]);
+  useEffect(() => sync?.start(), [sync]);
+  useShortcuts(controller, sync, setHelp);
   useEffect(() => {
     const before = document.title;
     const title = `${design.name} · Studio · VIA`;
@@ -123,11 +187,12 @@ function Workspace({ project, design, revision, back, board }: OpenProps & { boa
   return (
     <StudioContext.Provider value={value}>
       <main id="main" className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
-        <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} />
+        <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={loading} />
+        <Notices />
         <div className="relative flex min-h-0 flex-1">
           {panels.left ? (
             <>
-              <aside aria-label="Browser" className={cn(side, "max-md:left-0 max-md:border-r max-md:border-border")} style={{ width: panels.leftSize }}><BrowserPanel /></aside>
+              <aside aria-label="Browser" className={cn(side, "max-md:left-0 max-md:border-r max-md:border-border")} style={{ width: panels.leftSize }}><BrowserPanel tab={panels.browse} onTab={(browse) => update({ browse })} /></aside>
               {resizer("leftSize", "x", "Resize the browser panel")}
             </>
           ) : null}
@@ -136,7 +201,7 @@ function Workspace({ project, design, revision, back, board }: OpenProps & { boa
             {panels.bottom ? (
               <>
                 {resizer("bottomSize", "y", "Resize the messages panel", true)}
-                <div className="max-h-[50%] shrink-0 max-md:border-t max-md:border-border" style={{ height: panels.bottomSize }}><BottomPanel designHref={back} /></div>
+                <div className="max-h-[50%] shrink-0 max-md:border-t max-md:border-border" style={{ height: panels.bottomSize }}><BottomPanel designHref={back} tab={panels.results} onTab={(results) => update({ results })} /></div>
               </>
             ) : null}
           </div>

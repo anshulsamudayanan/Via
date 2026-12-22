@@ -142,7 +142,7 @@ export function connectionChanges(live: LiveBoard, history: EditHistory): Connec
       if (s.parent[i]! >= 0 && s.parent[i] === s.parent[j]) return; // pads of one footprint: its own business
       if (!touches(s, i, j)) return;
       const already = i < o.count && j < o.count && o.net[i] !== o.net[j] && shareLayer(o, i, j) && touches(o, i, j);
-      if (!already) out.push({ kind: "touching", text: `${withNet(s, i)} touches ${withNet(s, j)}`, objects: [i, j] });
+      if (!already) out.push({ kind: "touching", text: `${withNet(s, i)} touches ${withNet(s, j)}`.replace(/^a /, "A "), objects: [i, j] });
     });
   }
   return out;

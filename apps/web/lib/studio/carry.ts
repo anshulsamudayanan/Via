@@ -90,9 +90,8 @@ export class Carry {
   }
 
   edits(): Edit[] {
-    const { scene } = this.live;
     const edits: Edit[] = [];
-    for (const { id, part, create } of this.passengers) {
+    for (const { id, at, part, create } of this.passengers) {
       const from = placementOf(part);
       const to = this.place(from);
       if (create) {
@@ -103,12 +102,12 @@ export class Carry {
       if (to.x !== from.x || to.y !== from.y) Object.assign(after, { x: to.x, y: to.y });
       if (to.rotation !== from.rotation) after.rotation = to.rotation;
       if (to.side !== from.side) after.side = to.side;
-      if (Object.keys(after).length) edits.push({ kind: "edit_component", target: { kind: "component", id, label: part.reference }, after });
+      if (Object.keys(after).length) edits.push({ kind: "edit_component", target: this.live.target(at!), after });
     }
     if (!edits.length) return edits;
     const { tracks, vias } = this.followers();
-    for (const [i, p] of vias) edits.push({ kind: "move_via", target: { kind: "via", id: scene.ids[i]!, label: scene.labels[i] }, after: p });
-    for (const [i, ends] of tracks) edits.push({ kind: "set_track_ends", target: { kind: "track", id: scene.ids[i]!, label: scene.labels[i] }, after: ends });
+    for (const [i, p] of vias) edits.push({ kind: "move_via", target: this.live.target(i), after: p });
+    for (const [i, ends] of tracks) edits.push({ kind: "set_track_ends", target: this.live.target(i), after: ends });
     return edits;
   }
 

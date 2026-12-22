@@ -3,6 +3,9 @@
 import type { StudioPrefs } from "./controller";
 import { GRID_SIZES } from "./grid";
 
+export const BROWSE_TABS = ["project", "parts", "footprints", "nets"] as const;
+export const RESULT_TABS = ["messages", "drc", "connectivity", "history"] as const;
+
 export interface PanelPrefs {
   left: boolean;
   right: boolean;
@@ -10,10 +13,13 @@ export interface PanelPrefs {
   leftSize: number;
   rightSize: number;
   bottomSize: number;
+  /** The open tab of the browser panel, and of the bottom one. */
+  browse: (typeof BROWSE_TABS)[number];
+  results: (typeof RESULT_TABS)[number];
 }
 
 export const DEFAULT_PREFS: StudioPrefs = { units: "mm", grid: 0.5, gridVisible: true, snapToGrid: true, labels: true, dimInactive: false, follow: true };
-export const DEFAULT_PANELS: PanelPrefs = { left: true, right: true, bottom: true, leftSize: 272, rightSize: 288, bottomSize: 176 };
+export const DEFAULT_PANELS: PanelPrefs = { left: true, right: true, bottom: true, leftSize: 272, rightSize: 288, bottomSize: 176, browse: "parts", results: "messages" };
 export const PANEL_LIMITS = { leftSize: [200, 480], rightSize: [220, 520], bottomSize: [96, 480] } as const;
 
 const PREFS_KEY = "via-studio-prefs";
@@ -71,6 +77,8 @@ export function loadPanels(narrow: boolean): PanelPrefs {
     leftSize: size("leftSize"),
     rightSize: size("rightSize"),
     bottomSize: size("bottomSize"),
+    browse: BROWSE_TABS.find((t) => t === p.browse) ?? d.browse,
+    results: RESULT_TABS.find((t) => t === p.results) ?? d.results,
   };
 }
 

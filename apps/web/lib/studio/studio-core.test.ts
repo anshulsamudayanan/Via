@@ -6,7 +6,7 @@ import { buildRenderModel } from "@/lib/pcb/render-model";
 import { screenToWorld, worldToScreen, zoomAt } from "@/lib/pcb/viewport";
 import board from "@/test/fixtures/reference-board.json";
 
-import { formatLength, gridLabel, snap, visibleStep } from "./grid";
+import { exactLength, formatLength, gridLabel, parseAngle, parseLength, snap, visibleStep } from "./grid";
 import { distanceTo, objectsAt, objectsIn, touchesRect } from "./hit-test";
 import { buildScene, KIND, netObjects, type Scene } from "./scene";
 import { SpatialIndex } from "./spatial-index";
@@ -189,6 +189,14 @@ describe("grid and coordinates", () => {
     expect(formatLength(2.54, "mil")).toBe("100.0");
     expect(formatLength(2.54, "mm")).toBe("2.540");
     expect(gridLabel(1.27, "mil")).toBe("50 mil");
+  });
+  it("reads lengths as people type them, and writes them without losing anything", () => {
+    expect([" 12.5 ", "12,5 mm", "-.5", "+3.", "100 mil", "100mils", "0.1in", '0.1"'].map((t) => parseLength(t, "mm"))).toEqual([12.5, 12.5, -0.5, 3, 2.54, 2.54, 2.54, 2.54]);
+    expect([parseLength("100", "mil"), parseLength("2.54mm", "mil"), parseLength("-0", "mm")]).toEqual([2.54, 2.54, 0]);
+    expect(["", "mm", "1.2.3", "1 200", "1e3", "12 furlongs", "R1"].map((t) => parseLength(t, "mm"))).toEqual(Array(7).fill(null));
+    expect(["45", "-90°", "22,5 deg"].map(parseAngle)).toEqual([45, -90, 22.5]);
+    expect(parseAngle("north")).toBeNull();
+    expect([exactLength(110, "mm"), exactLength(63.123456, "mm"), exactLength(2.54, "mil"), exactLength(0.1 + 0.2, "mm")]).toEqual(["110", "63.123456", "100", "0.3"]);
   });
   it("thins the drawn grid as 1, 2, 5, 10 so lines never crowd", () => {
     expect(visibleStep(1, 20)).toBe(1);

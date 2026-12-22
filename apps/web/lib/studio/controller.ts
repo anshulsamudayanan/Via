@@ -63,6 +63,14 @@ export interface CursorInfo {
   hover: number | null;
 }
 
+/** Where someone was looking and what they had selected, to go on from there when the next revision opens. */
+export type View = Pick<StudioState, "tool" | "filter" | "visibleLayers" | "show" | "activeLayer"> & {
+  viewport: Viewport | null;
+  fitted: boolean;
+  net: string | null;
+  selected: string[];
+};
+
 export type LayerPreset = "all" | "front" | "back" | "copper" | "default";
 
 /** Boards with more primitives than this show a scaled snapshot while zooming and panning. */
@@ -138,6 +146,8 @@ export class StudioController {
     prefs: StudioPrefs,
     /** Called when the person changes a setting, to remember it. */
     private readonly onPrefs: (prefs: StudioPrefs) => void = () => undefined,
+    /** Opens the board as another revision of it was being looked at. */
+    private readonly from: View | null = null,
   ) {
     this.live = new LiveBoard(board);
     this.editor = new Editor(this, this.live);
@@ -156,7 +166,20 @@ export class StudioController {
       version: 0,
       carrying: null,
     };
+    if (from) {
+      const { tool, filter, visibleLayers, show, activeLayer } = from;
+      const net = this.scene.nets.findIndex((n) => n.name === from.net);
+      this.state = { ...this.state, tool, filter, visibleLayers, show, activeLayer, net: net < 0 ? null : net };
+    }
     this.layerSetVisible = this.visibleSets();
+    this.netItems = this.visibleNet(this.state.net);
+    this.select((from?.selected ?? []).flatMap((id) => this.live.find(id) ?? []).filter(this.drawn));
+  }
+
+  view(): View {
+    const { tool, filter, visibleLayers, show, activeLayer, net, selection } = this.state;
+    const { ids, nets } = this.scene;
+    return { tool, filter, visibleLayers, show, activeLayer, viewport: this.vp, fitted: this.fitted, net: net === null ? null : nets[net]!.name, selected: selection.map((i) => ids[i]!) };
   }
 
   /** The board as it is now, edits included. Always the same object, changed in place. */
@@ -186,6 +209,11 @@ export class StudioController {
     this.state = { ...this.state, ...patch };
     if (redraw) this.invalidate(redraw);
     this.listeners.forEach((l) => l());
+  }
+
+  /** Puts the crosshair somewhere without the pointer: the arrow keys have moved what is being carried. */
+  pointAt(x: number, y: number): void {
+    this.setCursor({ x, y, hover: null });
   }
 
   private setCursor(c: CursorInfo | null): void {
@@ -228,8 +256,10 @@ export class StudioController {
       c.width = Math.max(1, Math.round(width * dpr));
       c.height = Math.max(1, Math.round(height * dpr));
     }
-    if ((!this.vp || this.fitted) && width && height) this.fit();
+    const opening = !this.vp;
+    if ((opening || this.fitted) && width && height) this.fit();
     else if (this.vp) this.setViewport(this.vp);
+    if (opening && this.vp && this.from?.viewport && !this.from.fitted) this.setViewport(this.from.viewport);
     // Setting its size clears a canvas. Paint now rather than in the next frame, or the board would blink
     // for as long as a panel is being dragged.
     if (this.frame !== null) {
@@ -479,6 +509,13 @@ export class StudioController {
     return objectsAt(this.scene, this.index, wx, wy, PICK_TOLERANCE_PX / this.vp.scale, this.pickable, this.onActiveLayer);
   }
 
+  /** The middle of what can be seen, in board coordinates. */
+  get centre(): { x: number; y: number } | null {
+    if (!this.vp) return null;
+    const [x, y] = screenToWorld(this.vp, this.size.width / 2, this.size.height / 2);
+    return { x, y };
+  }
+
   /** Board position of a point, on the grid when snapping is on. */
   snapped(x: number, y: number): [number, number] {
     const { snapToGrid, grid } = this.state;
@@ -678,6 +715,12 @@ export class StudioController {
     } else if (this.state.selection.length) this.select([]);
     else if (this.state.net !== null) this.highlightNet(null);
     else if (this.state.tool !== "select") this.setTool("select");
+  }
+
+  /** What the mouse pointer looks like over the canvas. */
+  get mouse(): "grab" | "move" | "crosshair" {
+    if (this.state.carrying !== null || this.overMovable) return "move";
+    return this.state.tool === "pan" ? "grab" : "crosshair";
   }
 
   setTool(tool: Tool): void {

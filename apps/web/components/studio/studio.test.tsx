@@ -4,8 +4,9 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { DraftServer } from "@/test/draft-server";
 import board from "@/test/fixtures/reference-board.json";
-import { design, mockClient, navigation, project, renderWith, revision } from "@/test/helpers";
+import { design, mockClient, navigation, project, renderWith, revision, router } from "@/test/helpers";
 
 import { Studio } from "./studio";
 
@@ -24,7 +25,11 @@ async function open(c = client()) {
 }
 const properties = () => within(screen.getByRole("region", { name: "Properties" }));
 const row = (list: string, name: RegExp) => within(screen.getByRole("list", { name: list })).getByRole("button", { name });
-const value = (label: string) => properties().getAllByText(label)[0]!.nextElementSibling!.textContent;
+/** What a property says: the text in its field when it can be edited. */
+const value = (label: string) => {
+  const shown = properties().getAllByText(label)[0]!.closest("dt")!.nextElementSibling!;
+  return shown.querySelector("input")?.value ?? shown.textContent;
+};
 
 // jsdom does no layout; give the canvas a size so there is a viewport.
 const size = { clientWidth: 1000, clientHeight: 600 };
@@ -52,7 +57,7 @@ describe("Studio", () => {
     await open();
     await userEvent.click(row("Components", /C1/));
     expect(value("Value")).toBe("100nF");
-    expect([value("X"), value("Y"), value("Rotation"), value("Layer")]).toEqual(["120.000 mm", "115.000 mm", "90°", "B.Cu"]);
+    expect([value("X"), value("Y"), value("Rotation"), value("Layer")]).toEqual(["120", "115", "90", "B.Cu"]);
     await userEvent.click(row("Pads", /GND/));
     expect(properties().getByRole("heading", { name: "Pad" })).toBeTruthy();
     expect(value("Size")).toBe("0.900 × 0.950 mm");
@@ -152,13 +157,13 @@ describe("Studio", () => {
 
   it("says which tools don't exist yet, and doesn't pretend to have results", async () => {
     await open();
-    for (const name of ["Save", "Undo", "Redo", "Move", "Route", "Validate"]) {
+    for (const name of ["Route", "Validate"]) {
       expect(screen.getByRole("button", { name: `${name} (not available yet)` }).getAttribute("aria-disabled")).toBe("true");
     }
     await userEvent.click(screen.getByRole("tab", { name: "Design rules" }));
     expect(screen.getByRole("link", { name: "Analysis" }).getAttribute("href")).toBe("/projects/p1/designs/d1?tab=analysis");
     await userEvent.click(screen.getByRole("tab", { name: "Connectivity" }));
-    expect(screen.getByText(/doesn't check connections yet/)).toBeTruthy();
+    expect(screen.getByText(/Nothing has been edited.*The whole board is checked from Milestone 5.3 on/)).toBeTruthy();
   });
 
   it("closes panels and remembers it", async () => {
@@ -193,5 +198,249 @@ describe("Studio", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Storage is down");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByRole("application")).toBeTruthy());
+  });
+});
+
+describe("editing in Studio", () => {
+  let server: DraftServer;
+  beforeEach(() => {
+    server = new DraftServer();
+    navigation.search = new URLSearchParams();
+    router.replace.mockReset();
+  });
+  const editing = (over: Record<string, Record<string, unknown>> = {}) => client({ drafts: { ...server.drafts }, changes: { ...server.changes }, ...over });
+  const button = (name: string | RegExp) => screen.getByRole("button", { name });
+  const field = (label: string) => properties().getByLabelText<HTMLInputElement>(label);
+  const press = (key: string, more: object = {}) => fireEvent.keyDown(document.body, { key, ...more });
+  const change = async (label: string, text: string) => {
+    await userEvent.clear(field(label));
+    await userEvent.type(field(label), `${text}{Enter}`);
+  };
+  const names = (list: string) => within(screen.getByRole("list", { name: list })).getAllByRole("listitem").map((l) => l.textContent);
+  /** The connection changes and other work left for after an edit. */
+  const settled = () => waitFor(() => expect(server.requests.length).toBeGreaterThan(0), { timeout: 3000 });
+
+  it("moves a part by its coordinates, in any unit, and can undo it", async () => {
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    expect(button("Save").getAttribute("aria-disabled")).toBe("true");
+    await change("X", "4400mil"); // 4400 x 0.0254 mm
+    expect(value("X")).toBe("111.76");
+    await change("Rotation", "45");
+    await userEvent.selectOptions(field("Side"), "bottom");
+    expect([value("Rotation"), value("Layer")]).toEqual(["135", "B.Cu"]); // mirrored left to right: 180 - 45
+    expect(button("Save 3 unsaved edits")).toBeTruthy();
+    expect(properties().queryByText("111.760 mm")).toBeNull();
+    press("z", { ctrlKey: true });
+    press("z", { ctrlKey: true });
+    expect([value("Rotation"), value("Layer"), value("X")]).toEqual(["0", "F.Cu", "111.76"]);
+    await userEvent.click(button("Undo: Move R1"));
+    expect(value("X")).toBe("110");
+    await userEvent.click(button("Redo: Move R1"));
+    expect(value("X")).toBe("111.76");
+    await settled();
+    expect(server.requests.flatMap((r) => r.append.map((t) => t.label))).toEqual(["Move R1", "Rotate R1", "Flip R1"]);
+    expect(server.cursor).toBe(1);
+  });
+
+  it("says what is wrong with a value and keeps it from the board", async () => {
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    await change("Reference", "C1");
+    expect(properties().getByRole("alert").textContent).toBe("C1 is already used.");
+    expect(field("Reference").getAttribute("aria-invalid")).toBe("true");
+    await userEvent.type(field("Reference"), "{Escape}");
+    expect([value("Reference"), properties().queryByRole("alert")]).toEqual(["R1", null]);
+    await change("X", "far");
+    expect(properties().getByRole("alert").textContent).toMatch(/Type a length/);
+    await userEvent.click(row("Components", /C1/)); // what was typed for R1 doesn't turn up here
+    expect([value("X"), properties().queryByRole("alert")]).toEqual(["120", null]);
+    expect(button("Save").getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("edits reference, value, settings and fields", async () => {
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    await change("Reference", "R7");
+    await change("Value", "22k");
+    expect(names("Components").join()).toContain("R722k");
+    await userEvent.click(field("Do not populate"));
+    expect(field("Do not populate").checked).toBe(true);
+    await userEvent.click(properties().getByRole("button", { name: "Add a field" }));
+    await userEvent.type(field("Field name"), "Value");
+    await userEvent.type(field("Field value"), "x");
+    await userEvent.click(properties().getByRole("button", { name: "Add" }));
+    expect(properties().getByRole("alert").textContent).toBe("KiCad uses Value itself.");
+    await userEvent.clear(field("Field name"));
+    await userEvent.type(field("Field name"), "MPN");
+    await userEvent.click(properties().getByRole("button", { name: "Add" }));
+    expect(value("MPN")).toBe("x");
+    await change("MPN", " "); // an empty field goes away
+    expect(properties().queryByLabelText("MPN")).toBeNull();
+    await userEvent.click(field("Locked: can't be moved or deleted"));
+    expect(value("X")).toBe("110.000 mm"); // to read only, now
+    press("Delete");
+    expect(await screen.findByText("R7 is locked. Unlock it in its properties first.")).toBeTruthy();
+    expect(names("Components")).toHaveLength(4);
+  });
+
+  it("connects a pad to another net, and shows what that does", async () => {
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    await userEvent.click(row("Pads", /SIG/));
+    await change("Net", "NOPE");
+    expect(properties().getByRole("alert").textContent).toBe("There is no net with this name on the board.");
+    await change("Net", "GND");
+    expect([value("Net"), value("Name")]).toEqual(["GND", "GND"]);
+    await userEvent.click(screen.getByRole("tab", { name: /Connectivity/ }));
+    await waitFor(() => expect(names("Connection changes")).toEqual(["Short circuitR1.2 (GND) touches a track on F.Cu (SIG)"]));
+    expect(within(screen.getByRole("region", { name: "Status" })).getByText("1 short circuit")).toBeTruthy();
+    await change("Net", " ");
+    expect(value("Net")).toBe("");
+  });
+
+  it("places one more of a footprint with the keyboard alone", async () => {
+    await open(editing());
+    await userEvent.click(screen.getByRole("tab", { name: "Footprints" }));
+    expect(names("Footprints").find((n) => n!.includes("R_0603"))).toBe("R_0603_1608Metric1Place");
+    await userEvent.click(button("Place R_0603_1608Metric"));
+    const canvas = screen.getByRole("application");
+    await waitFor(() => expect(document.activeElement).toBe(canvas));
+    expect(canvas.textContent).toContain("Add R2");
+    // The middle of the 50 x 30 mm board at (100,100), on the 0.5 mm grid, then two steps right and one down.
+    await userEvent.keyboard("{ArrowRight}{ArrowRight}{ArrowDown}r{Enter}");
+    expect([value("Reference"), value("X"), value("Y"), value("Rotation")]).toEqual(["R2", "126", "115.5", "90"]);
+    expect(value("Value")).toBe("R_0603_1608Metric");
+    expect(names("Pads")).toEqual(["1No net", "2No net"]);
+    expect(names("Footprints").find((n) => n!.includes("R_0603"))).toBe("R_0603_1608Metric2Place");
+  });
+
+  it("moves with the arrow keys, duplicates and deletes", async () => {
+    await open(editing());
+    const zoomed = screen.getByTitle("Zoom, relative to the whole board");
+    await userEvent.click(row("Components", /R1/));
+    press("ArrowLeft");
+    press("ArrowUp");
+    expect([value("X"), value("Y")]).toEqual(["109.5", "109.5"]);
+    press("ArrowLeft", { shiftKey: true });
+    expect(value("X")).toBe("109");
+    expect(button("Save 1 unsaved edit")).toBeTruthy(); // steps that follow each other are one edit
+    press("d", { ctrlKey: true });
+    expect(button("Move").getAttribute("aria-pressed")).toBe("true");
+    press("Escape");
+    expect(names("Components")).toHaveLength(4);
+    press("d", { ctrlKey: true });
+    press("Enter");
+    expect(names("Components")).toHaveLength(5);
+    press("Backspace");
+    expect(names("Components")).toHaveLength(4);
+    expect(screen.queryByRole("heading", { name: "Component" })).toBeNull();
+    expect(zoomed.textContent).toBeTruthy();
+  });
+
+  it("lists what was done, goes back to any of it, and discards all of it after asking", async () => {
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    await change("Value", "1k");
+    await userEvent.click(screen.getByRole("tab", { name: "History2" }));
+    expect(names("Edits")).toEqual(["2Edit R1: value", "1Move R13 objects", "r1 as it was opened"]); // two tracks went along
+    await userEvent.click(row("Edits", /as it was opened/));
+    expect([value("X"), value("Value")]).toEqual(["110", "10k"]);
+    await userEvent.click(row("Edits", /Edit R1/));
+    expect([value("X"), value("Value")]).toEqual(["111", "1k"]);
+    await settled();
+    await userEvent.click(button("Discard all edits"));
+    expect(server.discarded).toBe(0);
+    await userEvent.click(button("Discard"));
+    await waitFor(() => expect(screen.getByText(/Nothing has been edited since r1 was opened/)).toBeTruthy());
+    expect([server.discarded, value("X")]).toEqual([1, "110"]);
+  });
+
+  it("saves the edits as the next revision and goes on with it", async () => {
+    const next = revision({ id: "r2", revision_number: 2 });
+    const get = vi.fn().mockResolvedValueOnce(design()).mockResolvedValue(design({ current_revision: next, latest_revision: next, revisions: [next, revision()] }));
+    const moved = structuredClone(normalized);
+    moved.components[0]!.position.x = 111;
+    const c = editing({
+      designs: { get, list: vi.fn().mockResolvedValue([]) },
+      pcb: { normalized: vi.fn(async (_d: string, r: string) => structuredClone(r === "r2" ? moved : normalized)) },
+    });
+    await open(c);
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    const canvas = screen.getByRole("application");
+    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2" }];
+    await userEvent.click(button("Save 1 unsaved edit"));
+    expect(button("Saving")).toBeTruthy();
+    expect(button("Rotate").getAttribute("aria-disabled")).toBe("true"); // nothing changes under way
+    expect(field("X").matches(":disabled")).toBe(true);
+    Object.assign(server, { version: null, transactions: [], cursor: 0 });
+    expect(await screen.findByText("Saved as r2", undefined, { timeout: 5000 })).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("application")).not.toBe(canvas));
+    expect([value("Reference"), value("X")]).toEqual(["R1", "111"]); // still selected
+    expect(screen.getByText("r2")).toBeTruthy();
+    expect(button("Save").getAttribute("aria-disabled")).toBe("true");
+    expect(c.pcb.normalized).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a save failed, part by part, and keeps the edits", async () => {
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    server.statuses = [{ status: "failed", error_message: "1 of 1 changes couldn't be applied." }];
+    server.lastSave = { change_set_id: "cs1", status: "failed", error_code: "patch_refused", error_message: "1 of 1 changes couldn't be applied.", refused: [{ target: { kind: "component", id: "x", label: "R1" }, reason: "the footprint contains a dimension" }] };
+    press("s", { ctrlKey: true });
+    const alert = await screen.findByRole("alert", undefined, { timeout: 5000 });
+    expect(alert.textContent).toContain("Not saved. 1 of 1 changes couldn't be applied. Your edits are still here.");
+    expect(alert.textContent).toContain("R1: the footprint contains a dimension");
+    expect(value("X")).toBe("111");
+    await change("X", "112"); // and can be changed again
+    await userEvent.click(within(alert).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks which edits count when another tab has edited the board", async () => {
+    await open(editing());
+    server.next = [new ApiError(409, "draft_conflict", "This board has been edited in another tab or window.")];
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    expect((await screen.findByRole("alert", undefined, { timeout: 3000 })).textContent).toContain("edited in another tab");
+    expect(screen.getByText("Edits only in this tab")).toBeTruthy();
+    expect(button("Load the edits stored last")).toBeTruthy();
+    await userEvent.click(button("Keep the ones on this screen"));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(screen.getByText("Edits kept on VIA")).toBeTruthy());
+    expect(server.transactions).toHaveLength(1);
+  });
+
+  it("points to unsaved edits of another revision", async () => {
+    const discard = vi.fn().mockResolvedValue(undefined);
+    const get = vi.fn().mockResolvedValue({ version: null, cursor: 0, transactions: [], save: null, others: [{ revision_id: "r0", revision_number: 7, edits: 3, updated_at: "2026-12-22T10:00:00Z" }] });
+    await open(editing({ drafts: { ...server.drafts, get, discard } }));
+    const notice = screen.getByText("You have 3 unsaved edits to r7.").closest("[role=status]") as HTMLElement;
+    expect(within(notice).getByRole("link", { name: "Open r7" }).getAttribute("href")).toBe("/projects/p1/designs/d1/studio?revision=r0");
+    await userEvent.click(within(notice).getByRole("button", { name: "Discard them" }));
+    await waitFor(() => expect(screen.queryByText(/unsaved edits to r7/)).toBeNull());
+    expect(discard).toHaveBeenCalledWith("d1", "r0");
+  });
+
+  it("only shows the board to people who can't edit it, and says why", async () => {
+    const drafts = { get: vi.fn() };
+    const viewer = renderWith(<Studio />, editing({ projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) }, drafts }));
+    await screen.findByRole("application");
+    expect(screen.getByRole("button", { name: "View only. You can view this project, but not edit it." })).toBeTruthy();
+    await userEvent.click(row("Components", /R1/));
+    expect([value("X"), value("Locked"), properties().queryAllByRole("textbox").length]).toEqual(["110.000 mm", "No", 0]);
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    expect(button("Rotate").getAttribute("aria-disabled")).toBe("true");
+    for (const key of ["r", "m", "Delete", "ArrowLeft"]) press(key);
+    expect([value("Rotation"), value("X"), names("Components").length]).toEqual(["0°", "110.000 mm", 4]);
+    expect(drafts.get).not.toHaveBeenCalled(); // VIA wouldn't give it, and it would be empty
+    viewer.unmount();
+    navigation.search = new URLSearchParams("revision=r0");
+    const now = revision({ id: "r2", revision_number: 2 });
+    await open(editing({ designs: { get: vi.fn().mockResolvedValue(design({ current_revision: now, revisions: [now, revision({ id: "r0" })] })), list: vi.fn().mockResolvedValue([]) } }));
+    expect(screen.getByRole("button", { name: "View only. Only the current revision can be edited." })).toBeTruthy();
   });
 });

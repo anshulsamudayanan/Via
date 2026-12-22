@@ -17,6 +17,30 @@ export function formatLength(mm: number, units: Units, digits?: number): string 
   return units === "mm" ? `${mm.toFixed(digits ?? 3)}` : `${(mm / MM_PER_MIL).toFixed(digits ?? 1)}`;
 }
 
+/** A length to edit: as exact as the file, without padding. */
+export function exactLength(mm: number, units: Units): string {
+  return String(Number(units === "mm" ? mm.toFixed(6) : (mm / MM_PER_MIL).toFixed(4)));
+}
+
+const NUMBER = String.raw`([+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+))`;
+const LENGTH = new RegExp(String.raw`^\s*${NUMBER}\s*(mm|mils?|in|inch|")?\s*$`, "i");
+const ANGLE = new RegExp(String.raw`^\s*${NUMBER}\s*(?:°|deg)?\s*$`, "i");
+const number = (text: string) => Number(text.replace(",", "."));
+
+/** A length as people type it, in mm: "12.5", "12,5 mm", "100mil", "0.1in". Without a unit it is in `units`. */
+export function parseLength(text: string, units: Units): number | null {
+  const m = LENGTH.exec(text);
+  if (!m) return null;
+  const unit = (m[2] ?? units).toLowerCase();
+  return Math.round(number(m[1]!) * (unit === "mm" ? 1 : unit.startsWith("mil") ? MM_PER_MIL : 25.4) * 1e6) / 1e6 + 0;
+}
+
+/** An angle in degrees. */
+export function parseAngle(text: string): number | null {
+  const m = ANGLE.exec(text);
+  return m ? number(m[1]!) : null;
+}
+
 export function gridLabel(mm: number, units: Units): string {
   const v = units === "mm" ? mm : mm / MM_PER_MIL;
   return `${Number(v.toFixed(units === "mm" ? 3 : 2))} ${units}`;

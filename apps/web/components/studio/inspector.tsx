@@ -1,24 +1,23 @@
 "use client";
 
-import type { Footprint, NetClassInfo, Pad } from "@via/types";
+import type { NetClassInfo } from "@via/types";
 import type { ReactNode } from "react";
 
 import { errorMessage } from "@/lib/errors";
 import type { SourceObject } from "@/lib/pcb/board-protocol";
-import { formatLength, type Units } from "@/lib/studio/grid";
-import { KIND, KIND_NAMES, objectBounds } from "@/lib/studio/scene";
+import type { StudioController } from "@/lib/studio/controller";
+import { formatLength } from "@/lib/studio/grid";
+import { KIND, KIND_NAMES, objectBounds, SHAPE } from "@/lib/studio/scene";
 import { useAsync } from "@/lib/use-async";
 
-import { useStudio } from "./context";
-import { Prop, Row, SectionTitle } from "./parts";
+import { ComponentProperties, PadProperties } from "./component-properties";
+import { useBoard, useLength, useStudio } from "./context";
+import { Prop, SectionTitle, words } from "./parts";
 
-const PAD_TYPES: Record<Pad["type"], string> = { smd: "SMD", through_hole: "Through-hole", npth: "Unplated hole", connect: "Edge connector" };
 const TITLES = { pad: "Pad", via: "Via", track: "Track", graphic: "Drawing", component: "Component", zone: "Zone" } as const;
 const PLURALS = { pad: "Pads", via: "Vias", track: "Tracks", graphic: "Drawings", component: "Components", zone: "Zones" } as const;
-/** "through_hole" as people write it. */
-const words = (v: string) => (v === "smd" ? "SMD" : v.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()));
 
-/** Properties of what is selected, or of the board when nothing is. Read-only until Milestone 5.2. */
+/** Properties of what is selected, or of the board when nothing is. Those of components can be edited. */
 export function Inspector() {
   const { controller, state } = useStudio();
   const { selection } = state;
@@ -37,129 +36,35 @@ export function Inspector() {
   );
 }
 
-function useLength() {
-  const { units } = useStudio().state;
-  // Undefined: this revision was stored before VIA read the field. Null: the file doesn't set it.
-  return (mm: number | null | undefined, digits?: number) => (mm === undefined ? "Unknown" : mm === null ? "Not set" : `${formatLength(mm, units, digits)} ${units}`);
-}
-
-function Position({ x, y, units }: { x: number; y: number; units: Units }) {
-  return (
-    <>
-      <Prop label="X" value={`${formatLength(x, units)} ${units}`} />
-      <Prop label="Y" value={`${formatLength(y, units)} ${units}`} />
-    </>
-  );
-}
-
 function SingleObject({ index }: { index: number }) {
-  const { controller } = useStudio();
-  const { scene, board } = controller;
-  const source = scene.source[index]!;
-  switch (scene.kind[index]) {
+  switch (useStudio().controller.scene.kind[index]) {
     case KIND.component:
-      return <ComponentFacts index={index} c={board.model.components[source]!.source} />;
-    case KIND.pad: {
-      const parent = scene.parent[index]!;
-      return <PadFacts component={parent} c={board.model.components[scene.source[parent]!]!.source} pad={board.model.components[scene.source[parent]!]!.source.pads[source]!} />;
-    }
+      return <ComponentProperties index={index} />;
+    case KIND.pad:
+      return <PadProperties index={index} />;
     default:
-      return <FetchedObject kind={KIND_NAMES[scene.kind[index]!] as SourceObject["kind"]} source={source} />;
+      return <FetchedObject index={index} />;
   }
 }
 
-function ComponentFacts({ index, c }: { index: number; c: Footprint }) {
+/** Tracks, vias, zones and drawings stay in the worker, so one is fetched when it is looked at. */
+function FetchedObject({ index }: { index: number }) {
   const { controller, state } = useStudio();
   const { scene } = controller;
-  const properties = Object.entries(c.properties).filter(([, v]) => v);
-  return (
-    <>
-      <dl className="py-1">
-        <Prop label="Reference" value={c.reference || "(none)"} />
-        <Prop label="Value" value={c.value ?? "Not set"} />
-        <Prop label="Footprint" value={c.footprint} />
-        <Prop label="Locked" value={c.locked === undefined ? "Unknown" : c.locked ? "Yes" : "No"} mono={false} />
-        {c.attributes.length ? <Prop label="Attributes" value={c.attributes.map(words).join(", ")} mono={false} /> : null}
-      </dl>
-      <SectionTitle>Placement</SectionTitle>
-      <dl className="py-1">
-        <Position {...c.position} units={state.units} />
-        <Prop label="Rotation" value={`${Number(c.rotation.toFixed(3))}°`} />
-        <Prop label="Layer" value={c.layer} />
-      </dl>
-      <SectionTitle>Pads ({c.pads.length})</SectionTitle>
-      <ul aria-label="Pads" className="py-0.5">
-        {c.pads.map((p, k) => (
-          <li key={k} className="h-6">
-            {/* A component's pads directly follow it in the scene. */}
-            <Row onClick={() => controller.reveal([index + 1 + k], true)}>
-              <span className="w-10 shrink-0 truncate font-mono">{p.number || "-"}</span>
-              <span className="min-w-0 flex-1 truncate font-mono text-muted">{p.net ?? "No net"}</span>
-            </Row>
-          </li>
-        ))}
-      </ul>
-      {properties.length ? (
-        <>
-          <SectionTitle>Component data</SectionTitle>
-          <dl className="py-1">{properties.map(([k, v]) => <Prop key={k} label={k} value={v} mono={false} />)}</dl>
-        </>
-      ) : null}
-      <Identity id={scene.ids[index]!} />
-    </>
-  );
-}
-
-function PadFacts({ component, c, pad }: { component: number; c: Footprint; pad: Pad }) {
-  const { controller, state } = useStudio();
-  const len = useLength();
-  return (
-    <>
-      <dl className="py-1">
-        <Prop label="Pad" value={pad.number || "(no number)"} />
-        <Prop
-          label="Component"
-          value={<button type="button" onClick={() => controller.reveal([component], true)} className="text-accent hover:underline">{c.reference || "(none)"}</button>}
-        />
-        <Prop label="Type" value={PAD_TYPES[pad.type]} mono={false} />
-        <Prop label="Shape" value={words(pad.shape)} mono={false} />
-        {pad.roundrect_ratio ? <Prop label="Corner ratio" value={pad.roundrect_ratio} /> : null}
-        <Prop label="Size" value={`${formatLength(pad.size.x, state.units)} × ${len(pad.size.y)}`} />
-        {pad.drill ? <Prop label="Drill" value={pad.drill.slot_length ? `${formatLength(pad.drill.diameter, state.units)} × ${len(pad.drill.slot_length)}` : len(pad.drill.diameter)} /> : null}
-        <Prop label="Layers" value={pad.layers.join(", ")} />
-      </dl>
-      <SectionTitle>Placement</SectionTitle>
-      <dl className="py-1">
-        <Position {...pad.position} units={state.units} />
-        <Prop label="Rotation" value={`${Number(pad.rotation.toFixed(3))}°`} />
-      </dl>
-      {pad.clearance != null || pad.solder_mask_margin != null || pad.solder_paste_margin != null || pad.zone_connection ? (
-        <>
-          <SectionTitle>Overrides</SectionTitle>
-          <dl className="py-1">
-            {pad.clearance != null ? <Prop label="Clearance" value={len(pad.clearance)} /> : null}
-            {pad.solder_mask_margin != null ? <Prop label="Mask margin" value={len(pad.solder_mask_margin)} /> : null}
-            {pad.solder_paste_margin != null ? <Prop label="Paste margin" value={len(pad.solder_paste_margin)} /> : null}
-            {pad.zone_connection ? <Prop label="Zone contact" value={words(pad.zone_connection)} mono={false} /> : null}
-          </dl>
-        </>
-      ) : null}
-    </>
-  );
-}
-
-/** Tracks, vias, zones and drawings stay in the worker, so one is fetched when it is looked at. */
-function FetchedObject({ kind, source }: { kind: SourceObject["kind"]; source: number }) {
-  const { controller, state } = useStudio();
+  const kind = KIND_NAMES[scene.kind[index]!] as SourceObject["kind"];
+  const source = scene.source[index]!;
   const len = useLength();
   const { units } = state;
   const { data: found, error } = useAsync(() => controller.board.object(kind, source), [controller, kind, source]);
   if (error) return <p className="px-3 py-2 text-xs text-danger">{errorMessage(error)}</p>;
   if (!found) return null;
   const point = (p: { x: number; y: number }) => `${formatLength(p.x, units)}, ${formatLength(p.y, units)}`;
+  // Tracks and vias that followed a part are where the scene has them now.
+  const [x1, y1, x2, y2] = scene.geom.subarray(scene.geomStart[index]!) as unknown as [number, number, number, number];
   let rows: ReactNode;
   if (found.kind === "track") {
-    const t = found.object;
+    const straight = scene.shape[index] === SHAPE.capsule;
+    const t = straight ? { ...found.object, start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, length: Math.hypot(x2 - x1, y2 - y1) } : found.object;
     rows = (
       <>
         <Prop label="Type" value={t.kind === "arc" ? "Arc" : "Straight"} mono={false} />
@@ -176,7 +81,8 @@ function FetchedObject({ kind, source }: { kind: SourceObject["kind"]; source: n
     rows = (
       <>
         <Prop label="Type" value={words(v.via_type)} mono={false} />
-        <Position {...v.position} units={units} />
+        <Prop label="X" value={len(x1)} />
+        <Prop label="Y" value={len(y1)} />
         <Prop label="Diameter" value={len(v.diameter)} />
         <Prop label="Drill" value={len(v.drill)} />
         <Prop label="Annular ring" value={len((v.diameter - v.drill) / 2)} />
@@ -287,9 +193,17 @@ function ClassFacts({ c }: { c: NetClassInfo }) {
   );
 }
 
+/** What edits change of the numbers that the parser gives. */
+function counted({ live, board }: StudioController) {
+  const parts = live.components();
+  const back = parts.filter((c) => c.side === "bottom").length;
+  return { front: parts.length - back, back, pads: parts.reduce((n, c) => n + c.source.pads.length, 0), length: board.info.stats.total_track_length + live.stretched };
+}
+
 function BoardFacts() {
   const { controller, state } = useStudio();
   const len = useLength();
+  const now = useBoard(counted);
   const { info } = controller.board;
   const { stats, constraints, source } = info;
   const rules = Object.entries(constraints.rules ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
@@ -300,11 +214,11 @@ function BoardFacts() {
         <Prop label="Size" value={stats.board_width === null || stats.board_height === null ? "No outline" : `${formatLength(stats.board_width, state.units, 2)} × ${len(stats.board_height, 2)}`} />
         <Prop label="Thickness" value={len(stats.board_thickness)} />
         <Prop label="Copper layers" value={stats.copper_layer_count} />
-        <Prop label="Components" value={`${stats.components_top} front, ${stats.components_bottom} back`} />
-        <Prop label="Pads" value={stats.pad_count} />
+        <Prop label="Components" value={`${now.front} front, ${now.back} back`} />
+        <Prop label="Pads" value={now.pads} />
         <Prop label="Nets" value={stats.net_count} />
         <Prop label="Tracks, vias" value={`${stats.track_count}, ${stats.via_count}`} />
-        <Prop label="Track length" value={len(stats.total_track_length, 1)} />
+        <Prop label="Track length" value={len(now.length, 1)} />
       </dl>
       <SectionTitle>Smallest on the board</SectionTitle>
       <dl className="py-1">
@@ -341,15 +255,6 @@ function BoardFacts() {
         <Prop label="Written by" value={[source.generator, source.generator_version].filter(Boolean).join(" ") || "Unknown"} />
         <Prop label="Model" value={`schema ${info.schema_version}`} />
       </dl>
-    </>
-  );
-}
-
-function Identity({ id }: { id: string }) {
-  return (
-    <>
-      <SectionTitle>Identity</SectionTitle>
-      <dl className="py-1"><Prop label="VIA id" value={id} /></dl>
     </>
   );
 }

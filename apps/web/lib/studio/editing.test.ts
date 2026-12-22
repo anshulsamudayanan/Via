@@ -139,7 +139,7 @@ describe("connections", () => {
     b.commit(c.edits());
     // c1 now runs from R1.1 below to (109.175, 105), across R1.2 above: at y = 109.175 it is at x = 109.766.
     // c4 starts at R1.2's centre, 0.23 from the middle of c1: less than their half widths, 0.15 + 0.125.
-    expect(b.issues()).toEqual(["R1.2 (SIG) touches a track on F.Cu (VCC)", "a track on F.Cu (VCC) touches a track on F.Cu (SIG)"]);
+    expect(b.issues()).toEqual(["R1.2 (SIG) touches a track on F.Cu (VCC)", "A track on F.Cu (VCC) touches a track on F.Cu (SIG)"]);
   });
 
   it("sees a pad given another net as touching its old track", () => {

@@ -28,6 +28,11 @@ export interface Transaction {
   readonly changes: readonly Edit[];
 }
 
+/** What the server keeps of one draft, and what it saves in one go: services/drafts.py and services/changes.py. */
+export const MAX_TRANSACTIONS = 2_000;
+export const MAX_DRAFT_CHANGES = 50_000;
+export const MAX_SAVED_CHANGES = 10_000;
+
 const MAPS = ["properties", "flags", "pad_nets"] as const;
 
 /** Two edits of one object as a single one, the later one counting. `collapse` in via_opt/changes.py does the same. */

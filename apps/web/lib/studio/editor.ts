@@ -9,8 +9,9 @@ import type { Point } from "@via/types";
 
 import { Carry, type Passenger } from "./carry";
 import { type ComponentState, type Placement, placementOf, takesNet } from "./component-state";
+import { type ConnectionChange, connectionChanges } from "./connections";
 import type { StudioController } from "./controller";
-import { type Edit, EditHistory, mergeEdits, type Transaction } from "./edits";
+import { type Edit, EditHistory, MAX_DRAFT_CHANGES, MAX_SAVED_CHANGES, MAX_TRANSACTIONS, mergeEdits, type Transaction } from "./edits";
 import type { LiveBoard } from "./live-board";
 import { anotherOf, duplicates } from "./new-parts";
 import { KIND } from "./scene";
@@ -29,9 +30,9 @@ export interface Carrying {
 export class Editor {
   readonly history = new EditHistory();
   carrying: Carrying | null = null;
-  /** Shows a short message to the person. Set by the page. */
-  notify: (message: string) => void = () => undefined;
+  private notify: (message: string) => void = () => undefined;
   private found: { selection: readonly number[]; parts: readonly number[] } = { selection: [], parts: [] };
+  private checked: { version: number; changes: ConnectionChange[] } = { version: -1, changes: [] };
   /** The nudges that the next one may still join. */
   private nudged: { parts: string; at: number } | null = null;
 
@@ -39,6 +40,11 @@ export class Editor {
     private readonly c: StudioController,
     private readonly live: LiveBoard,
   ) {}
+
+  /** How to tell the person why something can't be done. */
+  onNotice(show: (message: string) => void): void {
+    this.notify = show;
+  }
 
   /** False when the board is only being looked at. Nothing here changes anything then. */
   private get enabled(): boolean {
@@ -68,8 +74,20 @@ export class Editor {
   private commit(label: string, changes: Edit[], select: readonly string[] = [], replaces = 0): void {
     if (!changes.length) return;
     const done = this.history.transactions.slice(0, this.history.cursor - replaces);
-    this.load([...done, { label, changes }], done.length + 1);
+    const objects = new Set([...this.history.edited(), ...changes.map((c) => c.target.id)]).size;
+    if (changes.length > MAX_SAVED_CHANGES) return this.notify("That changes more objects than VIA can save at once.");
+    if (objects > MAX_SAVED_CHANGES || done.length >= MAX_TRANSACTIONS || done.reduce((n, t) => n + t.changes.length, changes.length) > MAX_DRAFT_CHANGES) {
+      return this.notify("This is as much as VIA keeps unsaved. Save the board to go on.");
+    }
+    this.load([...done, { label: label.slice(0, 200), changes }], done.length + 1);
     if (select.length) this.c.reveal(select.map((id) => this.live.find(id)!), true);
+  }
+
+  /** What the edits did to connections. Worked out once per edit, by whoever asks first. */
+  get connections(): ConnectionChange[] {
+    const { version } = this.c.state;
+    if (this.checked.version !== version) this.checked = { version, changes: connectionChanges(this.live, this.history) };
+    return this.checked.changes;
   }
 
   // ---------------------------------------------------------------- what an action applies to
@@ -142,19 +160,18 @@ export class Editor {
     this.carry(copies, this.c.cursor, this.label("Add", copies));
   }
 
-  /** One more of a footprint that is on the board, held by its anchor. */
+  /** One more of a footprint that is on the board, held by its anchor. It comes to the pointer, or into view. */
   place(footprint: string): void {
     this.cancel();
     const part = this.enabled ? anotherOf(this.live, footprint) : null;
-    if (part) this.carry([part], null, this.label("Add", [part]));
+    if (part) this.carry([part], null, this.label("Add", [part]), this.c.cursor ?? this.c.centre);
   }
 
-  private carry(passengers: Passenger[], from: Point | null, label: string): void {
+  private carry(passengers: Passenger[], from: Point | null, label: string, to: Point | null = this.c.cursor): void {
     const move = this.start(passengers);
     this.carrying = { move, from: from ?? move.lead, label };
     this.hideCarried();
-    const { cursor } = this.c;
-    if (!from && cursor) this.carryTo(cursor.x, cursor.y);
+    if (!from && to) this.carryTo(to.x, to.y);
   }
 
   private hideCarried(): void {
@@ -220,12 +237,20 @@ export class Editor {
     this.commit(this.label(verb, passengers), move.edits(), passengers.map((p) => p.id));
   }
 
-  /** Moves the selection by whole grid steps. False when there is nothing to move. */
+  /** Moves the selection, or what is being carried, by whole grid steps. False when there is nothing to move. */
   nudge(dx: number, dy: number): boolean {
-    if (!this.enabled || this.carrying || !this.selected().length) return false;
+    const { grid } = this.c.state;
+    if (this.carrying) {
+      const { move } = this.carrying;
+      move.moveBy(move.shift.x + dx * grid, move.shift.y + dy * grid);
+      const at = this.c.cursor ?? move.lead;
+      this.regrip(at.x, at.y); // the pointer goes on from here
+      this.c.pointAt(at.x, at.y);
+      return true;
+    }
+    if (!this.enabled || !this.selected().length) return false;
     const parts = this.movable();
     if (!parts.length) return true;
-    const { grid } = this.c.state;
     const passengers = this.passengers(parts);
     const move = this.start(passengers);
     move.moveBy(dx * grid, dy * grid);
@@ -241,13 +266,15 @@ export class Editor {
     const parts = this.carrying ? [] : this.movable();
     if (!parts.length) return;
     const passengers = this.passengers(parts);
-    this.commit(this.label("Delete", passengers), passengers.map((p) => ({ kind: "remove_component", target: this.target(p.at!), after: {} })));
+    this.commit(this.label("Delete", passengers), passengers.map((p) => ({ kind: "remove_component", target: this.live.target(p.at!), after: {} })));
   }
 
   // ---------------------------------------------------------------- properties
 
-  private target(i: number): Edit["target"] {
-    return { kind: "component", id: this.live.scene.ids[i]!, label: this.live.scene.labels[i] };
+  /** Locks or unlocks the selected parts. */
+  lock(locked: boolean): void {
+    const parts = this.enabled && !this.carrying ? this.selected().filter((i) => Boolean(this.live.scene.locked[i]) !== locked) : [];
+    if (parts.length) this.commit(this.label(locked ? "Lock" : "Unlock", this.passengers(parts)), parts.map((i) => ({ kind: "edit_component", target: this.live.target(i), after: { locked } })));
   }
 
   /** Puts a part exactly where it was typed to be. Its tracks follow as in a drag. */
@@ -264,7 +291,7 @@ export class Editor {
 
   /** Sets properties of a part. `what` names them for the history, e.g. "value". */
   edit(i: number, after: ComponentState, what: string): void {
-    if (this.enabled) this.commit(`Edit ${this.live.scene.labels[i] || "a part"}: ${what}`, [{ kind: "edit_component", target: this.target(i), after }]);
+    if (this.enabled) this.commit(`Edit ${this.live.scene.labels[i] || "a part"}: ${what}`, [{ kind: "edit_component", target: this.live.target(i), after }]);
   }
 
   /** Connects a pad to a net, or to nothing. Pads that share its number are the same pin, so they go with it. */

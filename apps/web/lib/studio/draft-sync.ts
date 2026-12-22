@@ -1,0 +1,259 @@
+/**
+ * Keeps the edits on VIA's server while they are made, and turns them into the next revision when they are saved.
+ *
+ * What is sent is the difference between the history here and the one the server has: how many transactions still
+ * hold, the new ones, and how many are in effect. One request at a time, and a request without an answer is repeated
+ * as it was, which the server recognizes. The rules are in docs/CHANGE_MANAGEMENT.md, "Studio drafts".
+ */
+
+import { ApiError, type ViaClient } from "@via/api-client";
+import type { DesignDraft, DraftUpdate } from "@via/types";
+
+import { errorMessage } from "@/lib/errors";
+import { uuid } from "@/lib/uuid";
+
+import type { StudioController } from "./controller";
+import type { Edit, Transaction } from "./edits";
+
+export interface SyncState {
+  /**
+   * Where the edits are. `stored`: with the server. `sending`: on their way. `waiting`: in this tab only, trying
+   * again. `conflict`: another tab has edited this board too. `stopped`: the server doesn't take them.
+   */
+  store: "stored" | "sending" | "waiting" | "conflict" | "stopped";
+  /** What is wrong, until it is over. */
+  problem: string | null;
+  saving: boolean;
+  /** Why the last attempt to save failed. */
+  failure: { message: string; refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[] } | null;
+}
+
+/** Edits are sent this long after the first of them, so a burst goes in one request. */
+const DELAY_MS = 500;
+const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
+const POLL_MS = [400, 700, 1000, 1500, 2000];
+/** The most new transactions the server takes in one request. */
+const MAX_APPEND = 500;
+
+interface History {
+  transactions: readonly Transaction[];
+  cursor: number;
+}
+
+/** Whether the same request may work later. After signing in again in another tab, for instance. */
+const temporary = (err: unknown) => err instanceof ApiError && (err.isNetworkError || err.status >= 500 || err.status === 429 || err.status === 401);
+
+export class DraftSync {
+  state: SyncState = { store: "stored", problem: null, saving: false, failure: null };
+  private readonly listeners = new Set<() => void>();
+  /** What the server has. */
+  private stored: History & { version: string | null };
+  /** A request that was sent and not answered. Nothing else may be sent before it is. */
+  private unanswered: { body: DraftUpdate; makes: History } | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running = false;
+  private wake: () => void = () => undefined;
+  private live = false;
+
+  constructor(
+    private readonly api: Pick<ViaClient, "drafts" | "changes">,
+    private readonly designId: string,
+    private readonly revisionId: string,
+    private readonly c: StudioController,
+    private readonly draft: DesignDraft,
+    /** The edits are in a new revision now. */
+    private readonly onSaved: (revisionId: string) => void,
+  ) {
+    const transactions = draft.transactions.map(({ label, changes }) => ({ label, changes: changes as unknown as Edit[] }));
+    this.stored = { version: draft.version, transactions, cursor: draft.cursor };
+    c.editor.load(transactions, draft.cursor);
+    const save = draft.save;
+    if (save?.status === "failed") this.state.failure = { message: save.error_message ?? "The board couldn't be saved.", refused: save.refused };
+  }
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+  getState = () => this.state;
+
+  private set(patch: Partial<SyncState>): void {
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach((l) => l());
+  }
+
+  /** Starts to follow the edits. The returned function stops it, after sending what is left. */
+  start(): () => void {
+    this.live = true;
+    const off = this.c.subscribe(() => this.changed());
+    const now = () => void this.push();
+    const hidden = () => document.visibilityState === "hidden" && now();
+    // The browser asks before it closes a tab that has edits nobody else has.
+    const leaving = (e: BeforeUnloadEvent) => this.behind() && e.preventDefault();
+    window.addEventListener("online", now);
+    window.addEventListener("beforeunload", leaving);
+    document.addEventListener("visibilitychange", hidden);
+    const save = this.draft.save;
+    if (save?.status === "applying") {
+      // The page was opened again while its edits were being saved.
+      this.set({ saving: true });
+      this.c.setEditable(false);
+      void this.finish(save.change_set_id);
+    }
+    return () => {
+      off();
+      now();
+      this.live = false;
+      window.removeEventListener("online", now);
+      window.removeEventListener("beforeunload", leaving);
+      document.removeEventListener("visibilitychange", hidden);
+    };
+  }
+
+  private get history(): History {
+    return this.c.editor.history;
+  }
+
+  /** Whether there is anything the server doesn't have. */
+  private behind(): boolean {
+    return this.history.transactions !== this.stored.transactions || this.history.cursor !== this.stored.cursor;
+  }
+
+  private changed(): void {
+    if (this.behind() && !this.running && this.timer === null && this.state.store !== "conflict" && this.state.store !== "stopped") {
+      this.timer = setTimeout(() => void this.push(), DELAY_MS);
+    }
+  }
+
+  private next(): { body: DraftUpdate; makes: History } {
+    const { stored } = this;
+    const { transactions, cursor } = this.history;
+    let keep = 0;
+    while (keep < stored.transactions.length && stored.transactions[keep] === transactions[keep]) keep++;
+    const upTo = Math.min(transactions.length, keep + MAX_APPEND);
+    const makes = { transactions: upTo < transactions.length ? transactions.slice(0, upTo) : transactions, cursor: Math.min(cursor, upTo) };
+    const append = transactions.slice(keep, upTo).map(({ label, changes }) => ({ label, changes: changes as unknown as DraftUpdate["append"][number]["changes"] }));
+    return { makes, body: { revision_id: this.revisionId, version: stored.version, next_version: uuid(), keep, append, cursor: makes.cursor } };
+  }
+
+  /** Sends everything the server doesn't have, and keeps trying. Does nothing but hurry when that is going on already. */
+  private async push(): Promise<void> {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    if (this.running) return this.wake();
+    if (!this.behind() || this.state.store === "conflict" || this.state.store === "stopped") return;
+    this.running = true;
+    this.set({ store: "sending", problem: null });
+    let failures = 0;
+    while (this.behind() || this.unanswered) {
+      const request = (this.unanswered ??= this.next());
+      try {
+        const { version } = await this.api.drafts.update(this.designId, request.body);
+        this.stored = { version, ...request.makes };
+        this.unanswered = null;
+        failures = 0;
+      } catch (err) {
+        if (!temporary(err)) {
+          this.unanswered = null;
+          this.stop(err);
+          break;
+        }
+        const signedOut = (err as ApiError).status === 401;
+        this.set({ store: "waiting", problem: signedOut ? "You have been signed out. Sign in again in another tab to keep your edits." : "VIA can't be reached. Your newest edits are only in this tab until it answers." });
+        if (!this.live) break;
+        await new Promise<void>((resolve) => {
+          this.wake = () => {
+            clearTimeout(timer);
+            this.wake = () => undefined;
+            this.set({ store: "sending" });
+            resolve();
+          };
+          const timer = setTimeout(this.wake, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]);
+        });
+      }
+    }
+    this.running = false;
+    if (this.state.store === "sending") this.set({ store: "stored", problem: null });
+  }
+
+  /** The server has refused the edits, and would again. */
+  private stop(err: unknown): void {
+    const conflict = err instanceof ApiError && (err.code === "draft_conflict" || err.code === "save_in_progress");
+    this.set({ store: conflict ? "conflict" : "stopped", problem: errorMessage(err, "VIA couldn't store your edits.") });
+  }
+
+  /** After a conflict: puts what is on the screen in the place of what the other tab stored. */
+  async keepMine(): Promise<void> {
+    try {
+      const { version } = await this.api.drafts.get(this.designId, this.revisionId);
+      this.stored = { version, transactions: [], cursor: 0 };
+      this.set({ store: "stored", problem: null });
+      await this.push();
+    } catch (err) {
+      this.set({ problem: errorMessage(err) });
+    }
+  }
+
+  /** Undoes everything, for good. */
+  async discard(): Promise<void> {
+    if (!(await this.settled())) return;
+    try {
+      await this.api.drafts.discard(this.designId, this.revisionId);
+      const none: readonly Transaction[] = [];
+      this.stored = { version: null, transactions: none, cursor: 0 };
+      this.c.editor.load(none, 0);
+      this.set({ failure: null });
+    } catch (err) {
+      this.set({ problem: errorMessage(err) });
+      throw err;
+    }
+  }
+
+  /** Hurries, and waits for the first answer. True when the server has everything. */
+  private async settled(): Promise<boolean> {
+    void this.push();
+    while (this.state.store === "sending") {
+      await new Promise<void>((resolve) => {
+        const off = this.subscribe(() => (off(), resolve()));
+      });
+    }
+    return this.state.store === "stored";
+  }
+
+  /** Makes the next revision of the edits in effect. */
+  async save(): Promise<void> {
+    if (this.state.saving || !this.c.state.editable) return;
+    this.c.setEditable(false);
+    this.set({ saving: true, failure: null });
+    try {
+      if (!(await this.settled())) throw new Error();
+      const set = await this.api.drafts.save(this.designId, { revision_id: this.revisionId, version: this.stored.version });
+      await this.finish(set.id);
+    } catch (err) {
+      this.saveFailed(err instanceof ApiError ? err.message : (this.state.problem ?? "The board couldn't be saved. Please try again."));
+    }
+  }
+
+  private saveFailed(message: string, refused: NonNullable<SyncState["failure"]>["refused"] = []): void {
+    this.set({ saving: false, failure: { message, refused } });
+    this.c.setEditable(true);
+  }
+
+  /** Waits until a save is done. */
+  private async finish(id: string): Promise<void> {
+    for (let k = 0; this.live; k++) {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS[Math.min(k, POLL_MS.length - 1)]));
+      try {
+        const set = await this.api.changes.status(id);
+        if (set.status === "applying") continue;
+        if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id);
+        const { save } = await this.api.drafts.get(this.designId, this.revisionId);
+        return this.saveFailed(set.error_message ?? "The board couldn't be saved.", save?.refused);
+      } catch (err) {
+        if (!temporary(err)) return this.saveFailed(errorMessage(err));
+      }
+    }
+  }
+
+  dismissFailure = (): void => this.set({ failure: null });
+}

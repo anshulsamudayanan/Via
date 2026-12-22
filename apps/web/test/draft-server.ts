@@ -1,0 +1,49 @@
+import { ApiError } from "@via/api-client";
+import type { DesignDraft, DraftUpdate } from "@via/types";
+import { vi } from "vitest";
+
+const down = new ApiError(0, "network_error", "Could not reach the VIA API.");
+
+/** Follows the rules of via_api/services/drafts.py, so a request that VIA would refuse fails here too. */
+export class DraftServer {
+  version: string | null = null;
+  transactions: DraftUpdate["append"] = [];
+  cursor = 0;
+  requests: DraftUpdate[] = [];
+  /** What happens to the next requests: fails before or after it took effect, or with an answer of its own. */
+  next: ("before" | "after" | ApiError)[] = [];
+  statuses: object[] = [];
+  lastSave: DesignDraft["save"] = null;
+  saved = vi.fn();
+  discarded = 0;
+
+  readonly drafts = {
+    get: async (): Promise<DesignDraft> => ({
+      version: this.version, cursor: this.cursor, save: this.lastSave, others: [],
+      transactions: structuredClone(this.transactions).map((t) => ({ ...t, created_at: "2026-12-22T10:00:00Z" })),
+    }),
+    update: async (_design: string, body: DraftUpdate) => {
+      this.requests.push(structuredClone(body));
+      const trouble = this.next.shift();
+      if (trouble === "before") throw down;
+      if (trouble instanceof ApiError) throw trouble;
+      if (body.next_version !== this.version) {
+        if (body.version !== this.version) throw new ApiError(409, "draft_conflict", "This board has been edited in another tab or window.");
+        if (body.keep > this.transactions.length || body.cursor > body.keep + body.append.length || body.append.length > 500) throw new ApiError(422, "invalid_draft", "The edit history doesn't add up.");
+        this.transactions = [...this.transactions.slice(0, body.keep), ...body.append];
+        this.cursor = body.cursor;
+        this.version = body.next_version;
+      }
+      if (trouble === "after") throw down;
+      return { version: this.version };
+    },
+    discard: async () => {
+      Object.assign(this, { version: null, transactions: [], cursor: 0, discarded: this.discarded + 1 });
+    },
+    save: async (_design: string, body: object) => {
+      this.saved(body);
+      return { id: "cs1" };
+    },
+  };
+  readonly changes = { status: async () => this.statuses.shift() ?? { status: "applying" } };
+}

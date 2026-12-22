@@ -15,7 +15,7 @@ import {
 
 import { applyState, type LayerFlip, layerFlip, newComponent } from "./component-state";
 import type { Edit, EditHistory } from "./edits";
-import { exists, groupByNet, KIND, type Scene, SceneWriter, SHAPE } from "./scene";
+import { exists, groupByNet, KIND, KIND_NAMES, type Scene, SceneWriter, SHAPE } from "./scene";
 import { SpatialIndex } from "./spatial-index";
 
 export type Drawable = Pick<RenderModel, "layers" | "vias" | "holes">;
@@ -28,6 +28,8 @@ export class LiveBoard {
   readonly kindOf: KindOf;
   /** Scene index of each of `parts`. */
   readonly partAt: number[] = [];
+  /** How much longer the tracks are than in the revision, in mm. */
+  stretched = 0;
 
   private readonly writer: SceneWriter;
   private readonly nowhere: number;
@@ -62,6 +64,12 @@ export class LiveBoard {
 
   find(id: string): number | undefined {
     return this.byId.get(id);
+  }
+
+  /** An object as an edit names it. The server takes labels of up to 300 characters; a net's name can be longer. */
+  target(i: number): Edit["target"] {
+    const { kind, ids, labels } = this.scene;
+    return { kind: KIND_NAMES[kind[i]!] as Edit["target"]["kind"], id: ids[i]!, label: labels[i]!.slice(0, 300) };
   }
 
   /** The component at a scene index. */
@@ -176,6 +184,7 @@ export class LiveBoard {
     const length = () => Math.hypot(s.geom[a + 2]! - s.geom[a]!, s.geom[a + 3]! - s.geom[a + 1]!);
     const was = length();
     s.geom.set([start.x, start.y, end.x, end.y], a);
+    this.stretched += length() - was;
     if (s.net[i]! >= 0) s.nets[s.net[i]!]!.length += length() - was;
     s.bounds.set([Math.min(start.x, end.x) - r, Math.min(start.y, end.y) - r, Math.max(start.x, end.x) + r, Math.max(start.y, end.y) + r], 4 * i);
     this.stale.tracks.add(s.layerSets[s.layers[i]!]![0]!);

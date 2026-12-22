@@ -9,30 +9,26 @@ import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { layerColor } from "@/lib/pcb/palette";
 import type { RenderComponent } from "@/lib/pcb/render-model";
-import type { LayerPreset } from "@/lib/studio/controller";
+import type { LayerPreset, StudioController } from "@/lib/studio/controller";
 import { formatLength } from "@/lib/studio/grid";
-import { KIND, KIND_NAMES, type KindName } from "@/lib/studio/scene";
+import { BROWSE_TABS, type PanelPrefs } from "@/lib/studio/preferences";
+import { exists, KIND, KIND_NAMES, type KindName } from "@/lib/studio/scene";
 import { useAsync } from "@/lib/use-async";
 import { useTheme } from "@/lib/use-theme";
 
-import { useStudio } from "./context";
+import { useBoard, useStudio } from "./context";
 import { PanelTabs, Row, VirtualList } from "./parts";
 
-const TABS = [
-  { id: "project", label: "Project" },
-  { id: "parts", label: "Components" },
-  { id: "footprints", label: "Footprints" },
-  { id: "nets", label: "Nets" },
-] as const;
+const LABELS = { project: "Project", parts: "Components", footprints: "Footprints", nets: "Nets" };
+const TABS = BROWSE_TABS.map((id) => ({ id, label: LABELS[id] }));
 
 const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
-export function BrowserPanel() {
-  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("parts");
+export function BrowserPanel({ tab, onTab }: { tab: PanelPrefs["browse"]; onTab: (tab: PanelPrefs["browse"]) => void }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-0 flex-[3] flex-col">
-        <PanelTabs label="Browse the board" tabs={TABS} value={tab} onChange={setTab}>
+        <PanelTabs label="Browse the board" tabs={TABS} value={tab} onChange={onTab}>
           {tab === "project" ? <ProjectTree /> : tab === "parts" ? <Parts /> : tab === "footprints" ? <Footprints /> : <Nets />}
         </PanelTabs>
       </div>
@@ -60,22 +56,12 @@ function Filter({ label, value, onChange, count, total }: { label: string; value
   );
 }
 
-/** Scene index of each component: components are added to the scene in file order. */
-function useComponentObjects(): number[] {
-  const { controller } = useStudio();
-  return useMemo(() => {
-    const out: number[] = [];
-    const { kind, source, count } = controller.scene;
-    for (let i = 0; i < count; i++) if (kind[i] === KIND.component) out[source[i]!] = i;
-    return out;
-  }, [controller]);
-}
+const parts = (c: StudioController) => c.live.components();
 
 function Parts() {
   const { controller, state } = useStudio();
-  const objects = useComponentObjects();
   const [q, setQ] = useState("");
-  const all = controller.board.model.components;
+  const all = useBoard(parts);
   const list = useMemo(() => {
     const term = q.trim().toLowerCase();
     const matches = (c: RenderComponent) => [c.reference, c.value ?? "", c.footprint].some((v) => v.toLowerCase().includes(term));
@@ -89,7 +75,7 @@ function Parts() {
         label="Components"
         empty={all.length ? "No component matches." : "This board has no components."}
         render={(c) => {
-          const i = objects[c.index]!;
+          const i = controller.live.partAt[c.index]!;
           return (
             <Row selected={state.selection.includes(i)} onClick={() => controller.reveal([i])}>
               <span className="w-14 shrink-0 truncate font-mono">{c.reference || "(none)"}</span>
@@ -103,19 +89,17 @@ function Parts() {
   );
 }
 
+/** The footprints of this revision, each with the components that have it now. One without any can still be placed. */
+function footprints({ board, live }: StudioController) {
+  const groups = new Map<string, number[]>(board.model.components.map((c) => [c.footprint, []]));
+  for (const c of live.components()) groups.get(c.footprint)!.push(live.partAt[c.index]!);
+  return [...groups].map(([name, items]) => ({ name, items })).sort((a, b) => byName(a.name, b.name));
+}
+
 function Footprints() {
-  const { controller, state } = useStudio();
-  const objects = useComponentObjects();
+  const { controller, state, readOnly } = useStudio();
   const [q, setQ] = useState("");
-  const groups = useMemo(() => {
-    const m = new Map<string, number[]>();
-    for (const c of controller.board.model.components) {
-      const g = m.get(c.footprint);
-      if (g) g.push(objects[c.index]!);
-      else m.set(c.footprint, [objects[c.index]!]);
-    }
-    return [...m].map(([name, items]) => ({ name, items })).sort((a, b) => byName(a.name, b.name));
-  }, [controller, objects]);
+  const groups = useBoard(footprints);
   const term = q.trim().toLowerCase();
   const list = term ? groups.filter((g) => g.name.toLowerCase().includes(term)) : groups;
   const selected = new Set(state.selection);
@@ -126,21 +110,35 @@ function Footprints() {
         items={list}
         label="Footprints"
         empty={groups.length ? "No footprint matches." : "This board has no footprints."}
-        render={(g) => (
-          <Row selected={g.items.every((i) => selected.has(i))} onClick={() => controller.reveal(g.items)}>
-            <span className="min-w-0 flex-1 truncate font-mono" title={g.name}>{g.name.slice(g.name.indexOf(":") + 1) || "(unnamed)"}</span>
-            <span className="text-[11px] text-subtle tabular-nums">{g.items.length}</span>
-          </Row>
-        )}
+        render={(g) => {
+          const name = g.name.slice(g.name.indexOf(":") + 1) || "(unnamed)";
+          return (
+            <div className="flex h-full">
+              <div className="min-w-0 flex-1">
+                <Row selected={g.items.length > 0 && g.items.every((i) => selected.has(i))} onClick={() => controller.reveal(g.items)}>
+                  <span className="min-w-0 flex-1 truncate font-mono" title={g.name}>{name}</span>
+                  <span className="text-[11px] text-subtle tabular-nums">{g.items.length}</span>
+                </Row>
+              </div>
+              {readOnly === null ? (
+                <button type="button" disabled={!state.editable} aria-label={`Place ${name}`} title="Add one more of this footprint, connected to nothing" onClick={() => controller.editor.place(g.name)} className="shrink-0 px-3 text-xs text-accent hover:bg-surface-hover focus-visible:outline-offset-[-2px] disabled:text-subtle">
+                  Place
+                </button>
+              ) : null}
+            </div>
+          );
+        }}
       />
     </>
   );
 }
 
+const nets = (c: StudioController) => c.scene.nets.map((n, index) => ({ ...n, index })).sort((a, b) => byName(a.name, b.name));
+
 function Nets() {
   const { controller, state } = useStudio();
   const [q, setQ] = useState("");
-  const all = useMemo(() => controller.scene.nets.map((n, index) => ({ ...n, index })).sort((a, b) => byName(a.name, b.name)), [controller]);
+  const all = useBoard(nets);
   const term = q.trim().toLowerCase();
   const list = term ? all.filter((n) => n.name.toLowerCase().includes(term)) : all;
   return (
@@ -269,13 +267,15 @@ function Layers() {
   );
 }
 
+function countObjects({ scene }: StudioController): number[] {
+  const counts = new Array<number>(KIND_NAMES.length).fill(0);
+  for (let i = 0; i < scene.count; i++) if (exists(scene, i)) counts[scene.kind[i]!]!++;
+  return counts;
+}
+
 function Objects() {
   const { controller, state } = useStudio();
-  const counts = useMemo(() => {
-    const c = new Array<number>(KIND_NAMES.length).fill(0);
-    for (const k of controller.scene.kind) c[k]!++;
-    return c;
-  }, [controller]);
+  const counts = useBoard(countObjects);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <table className="w-full text-xs">

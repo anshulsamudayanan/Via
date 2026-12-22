@@ -9,7 +9,7 @@ import { openBoard } from "@/test/studio-board";
 import { type PointerInput, StudioController } from "./controller";
 import { boardMessages } from "./messages";
 import { drawSelection } from "./overlay";
-import { DEFAULT_PREFS, loadPanels, loadPrefs, savePanels, savePrefs } from "./preferences";
+import { DEFAULT_PANELS, DEFAULT_PREFS, loadPanels, loadPrefs, savePanels, savePrefs } from "./preferences";
 import { KIND_NAMES } from "./scene";
 
 // Positions by hand from via_reference_v8.kicad_pcb: see the note in studio-core.test.ts.
@@ -266,6 +266,41 @@ describe("moving around", () => {
   });
 });
 
+describe("going on with another revision", () => {
+  const next = (d = design) => {
+    const n = new StudioController(studioBoard(d), { ...DEFAULT_PREFS }, undefined, c.view());
+    n.resize(1000, 600, 1);
+    return n;
+  };
+
+  it("keeps the view, the layers, the net and the selection", () => {
+    c.applyPreset("back");
+    c.setActiveLayer("B.Cu");
+    c.setFilter("zone", false);
+    c.highlightNet(c.scene.nets.findIndex((n) => n.name === "GND"));
+    c.select([find("component:C1"), find("pad:J1.1")]);
+    c.zoom(1);
+    c.pan(13, -7);
+    const d = structuredClone(design);
+    d.components.shift(); // R1 is gone, so everything has another place in the scene
+    const n = next(d);
+    expect(n.viewport).toEqual(c.viewport);
+    expect(n.state.selection.map((i) => n.scene.labels[i])).toEqual(["C1", "J1.1"]);
+    expect([n.state.visibleLayers, n.state.activeLayer, n.state.filter.zone]).toEqual([c.state.visibleLayers, "B.Cu", false]);
+    expect(n.scene.nets[n.state.net!]!.name).toBe("GND");
+  });
+
+  it("stays fitted when it was, and doesn't mind what is gone", () => {
+    click(110, 110);
+    const d = structuredClone(design);
+    d.components.shift();
+    const n = next(d);
+    expect([n.state.selection, n.state.net]).toEqual([[], null]);
+    n.resize(500, 300, 1);
+    expect(n.zoomPct).toBe(100);
+  });
+});
+
 describe("editing", () => {
   const part = (name: string) => {
     const { position: p, rotation, side } = c.live.part(find(`component:${name}`)).source;
@@ -276,7 +311,7 @@ describe("editing", () => {
   beforeEach(() => {
     says.mockReset();
     c.setEditable(true);
-    c.editor.notify = says;
+    c.editor.onNotice(says);
   });
 
   it("drags a selected part over the grid, with its tracks, and undoes it as one step", () => {
@@ -401,6 +436,34 @@ describe("editing", () => {
     c.select([]);
     expect(c.editor.nudge(1, 0)).toBe(false); // the arrow keys move the view then
     vi.useRealTimers();
+  });
+
+  it("moves what is being carried with the arrow keys too, and the pointer goes on from there", () => {
+    click(110, 110);
+    c.pointerMove(at(110, 110));
+    c.editor.pickUp();
+    expect(c.editor.nudge(2, 0)).toBe(true);
+    expect([steps(), c.editor.carrying!.move.lead.x]).toEqual([[], 111]);
+    c.pointerMove(at(110, 112));
+    c.editor.drop();
+    expect(part("R1")).toEqual([111, 112, 0, "top"]);
+    // Without a pointer on the board, a new part comes to the middle of what can be seen: (125, 115) here.
+    c.pointerLeave();
+    c.editor.place("Resistor_SMD:R_0603_1608Metric");
+    c.editor.nudge(1, 0);
+    c.editor.nudge(0, -1);
+    c.editor.drop();
+    expect(part("R2")).toEqual([125.5, 114.5, 0, "top"]);
+  });
+
+  it("locks and unlocks everything selected in one step", () => {
+    c.select([find("component:R1"), find("component:J1"), find("track:SIG")]);
+    c.editor.lock(true);
+    expect(["R1", "J1", "C1"].map((r) => c.scene.locked[find(`component:${r}`)])).toEqual([1, 1, 0]);
+    c.editor.lock(true); // nothing left to lock
+    c.editor.lock(false);
+    expect(steps()).toEqual(["Lock 2 parts", "Unlock 2 parts"]);
+    expect(c.scene.locked[find("component:R1")]).toBe(0);
   });
 
   it("refuses to move or delete locked parts, and says why", () => {
@@ -586,8 +649,10 @@ describe("preferences", () => {
   });
 
   it("keeps panel sizes within limits and starts closed on small screens", () => {
-    savePanels({ left: true, right: false, bottom: true, leftSize: 9999, rightSize: 300, bottomSize: 10 });
-    expect(loadPanels(false)).toEqual({ left: true, right: false, bottom: true, leftSize: 480, rightSize: 300, bottomSize: 96 });
+    savePanels({ ...DEFAULT_PANELS, right: false, leftSize: 9999, rightSize: 300, bottomSize: 10, results: "history" });
+    expect(loadPanels(false)).toEqual({ left: true, right: false, bottom: true, leftSize: 480, rightSize: 300, bottomSize: 96, browse: "parts", results: "history" });
+    localStorage.setItem("via-studio-panels", '{"browse":"gossip"}');
+    expect(loadPanels(false)).toEqual(DEFAULT_PANELS);
     expect(loadPanels(true)).toMatchObject({ left: false, right: false, bottom: false });
   });
 });

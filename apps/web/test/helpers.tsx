@@ -91,7 +91,9 @@ export function mockClient(overrides: Record<string, Record<string, unknown>> = 
     changes: {
       create: vi.fn(), list: vi.fn().mockResolvedValue([]), get: vi.fn(), preview: vi.fn(), removeChange: vi.fn(), discard: vi.fn(), apply: vi.fn(),
       rollback: vi.fn(), downloadUrl: (id: string) => `/api/v1/change-sets/${id}/download`, lineage: vi.fn().mockResolvedValue([]), compare: vi.fn(),
+      status: vi.fn(),
     },
+    drafts: { get: vi.fn().mockResolvedValue({ version: null, cursor: 0, transactions: [], save: null, others: [] }), update: vi.fn(), discard: vi.fn(), save: vi.fn() },
     request: vi.fn(),
   } as Record<string, unknown>;
   for (const [k, v] of Object.entries(overrides)) base[k] = { ...(base[k] as object), ...v };

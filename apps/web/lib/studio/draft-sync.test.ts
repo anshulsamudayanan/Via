@@ -1,0 +1,221 @@
+import { ApiError, type ViaClient } from "@via/api-client";
+import type { PCBDesign } from "@via/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { DraftServer } from "@/test/draft-server";
+import fixture from "@/test/fixtures/reference-board.json";
+import { openBoard } from "@/test/studio-board";
+
+import { StudioController } from "./controller";
+import { DraftSync } from "./draft-sync";
+import { DEFAULT_PREFS } from "./preferences";
+
+const R1 = "a1f0b6a4-0000-4000-8000-000000000001";
+
+let server: DraftServer;
+let c: StudioController;
+let sync: DraftSync;
+let stop: () => void;
+const savedAs = vi.fn();
+const labels = () => server.transactions.map((t) => t.label);
+/** Lets this much time pass, and everything that waits for it happen. */
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const x = () => c.live.part(c.live.find(R1)!).source.position.x;
+const to = (value: number) => c.editor.moveTo(c.live.find(R1)!, { x: value });
+
+async function open() {
+  c = new StudioController(openBoard(structuredClone(fixture) as unknown as PCBDesign), { ...DEFAULT_PREFS });
+  c.setEditable(true);
+  sync = new DraftSync(server as unknown as ViaClient, "d1", "r1", c, await server.drafts.get(), savedAs);
+  stop = sync.start();
+}
+
+beforeEach(async () => {
+  vi.useFakeTimers();
+  savedAs.mockReset();
+  server = new DraftServer();
+  await open();
+});
+afterEach(() => {
+  stop();
+  vi.useRealTimers();
+});
+
+describe("storing edits", () => {
+  it("sends a burst in one request, then only what is new", async () => {
+    await pass(5000);
+    expect(server.requests).toEqual([]); // opening a board stores nothing
+    to(111);
+    to(112);
+    await pass(400);
+    expect(server.requests).toHaveLength(0);
+    await pass(200);
+    expect(sync.state.store).toBe("stored");
+    to(113);
+    await pass(600);
+    expect(server.requests.map((r) => [r.keep, r.append.length, r.cursor])).toEqual([[0, 2, 2], [2, 1, 3]]);
+    expect(server.transactions[2]).toMatchObject({ label: "Move R1", changes: [{ kind: "edit_component", target: { kind: "component", id: R1, label: "R1" }, after: { x: 113, y: 110 } }, { kind: "set_track_ends" }, { kind: "set_track_ends" }] });
+  });
+
+  it("moves the cursor for undo and redo, and replaces what was undone", async () => {
+    to(111);
+    to(112);
+    await pass(600);
+    c.editor.undo();
+    await pass(600);
+    expect(server.requests.at(-1)).toMatchObject({ keep: 2, append: [], cursor: 1 });
+    to(120);
+    await pass(600);
+    expect(server.requests.at(-1)).toMatchObject({ keep: 1, cursor: 2 });
+    expect([labels().length, server.cursor]).toEqual([2, 2]);
+  });
+
+  it("opens the board again as it was left, undone edits included", async () => {
+    to(111);
+    to(112);
+    c.editor.undo();
+    await pass(600);
+    stop();
+    await open();
+    expect([x(), c.editor.history.transactions.length, c.editor.history.cursor]).toEqual([111, 2, 1]);
+    c.editor.redo();
+    expect(x()).toBe(112);
+    await pass(600);
+    expect(server.requests.at(-1)).toMatchObject({ keep: 2, append: [], cursor: 2 });
+  });
+
+  it("repeats a request without an answer as it was, whether or not it got through", async () => {
+    for (const lost of ["before", "after"] as const) {
+      server.next = [lost];
+      to(x() + 1);
+      await pass(600);
+      expect(sync.state).toMatchObject({ store: "waiting", problem: expect.stringContaining("can't be reached") });
+      to(x() + 1); // goes on working
+      await pass(1000);
+      expect(sync.state).toMatchObject({ store: "stored", problem: null });
+    }
+    expect([server.requests.length, labels().length, server.cursor]).toEqual([6, 4, 4]);
+    const [first, second] = server.requests;
+    expect(second).toEqual(first);
+  });
+
+  it("tries again at once when the connection is back, and gives up nothing while signed out", async () => {
+    server.next = [...Array<"before">(4).fill("before"), new ApiError(401, "unauthorized", "Sign in.")];
+    to(111);
+    await pass(600 + 1000 + 2000 + 5000);
+    expect([server.requests.length, sync.state.store]).toEqual([4, "waiting"]);
+    window.dispatchEvent(new Event("online"));
+    await pass(0);
+    expect(sync.state.problem).toMatch(/signed out/);
+    window.dispatchEvent(new Event("online"));
+    await pass(0);
+    expect([sync.state.store, labels().length]).toEqual(["stored", 1]);
+  });
+
+  it("sends a long history in parts that each make sense", async () => {
+    c.editor.load(Array.from({ length: 1200 }, (_, i) => ({ label: `Edit ${i}`, changes: [{ kind: "edit_component" as const, target: { kind: "component" as const, id: R1 }, after: { value: String(i) } }] })), 700);
+    await pass(600);
+    expect(server.requests.map((r) => [r.keep, r.append.length, r.cursor])).toEqual([[0, 500, 500], [500, 500, 700], [1000, 200, 700]]);
+    expect(labels()[1199]).toBe("Edit 1199");
+  });
+
+  it("doesn't overwrite another tab's edits unless told to", async () => {
+    to(111);
+    await pass(600);
+    Object.assign(server, { version: "theirs", transactions: [{ label: "Theirs", changes: [] }], cursor: 1 });
+    to(112);
+    await pass(600);
+    expect(sync.state).toMatchObject({ store: "conflict", problem: expect.stringContaining("another tab") });
+    to(113);
+    await pass(10_000);
+    expect(labels()).toEqual(["Theirs"]);
+    await sync.keepMine();
+    expect([sync.state.store, labels()]).toEqual(["stored", ["Move R1", "Move R1", "Move R1"]]);
+  });
+
+  it("says so when the server doesn't take them, and stops asking", async () => {
+    server.next = [new ApiError(409, "project_archived", "This project is archived.")];
+    to(111);
+    await pass(60_000);
+    expect([sync.state, server.requests.length]).toEqual([expect.objectContaining({ store: "stopped", problem: "This project is archived." }), 1]);
+  });
+
+  it("asks before the tab is closed while it has edits nobody else has, and sends them when it is left", async () => {
+    const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    expect(asks()).toBe(false);
+    to(111);
+    expect(asks()).toBe(true);
+    stop();
+    await pass(0);
+    expect(labels()).toEqual(["Move R1"]);
+    expect(asks()).toBe(false);
+  });
+
+  it("discards everything, here and there", async () => {
+    to(111);
+    await pass(600);
+    await sync.discard();
+    await pass(600);
+    expect([x(), c.editor.history.transactions, server.discarded, server.requests.length]).toEqual([110, [], 1, 1]);
+    to(111);
+    await pass(600);
+    expect(server.requests.at(-1)).toMatchObject({ version: null, keep: 0 });
+  });
+});
+
+describe("saving", () => {
+  it("stores what is left first, holds still meanwhile, and hands over the new revision", async () => {
+    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2" }];
+    to(111);
+    void sync.save();
+    expect([sync.state.saving, c.state.editable]).toEqual([true, false]);
+    to(115); // too late
+    await pass(500);
+    expect(server.saved).toHaveBeenCalledExactlyOnceWith({ revision_id: "r1", version: server.version });
+    expect(labels()).toEqual(["Move R1"]);
+    expect(savedAs).not.toHaveBeenCalled();
+    await pass(2000);
+    expect(savedAs).toHaveBeenCalledExactlyOnceWith("r2");
+    expect(sync.state.saving).toBe(true); // until the new revision is on screen
+  });
+
+  it("keeps the edits when the file couldn't be written, and tells why", async () => {
+    const refused = [{ target: { kind: "component", id: R1, label: "R1" }, reason: "It contains a dimension." }];
+    server.statuses = [{ status: "failed", error_message: "1 change couldn't be made." }];
+    server.lastSave = { change_set_id: "cs1", status: "failed", error_code: "x", error_message: "1 change couldn't be made.", refused };
+    to(111);
+    void sync.save();
+    await pass(3000);
+    expect(sync.state).toMatchObject({ saving: false, failure: { message: "1 change couldn't be made.", refused } });
+    expect([x(), c.state.editable]).toEqual([111, true]);
+    // Still there when the board is opened the next day.
+    stop();
+    await open();
+    expect([x(), sync.state.failure?.refused]).toEqual([111, refused]);
+  });
+
+  it("doesn't save what it couldn't store", async () => {
+    server.next = ["before"];
+    to(111);
+    void sync.save();
+    await pass(0);
+    expect(server.saved).not.toHaveBeenCalled();
+    expect(sync.state).toMatchObject({ saving: false, failure: { message: expect.stringContaining("can't be reached") } });
+    expect(c.state.editable).toBe(true);
+    // Asked again, it tries at once instead of waiting for its turn.
+    server.statuses = [{ status: "applied", result_revision_id: "r2" }];
+    void sync.save();
+    await pass(1000);
+    expect(savedAs).toHaveBeenCalledWith("r2");
+  });
+
+  it("goes on waiting for a save that was under way when the page was opened", async () => {
+    server.lastSave = { change_set_id: "cs1", status: "applying", error_code: null, error_message: null, refused: [] };
+    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2" }];
+    stop();
+    await open();
+    expect([sync.state.saving, c.state.editable]).toEqual([true, false]);
+    await pass(3000);
+    expect(savedAs).toHaveBeenCalledWith("r2");
+  });
+});
