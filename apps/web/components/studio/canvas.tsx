@@ -54,7 +54,10 @@ export function StudioCanvas({ designName }: { designName: string }) {
   useEffect(() => {
     const el = wrap.current!;
     const detach = controller.attach(base.current!, picked.current!, over.current!);
-    const resize = () => controller.resize(el.clientWidth, el.clientHeight, window.devicePixelRatio || 1);
+    const resize = () => {
+      const { left, top } = el.getBoundingClientRect();
+      controller.resize(el.clientWidth, el.clientHeight, window.devicePixelRatio || 1, left, top);
+    };
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(el);

@@ -10,7 +10,9 @@ import type { Point } from "@via/types";
 import { NO_SNAP, type Snap } from "./carry";
 import { type Conflict, conflictText } from "./clearance";
 import { round6 } from "./component-state";
+import type { Piece } from "./connectivity";
 import type { StudioController } from "./controller";
+import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
 import { type Chosen, foothold, Route, type Start, trackWidth, type ViaSize, viaSize } from "./route";
 import { KIND } from "./scene";
@@ -141,10 +143,21 @@ export class Routing {
   private spotAt(x: number, y: number, snap: Snap): Spot | null {
     const start = this.startAt(x, y, snap);
     if (!start) return null;
-    const { at, net } = start;
+    const { net, piece } = start;
     const size = this.viaSize(net);
+    const at = this.withinPad(piece, x, y, snap, size) ?? start.at;
     const conflict = this.c.editor.clearance.check({ shape: disc(at.x, at.y, size.diameter / 2), on: -1, net, hole: disc(at.x, at.y, size.drill / 2) });
     return { ...at, net, size, conflict };
+  }
+
+  /** A pad with room for several vias, such as one that heat leaves through, takes them where the pointer is. */
+  private withinPad(piece: Piece | null, x: number, y: number, snap: Snap, { diameter }: ViaSize): Point | null {
+    const { scene: s, copper } = this.live;
+    if (piece === null || s.kind[piece] !== KIND.pad) return null;
+    const { position, size } = copper.pad(piece);
+    const [gx, gy] = snap(x, y);
+    const isMiddle = Math.hypot(position.x - x, position.y - y) <= this.c.tolerance;
+    return Math.min(size.x, size.y) < 2 * diameter || isMiddle || distanceTo(s, piece, gx, gy) > 0 ? null : { x: round6(gx), y: round6(gy) };
   }
 
   private placeVia(): void {

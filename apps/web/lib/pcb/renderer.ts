@@ -238,7 +238,7 @@ export function drawLayers(ctx: CanvasRenderingContext2D, model: Pick<RenderMode
     drawShapes(ctx, layer.drawings, px);
     drawParts(ctx, layer.parts, copper && opts.show.pads, px);
   }
-  ctx.globalAlpha = dim;
+  ctx.globalAlpha = active && !opts.dimActive ? 1 : dim; // vias and holes are in the active layer too
 
   if (anyCopperVisible && opts.show.vias && model.vias.length) drawVias(ctx, model.vias, colors);
   if (anyCopperVisible && opts.show.pads) {

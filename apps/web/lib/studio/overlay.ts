@@ -7,7 +7,7 @@
 import type { Point } from "@via/types";
 
 import type { Bounds } from "@/lib/pcb/geometry";
-import { type Theme, VIEWER_COLORS, type ViewerColors } from "@/lib/pcb/palette";
+import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
 import { drawLayers, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
@@ -114,20 +114,20 @@ function begin(ctx: CanvasRenderingContext2D, { viewport: vp, dpr }: Frame, keep
   return 1 / vp.scale;
 }
 
-/** Fills a group in one colour. The context must already be in board millimetres; `px` is one screen pixel. */
-function solid(ctx: CanvasRenderingContext2D, p: GroupPaths, color: string, alpha: number, px: number): void {
+/** Fills a group in one colour. The context must already be in board millimetres; `px` is one screen pixel, `edge` how far it goes beyond the group. */
+function solid(ctx: CanvasRenderingContext2D, p: GroupPaths, color: string, alpha: number, px: number, edge = 0): void {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.globalAlpha = alpha;
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   for (const [width, path] of p.strokes) {
-    ctx.lineWidth = Math.max(width, 1.5 * px);
+    ctx.lineWidth = Math.max(width, 1.5 * px) + 2 * edge;
     ctx.stroke(path);
   }
   ctx.fill(p.fills, "nonzero");
   ctx.globalAlpha = 1;
-  ctx.lineWidth = 1.5 * px;
+  ctx.lineWidth = 1.5 * px + 2 * edge;
   ctx.stroke(p.fills);
   ctx.stroke(p.boxes);
 }
@@ -252,13 +252,19 @@ export function drawRoute(ctx: CanvasRenderingContext2D, live: LiveBoard, { rout
     ctx.lineTo(end.x, end.y);
     ctx.stroke();
   };
-  const dot = (p: Point, diameter: number) => line({ start: p, end: p }, diameter);
+  // Not a line without length: a canvas doesn't draw those.
+  const dot = ({ x, y }: Point, diameter: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(x, y, diameter / 2, 0, Math.PI * 2);
+    ctx.fill();
+  };
 
   // How far other copper has to keep away.
   const space = 2 * clearance(route?.net ?? spot?.net ?? -1);
   ctx.strokeStyle = colors.gridMajor;
   for (const leg of route?.path ?? []) line(leg, leg.width + space);
-  if (pending) dot(vias.at(-1)!, vias.at(-1)!.diameter + space);
+  if (pending) dot(vias.at(-1)!, vias.at(-1)!.diameter + space, colors.gridMajor);
 
   const strokes = new Map<string, Map<number, StrokeGroup>>();
   for (const { layer, width, start, end } of route ? [...route.legs, ...route.path] : []) {
@@ -267,13 +273,30 @@ export function drawRoute(ctx: CanvasRenderingContext2D, live: LiveBoard, { rout
   }
   drawLayers(ctx, live.drawable([], new Map([...strokes].map(([layer, groups]) => [layer, [...groups.values()]])), vias.map(circleOf)), options);
 
+  // Not told by colour alone, as copper can be red too: what is in the way gets an edge, a track that can't go there is dashed, a via crossed.
   const conflicts = route ? [...route.conflicts, route.viaConflict] : [spot?.conflict];
-  drawConflicts(ctx, live.scene, conflicts.flatMap((c) => c?.object ?? []), colors, px);
-  ctx.strokeStyle = colors.severity.critical;
-  ctx.globalAlpha = 0.9;
-  route?.path.forEach((leg, k) => route.conflicts[k] && line(leg, Math.max(leg.width, 2 * px)));
-  if (pending && (route ? route.viaConflict : spot!.conflict)) dot(vias.at(-1)!, vias.at(-1)!.diameter);
-  ctx.globalAlpha = 1;
+  const inTheWay = traceObjects(live.scene, conflicts.flatMap((c) => c?.object ?? []));
+  solid(ctx, inTheWay, colors.label, 1, px, 1.5 * px);
+  solid(ctx, inTheWay, colors.severity.critical, 1, px);
+  route?.path.forEach((leg, k) => {
+    if (!route.conflicts[k]) return;
+    const width = Math.max(leg.width, 2 * px);
+    ctx.strokeStyle = colors.severity.critical;
+    line(leg, width);
+    ctx.strokeStyle = colors.background;
+    ctx.lineCap = "butt";
+    ctx.setLineDash([4 * px, 6 * px]);
+    line(leg, width);
+    ctx.setLineDash([]);
+    ctx.lineCap = "round";
+  });
+  if (pending && (route ? route.viaConflict : spot!.conflict)) {
+    const { x, y, diameter } = vias.at(-1)!;
+    const r = diameter / 4;
+    dot({ x, y }, diameter, colors.severity.critical);
+    ctx.strokeStyle = colors.background;
+    for (const d of [r, -r]) line({ start: { x: x - r, y: y - d }, end: { x: x + r, y: y + d } }, Math.max(r / 2, 1.5 * px));
+  }
 
   const guide = route?.guide;
   if (!route || !guide) return;
@@ -281,11 +304,6 @@ export function drawRoute(ctx: CanvasRenderingContext2D, live: LiveBoard, { rout
   ctx.setLineDash([4 * px, 4 * px]);
   line({ start: route.end, end: guide }, px);
   ctx.setLineDash([]);
-}
-
-/** What is in the way. */
-function drawConflicts(ctx: CanvasRenderingContext2D, s: Scene, objects: readonly number[], colors: ViewerColors, px: number): void {
-  if (objects.length) solid(ctx, traceObjects(s, objects), colors.severity.critical, 0.45, px);
 }
 
 /** `keep`: draws over what is on the canvas already. */

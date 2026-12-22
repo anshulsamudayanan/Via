@@ -31,3 +31,8 @@
   font-style: normal;
   font-display: swap;
 }
+
+/* Studio's notices come below its two toolbars (40 and 36 px), or they would cover what is needed next. */
+:root:has(#main[data-studio]) {
+  --toasts-top: 76px;
+}

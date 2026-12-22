@@ -1,0 +1,152 @@
+{
+ "kicad": "9.0.6",
+ "variants": {
+  "as_is": {},
+  "stricter": {
+   "rules": {
+    "min_hole_clearance": 0.46,
+    "min_copper_edge_clearance": 0.9,
+    "min_hole_to_hole": 0.7
+   },
+   "clearance": 1.05
+  },
+  "moved": {
+   "tracks": {
+    "pick": [
+     9,
+     4
+    ],
+    "by": [
+     0.05,
+     0.03
+    ],
+    "wider": 0.04
+   },
+   "vias": {
+    "pick": [
+     7,
+     2
+    ],
+    "by": [
+     0.07,
+     -0.05
+    ],
+    "wider": 0.05
+   }
+  }
+ },
+ "boards": {
+  "pic_programmer_6.0.11": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 1,
+    "digest": "fd9e20bae8417691"
+   },
+   "stricter": {
+    "objects": 8,
+    "digest": "0466044ae4fc27c3"
+   }
+  },
+  "pic_programmer_7.0.11": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 1,
+    "digest": "fd9e20bae8417691"
+   },
+   "stricter": {
+    "objects": 8,
+    "digest": "0466044ae4fc27c3"
+   }
+  },
+  "pic_programmer_8.0.8": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 1,
+    "digest": "9474bad07246fb8f"
+   },
+   "stricter": {
+    "objects": 8,
+    "digest": "0466044ae4fc27c3"
+   }
+  },
+  "pic_programmer_9.0.0": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 1,
+    "digest": "9474bad07246fb8f"
+   },
+   "stricter": {
+    "objects": 8,
+    "digest": "0466044ae4fc27c3"
+   }
+  },
+  "video_6.0.11": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 224,
+    "digest": "f1ea73be9e1398a0"
+   },
+   "stricter": {
+    "objects": 361,
+    "digest": "67c1bc94f80f974e"
+   }
+  },
+  "video_7.0.11": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 263,
+    "digest": "aff1eedc5a99a6b9"
+   },
+   "stricter": {
+    "objects": 365,
+    "digest": "c521c2b358c0f9da"
+   }
+  },
+  "video_8.0.8": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 291,
+    "digest": "28898c8f0e762698"
+   },
+   "stricter": {
+    "objects": 363,
+    "digest": "88726edbae9c3a04"
+   }
+  },
+  "video_9.0.0": {
+   "as_is": {
+    "objects": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "moved": {
+    "objects": 281,
+    "digest": "50b5ddd8e125750d"
+   },
+   "stricter": {
+    "objects": 363,
+    "digest": "88726edbae9c3a04"
+   }
+  }
+ }
+}

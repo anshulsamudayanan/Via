@@ -1,15 +1,19 @@
-import type { PCBDesign } from "@via/types";
+import path from "node:path";
+
+import type { PCBDesign, Point } from "@via/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { worldToScreen } from "@/lib/pcb/viewport";
+import { parseProject, projectBoards } from "@/test/engine";
 import fixture from "@/test/fixtures/reference-board.json";
 import { openBoard } from "@/test/studio-board";
 
 import { StudioController } from "./controller";
 import type { Edit } from "./edits";
 import { DEFAULT_PREFS } from "./preferences";
-import { bend, type Route, trackWidth, viaSize } from "./route";
-import { KIND_NAMES } from "./scene";
+import { NO_SNAP } from "./carry";
+import { bend, foothold, type Route, trackWidth, viaSize } from "./route";
+import { exists, KIND, KIND_NAMES, netObjects, SHAPE } from "./scene";
 
 /*
  * Expected values are worked out by hand from tests/engineering/fixtures/via_reference_v8.kicad_pcb (positions in
@@ -50,7 +54,7 @@ const placed = (changes: readonly Edit[] = c.editor.history.transactions.at(-1)?
   if (e.kind === "add_track") return [e.after.layer, e.after.start!.x, e.after.start!.y, e.after.end!.x, e.after.end!.y];
   return e.kind === "add_via" ? ["via", e.after.x, e.after.y] : [e.kind];
 });
-const path = (r: Route) => r.path.map(({ start, end }) => [start.x, start.y, end.x, end.y]);
+const pathOf = (r: Route) => r.path.map(({ start, end }) => [start.x, start.y, end.x, end.y]);
 const route = () => c.routing.route!;
 
 describe("the way of a track", () => {
@@ -67,11 +71,11 @@ describe("the way of a track", () => {
     click(113, 108); // from a pad: straight first, then at 45 degrees
     expect(route().legs.map((l) => [l.start.x, l.start.y, l.end.x, l.end.y])).toEqual([[110.825, 110, 111, 110], [111, 110, 113, 108]]);
     move(118, 105); // on at 45 degrees for 3, then straight for 2
-    expect(path(route())).toEqual([[113, 108, 116, 105], [116, 105, 118, 105]]);
+    expect(pathOf(route())).toEqual([[113, 108, 116, 105], [116, 105, 118, 105]]);
     c.routing.swap();
-    expect(path(route())).toEqual([[113, 108, 115, 108], [115, 108, 118, 105]]);
+    expect(pathOf(route())).toEqual([[113, 108, 115, 108], [115, 108, 118, 105]]);
     c.setPrefs({ corners: 0 });
-    expect(path(route())).toEqual([[113, 108, 118, 105]]);
+    expect(pathOf(route())).toEqual([[113, 108, 118, 105]]);
   });
 
   it("takes the other way when only that one is free", () => {
@@ -79,10 +83,10 @@ describe("the way of a track", () => {
     c.setTool("route");
     click(110.825, 110);
     move(115, 112.175); // straight along y = 110 it would run into the via
-    expect(path(route())).toEqual([[110.825, 110, 112.825, 112], [112.825, 112, 115, 112]]);
+    expect(pathOf(route())).toEqual([[110.825, 110, 112.825, 112], [112.825, 112, 115, 112]]);
     expect([route().conflict, c.routing.problem]).toEqual([null, null]);
     c.routing.swap();
-    expect([path(route()), c.routing.problem]).toEqual([[[110.825, 110, 113, 110], [113, 110, 115, 112]], "Touches a via (VCC)"]);
+    expect([pathOf(route()), c.routing.problem]).toEqual([[[110.825, 110, 113, 110], [113, 110, 115, 112]], "Touches a via (VCC)"]);
     c.routing.swap();
     expect(c.routing.problem).toBeNull();
   });
@@ -135,7 +139,7 @@ describe("drawing a track", () => {
     click(139.9, 105.1); // near the corner at (140, 105)
     expect(route().start.at).toEqual({ x: 140, y: 105 });
     move(143, 105);
-    expect(path(route())).toEqual([[140, 105, 143, 105]]);
+    expect(pathOf(route())).toEqual([[140, 105, 143, 105]]);
   });
 
   it("begins anywhere with the highlighted net, or else in a pour, and otherwise says how", () => {
@@ -217,6 +221,22 @@ describe("drawing a track", () => {
     click(113, 110);
     c.setEditable(false);
     expect([c.state.tool, c.routing.route, steps(), c.routing.beginHere()]).toEqual(["select", null, [], false]);
+  });
+});
+
+describe("vias on pads", () => {
+  it("go to the middle of a small one, and side by side on a large one", () => {
+    c.setTool("via");
+    click(110.6, 110.3);
+    expect(placed()).toEqual([["via", 110.825, 110]]); // R1.2 is 0.8 x 0.95
+    open((d) => {
+      d.components.find((f) => f.reference === "R1")!.pads[1]!.size = { x: 3, y: 3 };
+    });
+    c.setTool("via");
+    for (const [x, y] of [[111.6, 111.1], [111.6, 109.1], [110.83, 110.01]] as const) click(x, y);
+    expect(c.editor.history.transactions.map((t) => placed(t.changes))).toEqual([[["via", 111.5, 111]], [["via", 111.5, 109]], [["via", 110.825, 110]]]);
+    click(112.3, 110); // the next grid point, 112.5, is beside the pad: its middle, which has a via now
+    expect(says.mock.lastCall![0]).toMatch(/^There is a hole here already/);
   });
 });
 
@@ -375,4 +395,82 @@ describe("sizes", () => {
       { x: 114, y: 110, diameter: 1, drill: 0.5, net: "SIG" },
     ]);
   });
+});
+
+/*
+ * Real boards pass KiCad's design rule check. So a net's tracks and vias can be taken away and drawn again where they
+ * were, each from copper that is there already, without anything being refused. The tool goes from the middle of pads and
+ * tracks. Where the original doesn't, the way is another one, and may be too close to something.
+ */
+describe.skipIf(!projectBoards.length)("real boards", () => {
+  // KiCad's versions differ in how they write a board, which the parity tests are about.
+  const latest = projectBoards.filter((b) => b.includes("_9.")).map((b) => [path.basename(b, ".kicad_pcb"), b] as const);
+  it.each(latest.length ? latest : [["(not fetched)", ""] as const])("%s: whole nets are routed again, click by click", (_name, file) => {
+    c = new StudioController(openBoard(parseProject(file)), { ...DEFAULT_PREFS, snapToGrid: false });
+    c.resize(1000, 600, 1);
+    c.setEditable(true);
+    says.mockReset();
+    c.editor.onNotice(says);
+    // Close enough that nothing next to the pointer attracts it.
+    for (let k = 0; k < 40; k++) c.wheel(500, 300, -1000, false);
+    const { scene: s, live, routing, editor } = c;
+    const isAt = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y) < 1e-3;
+    const isCopper = (i: number) => s.kind[i] === KIND.track || s.kind[i] === KIND.via;
+    const done = { exact: 0, other: 0, refused: 0 };
+    for (let n = 0; n < s.nets.length && editor.history.cursor < 400; n++) {
+      const pieces = [...netObjects(s, n)].filter(isCopper);
+      if (!pieces.length || pieces.some((i) => s.kind[i] === KIND.track && s.shape[i] !== SHAPE.capsule)) continue;
+      const before = { ...s.nets[n]!, step: editor.history.cursor };
+      const tracks = pieces.filter((i) => s.kind[i] === KIND.track).map((i) => live.track(i));
+      const vias = pieces.filter((i) => s.kind[i] === KIND.via).map((i) => live.via(i));
+      const own = ({ x, y }: Point, layer: string) => c.copperAt(x, y).filter((i) => s.net[i] === n && live.copper.on(i) & live.copper.layers([layer]));
+      const exact = tracks.every((t) => [t.start, t.end].every((p) => own(p, t.layer).every((i) => isAt(foothold(live, i, p.x, p.y, NO_SNAP, c.tolerance)!.at, p))));
+      c.select(pieces);
+      editor.remove();
+      for (let more = true; more && !says.mock.calls.length;) {
+        more = false;
+        for (const t of [...tracks]) {
+          const [from, to] = own(t.start, t.layer).length ? [t.start, t.end] : [t.end, t.start];
+          if (!own(from, t.layer).length) continue;
+          more = true;
+          tracks.splice(tracks.indexOf(t), 1);
+          const via = vias.findIndex((v) => isAt(v, to));
+          c.setTool("route");
+          c.setActiveLayer(t.layer);
+          c.setSizes({ trackWidth: t.width, viaSize: vias[via] ?? null });
+          routing.click(from.x, from.y);
+          if (via >= 0) {
+            routing.toggleVia();
+            vias.splice(via, 1);
+          }
+          routing.click(to.x, to.y);
+          if (routing.route) routing.finish();
+        }
+        for (const v of [...vias]) {
+          if (!live.stack.some((l) => own(v, l).length)) continue;
+          more = true;
+          vias.splice(vias.indexOf(v), 1);
+          c.setTool("via");
+          c.setSizes({ viaSize: v });
+          routing.click(v.x, v.y);
+        }
+      }
+      c.setTool("select");
+      if (says.mock.calls.length) {
+        expect([s.nets[n]!.name, exact]).toEqual([s.nets[n]!.name, false]);
+        says.mockReset();
+        editor.goTo(before.step);
+        done.refused++;
+        continue;
+      }
+      done[exact ? "exact" : "other"]++;
+      const now = s.nets[n]!;
+      expect([now.name, tracks, vias, now.vias, editor.connectivity.missing]).toEqual([before.name, [], [], before.vias, []]);
+      if (exact) expect(Math.abs(now.length - before.length)).toBeLessThan(1e-3);
+    }
+    expect(s.ids.filter((_, i) => exists(s, i) && isCopper(i) && editor.conflictOf(i))).toEqual([]);
+    expect(editor.connectivity.shorts).toEqual([]);
+    expect(done.exact).toBeGreaterThan(0);
+    expect(done.refused).toBeLessThanOrEqual(2);
+  }, 60_000);
 });

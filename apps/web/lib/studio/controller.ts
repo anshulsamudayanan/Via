@@ -140,6 +140,8 @@ export class StudioController {
   private over: HTMLCanvasElement | null = null;
   private theme: Theme = "dark";
   private size = { width: 0, height: 0 };
+  /** Where the canvas is in the window. */
+  private corner = { left: 0, top: 0 };
   private dpr = 1;
   private vp: Viewport | null = null;
   private fitScale = 1;
@@ -269,7 +271,12 @@ export class StudioController {
 
   redraw = (): void => this.invalidate("base");
 
-  resize(width: number, height: number, dpr: number): void {
+  /**
+   * The canvas has this size, and its corner is here in the window. The board stays where it was on the screen, so
+   * nothing moves away under the pointer when a panel or the options of a tool come or go. A fitted one is fitted
+   * again, but not while something is being drawn on it.
+   */
+  resize(width: number, height: number, dpr: number, left = 0, top = 0): void {
     // A snapshot from a screen with another pixel density would be drawn at the wrong scale.
     if (dpr !== this.dpr) this.snapshot = null;
     this.size = { width, height };
@@ -279,9 +286,14 @@ export class StudioController {
       c.width = Math.max(1, Math.round(width * dpr));
       c.height = Math.max(1, Math.round(height * dpr));
     }
-    const opening = !this.vp;
-    if ((opening || this.fitted) && width && height) this.fit();
-    else if (this.vp) this.setViewport(this.vp);
+    const { vp, fitted, corner } = this;
+    const opening = !vp;
+    this.corner = { left, top };
+    if ((opening || (fitted && !this.draws)) && width && height) this.fit();
+    else if (vp) {
+      this.setViewport(panBy(vp, corner.left - left, corner.top - top));
+      this.fitted = fitted;
+    }
     if (opening && this.vp && this.from?.viewport && !this.from.fitted) this.setViewport(this.from.viewport);
     // Setting its size clears a canvas. Paint now rather than in the next frame, or the board would blink
     // for as long as a panel is being dragged.
@@ -330,7 +342,7 @@ export class StudioController {
       selected: null,
       underlay: s.gridVisible ? (c) => this.drawGrid(c, vp) : undefined,
       dim: s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1,
-      dimActive: s.net !== null,
+      dimActive: s.net !== null && !s.route, // what a track has to keep clear of stays in full view
     });
     drawNet(ctx, this.scene, this.netItems, vp, dpr, this.theme);
     const { live } = this;

@@ -347,7 +347,7 @@ describe("editing in Studio", () => {
     expect(canvas.textContent).toContain("Routing SIG on F.Cu. Move the end");
     // Onto the 0.5 mm grid at (111.5, 110), and from there 13 steps to the via.
     await userEvent.keyboard("{ArrowRight}".repeat(14));
-    expect(options.getByText("7.175")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Status" }).textContent).toContain("Net SIGLength 7.175");
     await userEvent.keyboard("{Enter}");
     expect(button("Undo: Route SIG")).toBeTruthy();
     expect(canvas.textContent).not.toContain("Routing");
@@ -390,8 +390,8 @@ describe("editing in Studio", () => {
     const options = within(screen.getByRole("toolbar", { name: "Via options" }));
     const warning = "Too close to a track on F.Cu (SIG): 0.050 mm, 0.200 mm needed"; // 0.5 less half of 0.6 and of 0.3
     tap(114, 110.5);
-    expect(options.getByText(warning)).toBeTruthy();
-    expect(await screen.findByText(`${warning}.`)).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "Status" })).getByText(warning)).toBeTruthy();
+    expect(await screen.findByText(`${warning}.`)).toBeTruthy(); // what a click says
     expect(button("Undo").getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(options.getByLabelText("Keep clearance"));
     tap(114, 110.5);

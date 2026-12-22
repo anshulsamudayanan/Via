@@ -189,6 +189,24 @@ describe("moving around", () => {
     expect(c.viewport).toEqual(moved);
   });
 
+  it("keeps the board in its place on the screen when something appears beside or above the canvas", () => {
+    /** Where the origin of the board is in the window. */
+    const origin = (left: number, top: number) => [left + c.viewport!.tx, top + c.viewport!.ty, c.viewport!.scale];
+    c.resize(1000, 600, 1, 270, 40);
+    const fitted = origin(270, 40);
+    c.setEditable(true);
+    c.setTool("route"); // its options take 36 px
+    c.resize(1000, 564, 1, 270, 76);
+    expect(origin(270, 76)).toEqual(fitted);
+    c.setTool("select");
+    c.resize(1000, 600, 1, 270, 40);
+    expect(origin(270, 40)).toEqual(fitted);
+    c.zoom(1);
+    const moved = origin(270, 40);
+    c.resize(1270, 600, 1, 0, 40); // the browser panel is closed
+    expect(origin(0, 40)).toEqual(moved);
+  });
+
   it("can show parts parked outside the board outline", () => {
     const d = structuredClone(design);
     const [h1] = d.components.splice(3, 1);

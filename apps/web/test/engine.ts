@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
+import type { PCBDesign } from "@via/types";
+
 const root = path.resolve(process.cwd(), "../..");
 const python = path.join(root, ".venv/bin/python");
 /** Real KiCad 5.1 to 9.0 boards. They are CC BY-SA and never committed: python scripts/fetch_real_fixtures.py */
@@ -14,10 +16,15 @@ const boardsIn = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).filt
 
 export const realBoards = fs.existsSync(python) ? boardsIn(real) : [];
 export const ownBoards = fs.existsSync(python) ? boardsIn(own) : [];
-if (process.env.VIA_REQUIRE_REAL_BOARDS && !realBoards.length) throw new Error("Real boards are required here: run scripts/fetch_real_fixtures.py");
+/** Those with a project file, which has their rules and net classes. Their objects have lasting ids. */
+export const projectBoards = realBoards.filter((f) => fs.existsSync(f.replace(/pcb$/, "pro")));
+if (process.env.VIA_REQUIRE_REAL_BOARDS && !projectBoards.length) throw new Error("Real boards are required here: run scripts/fetch_real_fixtures.py");
 
 /** Runs a Python module or script, and reads the JSON it prints. */
 export function engine<T>(args: string[], input?: string): T {
   const out = execFileSync(python, ["-I", "-B", ...args], { input: input ? fs.readFileSync(input) : undefined, maxBuffer: 1 << 28 });
   return JSON.parse(out.toString()) as T;
 }
+
+/** One of `projectBoards`, read together with its project file. */
+export const parseProject = (board: string): PCBDesign => engine([path.join(process.cwd(), "test/parse_project.py"), board]);

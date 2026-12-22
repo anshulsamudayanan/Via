@@ -157,7 +157,7 @@ interface WorkspaceProps extends OpenProps, Opened {
 function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const { project, design, revision, back, board, draft, from, openCurrent } = props;
   const client = useApi();
-  const { push } = useToast();
+  const { push, dismiss } = useToast();
   const [{ controller, sync }] = useState(() => {
     const controller = new StudioController(board, loadPrefs(), savePrefs, from);
     return { controller, sync: draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved) };
@@ -169,7 +169,11 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const value = { controller, sync, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent };
 
   useEffect(() => onShow(controller), [onShow, controller]);
-  useEffect(() => controller.editor.onNotice((title) => push({ title })), [controller, push]);
+  const notice = useRef<number | null>(null);
+  useEffect(() => controller.editor.onNotice((title) => {
+    if (notice.current !== null) dismiss(notice.current); // it was about what was done before
+    notice.current = push({ title });
+  }), [controller, push, dismiss]);
   useEffect(() => controller.setEditable(readOnly === null && !leaving && !sync?.state.saving), [controller, sync, readOnly, leaving]);
   useEffect(() => sync?.start(), [sync]);
   useShortcuts(controller, sync, setHelp);
@@ -194,7 +198,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const side = "min-h-0 shrink-0 overflow-hidden bg-background max-md:absolute max-md:inset-y-0 max-md:z-20 max-md:max-w-[85vw]";
   return (
     <StudioContext.Provider value={value}>
-      <main id="main" className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
+      <main id="main" data-studio="" className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
         <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={leaving} />
         <RouteOptions />
         <Notices />

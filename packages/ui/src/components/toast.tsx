@@ -50,7 +50,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {/* iOS-style: notifications drop in from the top. */}
       <section
         aria-label="Notifications"
-        className="pointer-events-none fixed inset-x-0 top-0 z-[60] flex flex-col items-center gap-2 p-3 sm:inset-x-auto sm:right-0 sm:items-end sm:p-4"
+        className="pointer-events-none fixed inset-x-0 top-[var(--toasts-top,0px)] z-[60] flex flex-col items-center gap-2 p-3 sm:inset-x-auto sm:right-0 sm:items-end sm:p-4"
       >
         {items.length ? (
           <ol className="flex w-full flex-col gap-2 sm:w-[372px]">

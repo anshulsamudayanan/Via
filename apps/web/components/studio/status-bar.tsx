@@ -1,5 +1,6 @@
 "use client";
 
+import { AlertTriangle } from "lucide-react";
 import { type ReactNode, useSyncExternalStore } from "react";
 
 import { Carry } from "@/lib/studio/carry";
@@ -20,6 +21,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const at = lead ? [lead.x, lead.y] as const : cursor && controller.snapped(cursor.x, cursor.y);
   const length = (v: number) => formatLength(v, state.units);
   const signed = (v: number) => `${v < 0 ? "" : "+"}${length(v)}`;
+  const { problem } = routing;
   return (
     <section aria-label="Status" className="flex h-6 shrink-0 items-center gap-4 overflow-hidden border-t border-border px-3 text-[11px] whitespace-nowrap text-muted">
       <span className="font-mono tabular-nums" title="Position in the board file's coordinates. Y increases downwards, as in KiCad.">
@@ -36,8 +38,12 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
       ) : state.route ? (
         <>
           <span>Layer <span className="font-mono">{state.activeLayer}{state.route.via ? ` to ${state.route.via}` : ""}</span></span>
-          <span className="min-w-0 flex-1 truncate text-right">Click for a corner, twice to finish, V for a via, / to go the other way round, Esc to stop</span>
+          <span>Net <span className="font-mono">{state.route.net ?? "none"}</span></span>
+          <span>Length <span className="font-mono tabular-nums">{length(routing.route?.length ?? 0)}</span></span>
+          {problem ? <Problem text={problem} /> : <span className="min-w-0 flex-1 truncate text-right">Click for a corner, twice to finish, V for a via, / to go the other way round, Esc to stop</span>}
         </>
+      ) : problem ? (
+        <Problem text={problem} />
       ) : (
         <>
           <span>Grid <span className="font-mono">{gridLabel(state.grid, state.units)}</span>{state.snapToGrid ? "" : ", snap off"}</span>
@@ -52,6 +58,11 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
     </section>
   );
 }
+
+/** What a click here would be too close to. */
+const Problem = ({ text }: { text: string }) => (
+  <span className="flex min-w-0 flex-1 items-center justify-end gap-1.5 text-warning"><AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{text}</span></span>
+);
 
 /** Seen also when the panel that lists them is closed. */
 function ConnectionCount({ onOpen }: { onOpen: () => void }): ReactNode {

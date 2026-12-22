@@ -2,11 +2,11 @@
 
 import { AlertTriangle, CircleDot, CornerUpLeft, X } from "lucide-react";
 import { cn } from "@via/ui";
-import { type ReactNode, useSyncExternalStore } from "react";
+import type { ReactNode } from "react";
 
 import { layerColor } from "@/lib/pcb/palette";
 import { sizeWarning } from "@/lib/studio/clearance";
-import { exactLength, formatLength, parseLength } from "@/lib/studio/grid";
+import { exactLength, parseLength } from "@/lib/studio/grid";
 import type { Corners } from "@/lib/studio/route";
 import { useTheme } from "@/lib/use-theme";
 
@@ -17,7 +17,7 @@ import { ToolSeparator } from "./parts";
 
 const CORNER_LABELS: [Corners, string, string][] = [[45, "45°", "Corners of 45°"], [90, "90°", "Right angles"], [0, "Free", "Any angle"]];
 
-/** What the Route and Via tools make, and how the track that is being drawn is doing. Under the toolbar while one of them is on. */
+/** What the Route and Via tools make. Under the toolbar while one of them is on; how the track is doing is in the status bar. */
 export function RouteOptions() {
   const { controller, state } = useStudio();
   const theme = useTheme();
@@ -93,7 +93,6 @@ export function RouteOptions() {
           <Act label="Cancel" icon={<X />} onClick={() => routing.cancel()} />
         </>
       ) : null}
-      <Progress />
     </div>
   );
 }
@@ -119,20 +118,5 @@ function Act({ label, keys, icon, onClick, pressed, disabled }: { label: string;
       {icon}
       {label}
     </button>
-  );
-}
-
-/** Follows the pointer, so it is by itself: how long the track is, and what it is too close to. */
-function Progress() {
-  const { controller, state } = useStudio();
-  const { routing } = controller;
-  const problem = useSyncExternalStore(controller.subscribeView, () => routing.problem, () => null);
-  const length = useSyncExternalStore(controller.subscribeView, () => routing.route?.length ?? 0, () => 0);
-  const net = state.route ? (state.route.net ?? "no net") : null;
-  return (
-    <span className="ml-auto flex min-w-0 items-center gap-2 pl-2">
-      {problem ? <span className="flex min-w-0 items-center gap-1.5 text-warning"><AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate">{problem}</span></span> : null}
-      {net !== null ? <span className="shrink-0 text-muted"><span className="font-mono">{net}</span>, <span className="font-mono tabular-nums">{formatLength(length, state.units)}</span> {state.units}</span> : null}
-    </span>
   );
 }

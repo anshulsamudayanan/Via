@@ -126,7 +126,8 @@ export class Editor {
     return this.checked.conflict;
   }
 
-  private conflictOf(i: number): Conflict | null {
+  /** What a track or via is too close to. */
+  conflictOf(i: number): Conflict | null {
     const { scene: s, copper } = this.live;
     const via = s.kind[i] === KIND.via ? this.live.via(i) : null;
     return this.clearance.check({ shape: copper.shape(i), on: copper.on(i), net: s.net[i]!, hole: via ? disc(via.x, via.y, via.drill / 2) : undefined }, new Set([i]));

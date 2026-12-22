@@ -1,11 +1,21 @@
-import type { PCBDesign } from "@via/types";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import type { PCBDesign, Point } from "@via/types";
 import { describe, expect, it } from "vitest";
 
+import { parseProject, projectBoards } from "@/test/engine";
 import fixture from "@/test/fixtures/reference-board.json";
 import { openBoard } from "@/test/studio-board";
 
 import { Clearance, classRule, type Conflict, conflictText, sizeWarning } from "./clearance";
+import { round6 } from "./component-state";
+import { StudioController } from "./controller";
+import type { Edit } from "./edits";
 import { LiveBoard } from "./live-board";
+import { DEFAULT_PREFS } from "./preferences";
+import { KIND } from "./scene";
 import { disc, segment } from "./shapes";
 
 /*
@@ -144,4 +154,59 @@ describe("sizes", () => {
     expect(says({ diameter: 0.5, drill: 0.35 })).toBe("The ring around the via's drill is narrower than this board's rules allow: at least 0.100 mm"); // 0.075
     expect(sizeWarning(design.constraints, { width: 0.01 }, "mm")).toBeNull();
   });
+});
+
+/*
+ * Which tracks and vias of real boards KiCad 9 itself finds too close to something: as the boards are, with stricter
+ * rules, and with some of them moved and wider (scripts/kicad_clearance.py).
+ */
+interface Moved {
+  pick: [n: number, k: number];
+  by: [x: number, y: number];
+  wider: number;
+}
+interface Variant {
+  rules?: Record<string, number>;
+  /** A factor for the clearance of every net class. */
+  clearance?: number;
+  tracks?: Moved;
+  vias?: Moved;
+}
+interface Reference {
+  variants: Record<string, Variant>;
+  boards: Record<string, Record<string, { objects: number; digest: string }>>;
+}
+const kicad = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "../../tests/engineering/fixtures/kicad_clearance.json"), "utf8")) as Reference;
+
+function edits(d: PCBDesign, { tracks, vias }: Variant): Edit[] {
+  const picked = <T>(list: T[], m?: Moved) => (m ? list.filter((_, i) => i % m.pick[0] === m.pick[1]) : []);
+  const by = ({ x, y }: Point, m: Moved) => ({ x: round6(x + m.by[0]), y: round6(y + m.by[1]) });
+  return [
+    ...picked(d.tracks, tracks).map((t): Edit => ({
+      kind: "edit_track", target: { kind: "track", id: t.id! },
+      after: { width: round6(t.width + tracks!.wider), ...(t.kind === "arc" ? {} : { start: by(t.start, tracks!), end: by(t.end, tracks!) }) },
+    })),
+    ...picked(d.vias, vias).map((v): Edit => ({ kind: "edit_via", target: { kind: "via", id: v.id! }, after: { ...by(v.position, vias!), diameter: round6(v.diameter + vias!.wider) } })),
+  ];
+}
+
+describe.skipIf(!projectBoards.length)("Studio finds the same tracks and vias too close as KiCad", () => {
+  it.each(projectBoards.length ? projectBoards.map((b) => [path.basename(b, ".kicad_pcb"), b] as const) : [["(not fetched)", ""] as const])("%s", (name, file) => {
+    const d = parseProject(file);
+    const { constraints } = d;
+    for (const [variant, recipe] of Object.entries(kicad.variants)) {
+      const c = new StudioController(openBoard({
+        ...d,
+        constraints: {
+          ...constraints, rules: { ...constraints.rules!, ...recipe.rules },
+          net_classes: (constraints.net_classes ?? []).map((n) => ({ ...n, clearance: n.clearance && round6(n.clearance * (recipe.clearance ?? 1)) })),
+        },
+      }), { ...DEFAULT_PREFS });
+      c.editor.commit(variant, edits(d, recipe));
+      const { kind, ids } = c.scene;
+      const close = ids.filter((_, i) => (kind[i] === KIND.track || kind[i] === KIND.via) && c.editor.conflictOf(i)).sort();
+      const digest = createHash("sha256").update(close.join("\n")).digest("hex").slice(0, 16);
+      expect({ [variant]: { objects: close.length, digest } }).toEqual({ [variant]: kicad.boards[name]![variant] });
+    }
+  }, 60_000);
 });
