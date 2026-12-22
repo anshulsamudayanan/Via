@@ -1,6 +1,6 @@
 {
- "schema_version": "1.0.0",
- "engine_version": "0.1.0",
+ "schema_version": "1.1.0",
+ "engine_version": "0.2.0",
  "source": {
   "format": "kicad",
   "format_version": "20240108",
@@ -9,7 +9,9 @@
   "filename": "via_reference_v8.kicad_pcb",
   "sha256": "816534daf9f51641f6c2f6088d98021a19e626b5305d0891f41ebb9b0180aeb7",
   "size_bytes": 8066,
-  "y_axis": "down"
+  "y_axis": "down",
+  "board_file": null,
+  "project_files": []
  },
  "title": "VIA Reference Board",
  "layers": [
@@ -210,7 +212,15 @@
       "F.Mask"
      ],
      "net": "VCC",
-     "drill": null
+     "drill": null,
+     "id": "a1f0b6a4-0000-4000-8000-000000000031",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000031",
+     "roundrect_ratio": 0.25,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     },
     {
      "number": "2",
@@ -231,7 +241,15 @@
       "F.Mask"
      ],
      "net": "SIG",
-     "drill": null
+     "drill": null,
+     "id": "a1f0b6a4-0000-4000-8000-000000000032",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000032",
+     "roundrect_ratio": 0.25,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     }
    ],
    "graphics": [
@@ -268,7 +286,9 @@
      "filled": false
     }
    ],
-   "uuid": "a1f0b6a4-0000-4000-8000-000000000001"
+   "uuid": "a1f0b6a4-0000-4000-8000-000000000001",
+   "id": "a1f0b6a4-0000-4000-8000-000000000001",
+   "locked": false
   },
   {
    "reference": "C1",
@@ -305,7 +325,15 @@
       "B.Mask"
      ],
      "net": "SIG",
-     "drill": null
+     "drill": null,
+     "id": "a1f0b6a4-0000-4000-8000-000000000051",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000051",
+     "roundrect_ratio": 0.25,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     },
     {
      "number": "2",
@@ -326,7 +354,15 @@
       "B.Mask"
      ],
      "net": "GND",
-     "drill": null
+     "drill": null,
+     "id": "a1f0b6a4-0000-4000-8000-000000000052",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000052",
+     "roundrect_ratio": 0.25,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     }
    ],
    "graphics": [
@@ -355,7 +391,9 @@
      "filled": false
     }
    ],
-   "uuid": "a1f0b6a4-0000-4000-8000-000000000002"
+   "uuid": "a1f0b6a4-0000-4000-8000-000000000002",
+   "id": "a1f0b6a4-0000-4000-8000-000000000002",
+   "locked": false
   },
   {
    "reference": "J1",
@@ -397,7 +435,15 @@
       "diameter": 1.0,
       "slot_length": null,
       "offset": null
-     }
+     },
+     "id": "a1f0b6a4-0000-4000-8000-000000000071",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000071",
+     "roundrect_ratio": null,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     },
     {
      "number": "2",
@@ -423,7 +469,15 @@
       "diameter": 1.0,
       "slot_length": null,
       "offset": null
-     }
+     },
+     "id": "a1f0b6a4-0000-4000-8000-000000000072",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000072",
+     "roundrect_ratio": null,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     }
    ],
    "graphics": [
@@ -444,7 +498,9 @@
      "filled": false
     }
    ],
-   "uuid": "a1f0b6a4-0000-4000-8000-000000000003"
+   "uuid": "a1f0b6a4-0000-4000-8000-000000000003",
+   "id": "a1f0b6a4-0000-4000-8000-000000000003",
+   "locked": false
   },
   {
    "reference": "H1",
@@ -487,11 +543,21 @@
       "diameter": 3.2,
       "slot_length": null,
       "offset": null
-     }
+     },
+     "id": "a1f0b6a4-0000-4000-8000-000000000091",
+     "uuid": "a1f0b6a4-0000-4000-8000-000000000091",
+     "roundrect_ratio": null,
+     "clearance": null,
+     "solder_mask_margin": null,
+     "solder_paste_margin": null,
+     "solder_paste_ratio": null,
+     "zone_connection": null
     }
    ],
    "graphics": [],
-   "uuid": "a1f0b6a4-0000-4000-8000-000000000004"
+   "uuid": "a1f0b6a4-0000-4000-8000-000000000004",
+   "id": "a1f0b6a4-0000-4000-8000-000000000004",
+   "locked": false
   }
  ],
  "tracks": [
@@ -509,7 +575,10 @@
    "width": 0.25,
    "layer": "F.Cu",
    "net": "VCC",
-   "length": 5.0
+   "length": 5.0,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c1",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c1",
+   "locked": false
   },
   {
    "kind": "segment",
@@ -525,7 +594,10 @@
    "width": 0.25,
    "layer": "F.Cu",
    "net": "VCC",
-   "length": 30.825
+   "length": 30.825,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c2",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c2",
+   "locked": false
   },
   {
    "kind": "segment",
@@ -541,7 +613,10 @@
    "width": 0.25,
    "layer": "F.Cu",
    "net": "VCC",
-   "length": 10.0
+   "length": 10.0,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c3",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c3",
+   "locked": false
   },
   {
    "kind": "segment",
@@ -557,7 +632,10 @@
    "width": 0.3,
    "layer": "F.Cu",
    "net": "SIG",
-   "length": 7.175
+   "length": 7.175,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c4",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c4",
+   "locked": false
   },
   {
    "kind": "segment",
@@ -573,7 +651,10 @@
    "width": 0.3,
    "layer": "B.Cu",
    "net": "SIG",
-   "length": 2.828427
+   "length": 2.828427,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c5",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c5",
+   "locked": false
   },
   {
    "kind": "arc",
@@ -592,7 +673,10 @@
    "width": 0.3,
    "layer": "B.Cu",
    "net": "SIG",
-   "length": 3.141593
+   "length": 3.141593,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c6",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c6",
+   "locked": false
   },
   {
    "kind": "segment",
@@ -608,7 +692,10 @@
    "width": 0.3,
    "layer": "B.Cu",
    "net": "SIG",
-   "length": 1.775
+   "length": 1.775,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c7",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c7",
+   "locked": false
   },
   {
    "kind": "segment",
@@ -624,7 +711,10 @@
    "width": 0.5,
    "layer": "B.Cu",
    "net": "GND",
-   "length": 15.0
+   "length": 15.0,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000c8",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000c8",
+   "locked": false
   }
  ],
  "vias": [
@@ -640,7 +730,10 @@
     "B.Cu"
    ],
    "net": "SIG",
-   "via_type": "through"
+   "via_type": "through",
+   "id": "a1f0b6a4-0000-4000-8000-0000000000d1",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000d1",
+   "locked": false
   }
  ],
  "zones": [
@@ -670,7 +763,13 @@
    "area": 1344.0,
    "filled": true,
    "keepout": false,
-   "name": null
+   "name": null,
+   "id": "a1f0b6a4-0000-4000-8000-0000000000e1",
+   "uuid": "a1f0b6a4-0000-4000-8000-0000000000e1",
+   "keepout_rules": null,
+   "priority": null,
+   "clearance": 0.5,
+   "min_thickness": 0.25
   }
  ],
  "graphics": [
@@ -772,8 +871,12 @@
   "pad_to_mask_clearance": 0.05,
   "solder_mask_min_width": null,
   "pad_to_paste_clearance": null,
-  "net_classes": []
+  "net_classes": [],
+  "rules_source": "board_file",
+  "rules": null,
+  "custom_rules": []
  },
+ "stackup": null,
  "bbox": {
   "min_x": 100.0,
   "min_y": 100.0,

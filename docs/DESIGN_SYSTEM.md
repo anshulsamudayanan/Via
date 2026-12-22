@@ -365,3 +365,13 @@ signed-in app stays flat and dense.
 - **Severity:** five clickable cards with a shared-layoutId ring, a distribution bar, and findings grouped by rule. High and critical use the danger tone, medium warning, low and info neutral: purple stays for interaction.
 - **Motion:** route change fades and lifts 8px as blur clears (fade only under reduced motion); tabs use a shared-layoutId underline (`TabNav`); the first 12 cards stagger in; everything is transform, opacity or filter.
 - **Not done:** 21st.dev components were reviewed (timeline, empty state) but not vendored; the timeline and empty states are built from our own tokens. shadcn tabs/select/hover-card/command were not added: the existing `@via/ui` primitives (plus a small `Switch`) cover the pages, and the "+N" reference overflow uses the existing `Tooltip`, shown on hover and on focus.
+
+## VIA Studio (dense workspace)
+
+Studio (`components/studio/*`) is a tool window, not a page, so it departs from the page rhythm above:
+
+- **Flat, not glass.** Panels are `bg-background` with 1px borders, because the board changes behind them on every frame.
+- **Density:** 24px rows, 28px tool buttons, 32px panel headers, 12px text (11px for secondary), 4px radius. No cards.
+- **Accent:** the active canvas tool, the selected row, the active layer, the open tab, checked boxes and links. Toggles that are on (grid, labels, panels) use `bg-surface-hover`, so the active tool stays the only purple button.
+- **On the canvas**, colours come from `lib/pcb/palette.ts`: selection is blue and a highlighted net yellow, because purple is one of the layer colours.
+- **Not built yet** is a dimmed button that stays focusable and says which milestone brings it (`ToolButton planned`). It never opens an empty dialog.

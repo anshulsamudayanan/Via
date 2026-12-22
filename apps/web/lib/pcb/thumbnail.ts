@@ -9,7 +9,7 @@ import { THUMBNAIL_COLORS as C } from "./palette";
 import type { Circle, LayerPrims, RenderModel, StrokeGroup } from "./render-model";
 
 /** Bump when the drawing changes: cached thumbnails carry this and are re-rendered when it differs. */
-export const THUMBNAIL_VERSION = 1;
+export const THUMBNAIL_VERSION = 2;
 
 export interface BoardThumbnail {
   version: number;

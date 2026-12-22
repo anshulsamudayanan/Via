@@ -236,10 +236,21 @@ Decisions (owner, 2026-11-26):
 
 ## Later stages
 - **VIA Learn**: delivered as Phase 4 (see [VIA_LEARN.md](VIA_LEARN.md)). Open: semantic retrieval (needs an embeddings provider and pgvector), a separate database role for the collective store, a model-bias review of accumulated feedback.
-- **VIA Studio**: native PCB editor.
+- **VIA Studio**: in progress as Stage 5, below.
 - **VIA Connect**: integrations with other EDA tools (more adapters: Altium, Eagle, ODB++, IPC-2581).
 - **Production readiness**: transactional email, deployment (TLS, secrets, backups, monitoring), S3
   validated against the chosen provider.
+
+## Stage 5: VIA Studio
+
+Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITECTURE.md](STUDIO_ARCHITECTURE.md).
+
+- **5.1 Foundation ✅** a full-window workspace at `/projects/{p}/designs/{d}/studio`: canvas with exact picking,
+  multi-selection, box selection, grid and snapping; browser (project, components, footprints, nets), layers,
+  object visibility and selection filter; properties, net constraints and board facts; messages; net
+  highlighting; context menu and shortcuts. View only. No API, database, authorization or parser change.
+- **5.2 Component editing**: move, rotate, properties, footprints, on draft operations with undo.
+- **5.3 Routing**, **5.4 Advanced editing**, **5.5 Intelligence**, **5.6 Professionalization**: planned.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 

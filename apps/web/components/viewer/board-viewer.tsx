@@ -483,7 +483,7 @@ function LayersPanel({
         ))}
       </fieldset>
       <p className="text-[11px] leading-relaxed text-subtle">
-        Custom and rounded pad shapes are drawn as their bounding rectangles. Zones are drawn from their outlines, not
+        Custom, trapezoid and chamfered pads are drawn as their bounding rectangles. Zones are drawn from their outlines, not
         filled copper.
       </p>
     </div>

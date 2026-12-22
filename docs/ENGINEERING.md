@@ -72,7 +72,7 @@ The web viewer renders `GET /api/v1/pcb/{design_id}/normalized` through its own 
 |---|---|
 | Board outline | `Edge.Cuts` graphics (lines, arcs, circles, rects, polygons) |
 | Tracks | Segments and arcs (arcs sampled at 8° chords; < 0.003 mm error on the test arc), true widths |
-| Pads | Rotated outlines on every copper layer they're on: `circle` as a circle, `oval` as a stadium, everything else (`rect`, `roundrect`, `trapezoid`, `chamfered_rect`, `custom`) as its rotated bounding rectangle. Corner radii and custom pad primitives aren't in the normalized model, so they aren't drawn |
+| Pads | Rotated outlines on every copper layer they're on: `circle` as a circle, `oval` as a stadium (a circle when its sides are equal), `roundrect` with its real corner radius (schema 1.1+). `rect` is exact; `trapezoid`, `chamfered_rect`, `custom`, and `roundrect` without a stored ratio are drawn as their rotated bounding rectangle, because their exact outlines aren't in the normalized model |
 | Drills | Round and slotted (oval) holes, punched out in the background colour |
 | Vias | Annular ring + drill |
 | Zones | Outline polygon at low opacity. Filled copper isn't stored, so pours are not shown as filled areas (stated in the viewer) |
@@ -83,6 +83,10 @@ Performance (Chromium, 1440×900): the 8k-track `video` board renders at about 3
 zoom step. Boards with more than 40,000 tracks + pads switch to a snapshot preview while you
 zoom or pan and redraw in full detail when you stop (351k tracks: about 31 ms per
 interactive frame instead of about 536 ms).
+
+VIA Studio draws the same render model with the same renderer and adds a pickable scene of individual
+objects beside it. Its architecture, limits and measurements are in
+[STUDIO_ARCHITECTURE.md](STUDIO_ARCHITECTURE.md).
 
 ### Loading off the main thread and overlays (Stage 2, Milestone 7)
 

@@ -1,0 +1,682 @@
+/**
+ * Studio's interaction core: viewport, tools, hover, selection, layers and drawing.
+ *
+ * No React here. Panels subscribe to `state`, which changes when something they show changes. What changes
+ * many times a second (the pointer and the zoom level) has its own channel, so moving around the board never
+ * re-renders them. Coordinates passed in are CSS pixels relative to the canvas; everything stored about the
+ * board is millimetres.
+ */
+
+import type { LayerKind } from "@via/types";
+
+import type { StudioBoard } from "@/lib/pcb/board-loader";
+import type { Bounds } from "@/lib/pcb/geometry";
+import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
+import { drawBoard, type ObjectToggles } from "@/lib/pcb/renderer";
+import { fitViewport, focusOn, panBy, screenToWorld, type Viewport, zoomAt } from "@/lib/pcb/viewport";
+
+import { GRID_SIZES, snap, type Units, visibleStep } from "./grid";
+import { objectsAt, objectsIn } from "./hit-test";
+import { drawLabels } from "./labels";
+import { drawNet, drawPointer, drawSelection } from "./overlay";
+import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Scene } from "./scene";
+import { SpatialIndex } from "./spatial-index";
+
+export type Tool = "select" | "pan";
+
+export interface StudioPrefs {
+  units: Units;
+  grid: number;
+  gridVisible: boolean;
+  snapToGrid: boolean;
+  labels: boolean;
+  dimInactive: boolean;
+}
+
+export interface StudioState extends StudioPrefs {
+  tool: Tool;
+  /** Selected objects, as indices into the scene. */
+  selection: readonly number[];
+  /** Kinds a click or box may select. */
+  filter: Readonly<Record<KindName, boolean>>;
+  visibleLayers: ReadonlySet<string>;
+  show: Readonly<ObjectToggles>;
+  activeLayer: string | null;
+  /** Highlighted net, as an index into the scene's nets. */
+  net: number | null;
+}
+
+export interface CursorInfo {
+  x: number;
+  y: number;
+  /** Object under the pointer. */
+  hover: number | null;
+}
+
+export type LayerPreset = "all" | "front" | "back" | "copper" | "default";
+
+/** Boards with more primitives than this show a scaled snapshot while zooming and panning. */
+const HEAVY_PRIMITIVES = 40_000;
+/** So do boards with more selected than this; the selection itself comes back when the view settles. */
+const HEAVY_SELECTION = 3_000;
+const CLICK_SLOP_PX = 3;
+const PICK_TOLERANCE_PX = 4;
+const ZOOM_STEP = 1.3;
+const NOTHING: readonly number[] = [];
+/** Kinds with their own on/off switch. The rest are shown and hidden by layer alone. */
+const SWITCH: Partial<Record<number, keyof ObjectToggles>> = { [KIND.pad]: "pads", [KIND.via]: "vias", [KIND.track]: "tracks", [KIND.zone]: "zones" };
+
+type Gesture =
+  | { type: "pan"; x: number; y: number }
+  | { type: "press"; x: number; y: number; additive: boolean; touch: boolean }
+  | { type: "marquee"; from: [number, number]; to: [number, number]; startX: number; endX: number; additive: boolean }
+  | { type: "pinch"; distance: number; x: number; y: number };
+
+export interface PointerInput {
+  id: number;
+  x: number;
+  y: number;
+  button: number;
+  /** Shift, Ctrl or Command: add to or remove from the selection. */
+  additive: boolean;
+  touch: boolean;
+}
+
+export class StudioController {
+  readonly scene: Scene;
+  readonly index: SpatialIndex;
+  state: StudioState;
+  cursor: CursorInfo | null = null;
+  /** Zoom relative to the fitted board. */
+  zoomPct = 100;
+
+  private readonly listeners = new Set<() => void>();
+  private readonly viewListeners = new Set<() => void>();
+  private base: HTMLCanvasElement | null = null;
+  private picked: HTMLCanvasElement | null = null;
+  private over: HTMLCanvasElement | null = null;
+  private theme: Theme = "dark";
+  private size = { width: 0, height: 0 };
+  private dpr = 1;
+  private vp: Viewport | null = null;
+  private fitScale = 1;
+  /** The whole board is in view and nobody has moved it, so it should stay fitted when the window changes. */
+  private fitted = false;
+  private frame: number | null = null;
+  private dirty = { base: false, selection: false, overlay: false, preview: false };
+  private snapshot: { canvas: HTMLCanvasElement; vp: Viewport } | null = null;
+  private idle: ReturnType<typeof setTimeout> | null = null;
+  private readonly heavyBoard: boolean;
+
+  private gesture: Gesture | null = null;
+  private readonly touches = new Map<number, { x: number; y: number }>();
+  private spaceHeld = false;
+  /** Where the last click landed and what was there, so clicking again cycles through it. */
+  private lastPick: { x: number; y: number; found: number[]; at: number } | null = null;
+  private layerSetVisible: boolean[] = [];
+  private selectionPads: readonly number[] = NOTHING;
+  private netItems: readonly number[] = NOTHING;
+
+  constructor(
+    readonly board: StudioBoard,
+    prefs: StudioPrefs,
+    /** Called when the person changes a setting, to remember it. */
+    private readonly onPrefs: (prefs: StudioPrefs) => void = () => undefined,
+  ) {
+    this.scene = board.scene;
+    this.index = new SpatialIndex(board.scene);
+    this.heavyBoard = board.model.counts.tracks + board.model.counts.pads > HEAVY_PRIMITIVES;
+    const front = board.model.layers.find((l) => l.kind === "copper" && l.side === "top") ?? board.model.layers.find((l) => l.kind === "copper");
+    this.state = {
+      ...prefs,
+      tool: "select",
+      selection: NOTHING,
+      filter: Object.fromEntries(KIND_NAMES.map((k) => [k, true])) as Record<KindName, boolean>,
+      visibleLayers: this.presetLayers("default"),
+      show: { tracks: true, pads: true, vias: true, zones: true },
+      activeLayer: front?.name ?? null,
+      net: null,
+    };
+    this.layerSetVisible = this.visibleSets();
+  }
+
+  // ---------------------------------------------------------------- subscriptions
+
+  subscribe = (fn: () => void) => {
+    this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
+  };
+  getState = () => this.state;
+  /** Pointer position and zoom level. */
+  subscribeView = (fn: () => void) => {
+    this.viewListeners.add(fn);
+    return () => void this.viewListeners.delete(fn);
+  };
+  getCursor = () => this.cursor;
+  getZoom = () => this.zoomPct;
+
+  private set(patch: Partial<StudioState>, redraw: "base" | "selection" | "overlay" | null): void {
+    this.state = { ...this.state, ...patch };
+    if (redraw) this.invalidate(redraw);
+    this.listeners.forEach((l) => l());
+  }
+
+  private setCursor(c: CursorInfo | null): void {
+    this.cursor = c;
+    this.invalidate("overlay");
+    this.viewListeners.forEach((l) => l());
+  }
+
+  // ---------------------------------------------------------------- canvases
+
+  /** Three stacked canvases, bottom to top: the board, the selection, and what follows the pointer. */
+  attach(base: HTMLCanvasElement, selection: HTMLCanvasElement, overlay: HTMLCanvasElement): () => void {
+    this.base = base;
+    this.picked = selection;
+    this.over = overlay;
+    return () => {
+      if (this.frame !== null) cancelAnimationFrame(this.frame);
+      if (this.idle !== null) clearTimeout(this.idle);
+      this.frame = null;
+      this.idle = null;
+      this.base = this.picked = this.over = null;
+      this.snapshot = null;
+    };
+  }
+
+  setTheme(theme: Theme): void {
+    this.theme = theme;
+    this.redraw();
+  }
+
+  redraw = (): void => this.invalidate("base");
+
+  resize(width: number, height: number, dpr: number): void {
+    // A snapshot from a screen with another pixel density would be drawn at the wrong scale.
+    if (dpr !== this.dpr) this.snapshot = null;
+    this.size = { width, height };
+    this.dpr = dpr;
+    for (const c of [this.base, this.picked, this.over]) {
+      if (!c) continue;
+      c.width = Math.max(1, Math.round(width * dpr));
+      c.height = Math.max(1, Math.round(height * dpr));
+    }
+    if ((!this.vp || this.fitted) && width && height) this.fit();
+    else if (this.vp) this.setViewport(this.vp);
+    // Setting its size clears a canvas. Paint now rather than in the next frame, or the board would blink
+    // for as long as a panel is being dragged.
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame);
+      this.paint();
+    }
+  }
+
+  private get heavy(): boolean {
+    return this.heavyBoard || this.state.selection.length > HEAVY_SELECTION;
+  }
+
+  private invalidate(what: "base" | "selection" | "overlay" | "preview"): void {
+    this.dirty[what] = true;
+    // Everything is drawn in board coordinates, so when the view moves the upper canvases follow.
+    if (what === "base" || what === "preview") this.dirty.selection = this.dirty.overlay = true;
+    if (this.base && this.frame === null) this.frame = requestAnimationFrame(this.paint);
+  }
+
+  private paint = (): void => {
+    this.frame = null;
+    const { base, preview, selection, overlay } = this.dirty;
+    this.dirty = { base: false, selection: false, overlay: false, preview: false };
+    if (base) this.paintBase();
+    else if (preview) this.paintPreview();
+    if (selection) this.paintSelection(preview && !base);
+    if (overlay) this.paintOverlay();
+  };
+
+  private paintBase(): void {
+    const canvas = this.base;
+    const vp = this.vp;
+    const ctx = canvas?.getContext("2d");
+    if (!canvas || !vp || !ctx) return;
+    const { state: s, dpr } = this;
+    const dim = s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1;
+    drawBoard(ctx, this.board.model, {
+      viewport: vp,
+      ...this.size,
+      dpr,
+      theme: this.theme,
+      visibleLayers: s.visibleLayers,
+      show: s.show,
+      selected: null,
+      underlay: s.gridVisible ? (c) => this.drawGrid(c, vp) : undefined,
+      activeLayer: s.activeLayer,
+      dim,
+      dimActive: s.net !== null,
+    });
+    drawNet(ctx, this.scene, this.netItems, vp, dpr, this.theme);
+    if (s.labels) drawLabels(ctx, { scene: this.scene, index: this.index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: this.drawn });
+    if (this.heavy) {
+      const snap = this.snapshot?.canvas ?? document.createElement("canvas");
+      snap.width = canvas.width;
+      snap.height = canvas.height;
+      snap.getContext("2d")?.drawImage(canvas, 0, 0);
+      this.snapshot = { canvas: snap, vp };
+    } else this.snapshot = null;
+  }
+
+  /** The last full frame, moved and scaled to the current viewport. */
+  private paintPreview(): void {
+    const canvas = this.base;
+    const ctx = canvas?.getContext("2d");
+    const vp = this.vp;
+    const snap = this.snapshot;
+    if (!canvas || !ctx || !vp || !snap) return;
+    const { dpr } = this;
+    const k = vp.scale / snap.vp.scale;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = VIEWER_COLORS[this.theme].background;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(k, 0, 0, k, dpr * (vp.tx - snap.vp.tx * k), dpr * (vp.ty - snap.vp.ty * k));
+    ctx.drawImage(snap.canvas, 0, 0);
+  }
+
+  private paintSelection(moving: boolean): void {
+    const ctx = this.picked?.getContext("2d");
+    if (!ctx || !this.vp) return;
+    const { selection } = this.state;
+    const items = moving && selection.length > HEAVY_SELECTION ? NOTHING : selection;
+    drawSelection(ctx, this.scene, items, this.selectionPads, { viewport: this.vp, dpr: this.dpr, theme: this.theme });
+  }
+
+  private paintOverlay(): void {
+    const ctx = this.over?.getContext("2d");
+    if (!ctx || !this.vp) return;
+    const g = this.gesture;
+    const c = this.cursor;
+    drawPointer(ctx, this.scene, {
+      viewport: this.vp,
+      dpr: this.dpr,
+      theme: this.theme,
+      hover: g ? null : (c?.hover ?? null),
+      marquee: g?.type === "marquee" ? { box: boxOf(g.from, g.to), enclosed: g.endX >= g.startX } : null,
+      crosshair: c && this.state.tool === "select" ? this.snapped(c.x, c.y) : null,
+    });
+  }
+
+  private drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport): void {
+    const colors = VIEWER_COLORS[this.theme];
+    const step = visibleStep(this.state.grid, vp.scale);
+    const [x0, y0] = screenToWorld(vp, 0, 0);
+    const [x1, y1] = screenToWorld(vp, this.size.width, this.size.height);
+    const lines = (every: number, color: string) => {
+      ctx.beginPath();
+      for (let i = Math.ceil(x0 / every); i * every <= x1; i++) {
+        ctx.moveTo(i * every, y0);
+        ctx.lineTo(i * every, y1);
+      }
+      for (let i = Math.ceil(y0 / every); i * every <= y1; i++) {
+        ctx.moveTo(x0, i * every);
+        ctx.lineTo(x1, i * every);
+      }
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1 / vp.scale;
+      ctx.stroke();
+    };
+    lines(step, colors.grid);
+    lines(step * 10, colors.gridMajor);
+  }
+
+  // ---------------------------------------------------------------- viewport
+
+  get viewport(): Viewport | null {
+    return this.vp;
+  }
+
+  private setViewport(vp: Viewport): void {
+    this.vp = vp;
+    this.fitted = false;
+    if (this.heavy && this.snapshot) {
+      this.invalidate("preview");
+      if (this.idle !== null) clearTimeout(this.idle);
+      this.idle = setTimeout(() => {
+        this.idle = null;
+        this.invalidate("base");
+      }, 140);
+    } else this.invalidate("base");
+    this.zoomPct = Math.round((vp.scale / this.fitScale) * 100);
+    this.viewListeners.forEach((l) => l());
+  }
+
+  fit = (): void => {
+    const { width, height } = this.size;
+    if (!width || !height) return;
+    const vp = fitViewport(this.board.model.bounds, width, height);
+    this.fitScale = vp.scale;
+    this.setViewport(vp);
+    this.fitted = true;
+  };
+
+  /** Shows everything, including what lies outside the board outline. */
+  fitAll = (): void => {
+    const { width, height } = this.size;
+    if (width && height) this.setViewport(fitViewport(this.index.extent ?? this.board.model.bounds, width, height));
+  };
+
+  /** Far enough out to see everything with room around it. */
+  private get minScale(): number {
+    const { width, height } = this.size;
+    return Math.min(this.fitScale / 5, fitViewport(this.index.extent ?? this.board.model.bounds, width, height).scale / 2);
+  }
+
+  zoom(direction: 1 | -1): void {
+    if (this.vp) this.setViewport(zoomAt(this.vp, direction > 0 ? ZOOM_STEP : 1 / ZOOM_STEP, this.size.width / 2, this.size.height / 2, this.minScale));
+  }
+
+  pan(dx: number, dy: number): void {
+    if (this.vp) this.setViewport(panBy(this.vp, dx, dy));
+  }
+
+  wheel(x: number, y: number, deltaY: number, lines: boolean): void {
+    // Limited per event, so a fast wheel or trackpad can't jump across the whole range at once.
+    const step = Math.min(Math.max(-deltaY * (lines ? 0.05 : 0.0015), -0.5), 0.5);
+    if (this.vp) this.setViewport(zoomAt(this.vp, Math.exp(step), x, y, this.minScale));
+  }
+
+  zoomTo(items: Iterable<number>): void {
+    const b = objectBounds(this.scene, items);
+    const { width, height } = this.size;
+    if (b && width && height) this.setViewport(focusOn(b, width, height, 0.5, this.fitScale * 40));
+  }
+
+  // ---------------------------------------------------------------- what can be seen and picked
+
+  /** Drawn right now: its layer is on and its kind isn't hidden. */
+  private drawn = (i: number): boolean => {
+    const key = SWITCH[this.scene.kind[i]!];
+    return this.layerSetVisible[this.scene.layers[i]!]! && (!key || this.state.show[key]);
+  };
+  private pickable = (i: number): boolean => this.state.filter[KIND_NAMES[this.scene.kind[i]!]!] && this.drawn(i);
+  private onActiveLayer = (i: number): boolean =>
+    this.state.activeLayer !== null && this.scene.layerSets[this.scene.layers[i]!]!.includes(this.state.activeLayer);
+
+  private visibleSets(): boolean[] {
+    return this.scene.layerSets.map((names) => names.some((n) => this.state.visibleLayers.has(n)));
+  }
+
+  /** Shows or hides layers and kinds. What can't be seen any more is neither selected nor highlighted. */
+  private setVisibility(patch: Partial<Pick<StudioState, "visibleLayers" | "show">>): void {
+    this.state = { ...this.state, ...patch };
+    this.layerSetVisible = this.visibleSets();
+    this.netItems = this.visibleNet(this.state.net);
+    this.invalidate("base");
+    this.select(this.state.selection.filter(this.drawn));
+  }
+
+  private visibleNet(net: number | null): readonly number[] {
+    return net === null ? NOTHING : netObjects(this.scene, net).filter(this.drawn);
+  }
+
+  /** Everything selectable at a screen point, best first. */
+  at(x: number, y: number): number[] {
+    if (!this.vp) return [];
+    const [wx, wy] = screenToWorld(this.vp, x, y);
+    return objectsAt(this.scene, this.index, wx, wy, PICK_TOLERANCE_PX / this.vp.scale, this.pickable, this.onActiveLayer);
+  }
+
+  /** Board position of a point, on the grid when snapping is on. */
+  snapped(x: number, y: number): [number, number] {
+    const { snapToGrid, grid } = this.state;
+    return snapToGrid ? [snap(x, grid), snap(y, grid)] : [x, y];
+  }
+
+  // ---------------------------------------------------------------- pointer
+
+  pointerDown(p: PointerInput): void {
+    if (p.touch) {
+      this.touches.set(p.id, { x: p.x, y: p.y });
+      if (this.touches.size === 2) {
+        this.gesture = this.pinch();
+        this.invalidate("overlay");
+        return;
+      }
+    }
+    if (p.button === 1 || (p.button === 0 && (this.state.tool === "pan" || this.spaceHeld))) this.gesture = { type: "pan", x: p.x, y: p.y };
+    else if (p.button === 0) this.gesture = { type: "press", x: p.x, y: p.y, additive: p.additive, touch: p.touch };
+  }
+
+  pointerMove(p: PointerInput): void {
+    if (!this.vp) return;
+    if (this.touches.has(p.id)) this.touches.set(p.id, { x: p.x, y: p.y });
+    const g = this.gesture;
+    if (g?.type === "pinch") {
+      const next = this.pinch();
+      if (next.type !== "pinch") return;
+      this.gesture = next;
+      const zoomed = zoomAt(this.vp, g.distance ? next.distance / g.distance : 1, g.x, g.y, this.minScale);
+      this.setViewport(panBy(zoomed, next.x - g.x, next.y - g.y));
+      return;
+    }
+    if (g?.type === "press" && Math.hypot(p.x - g.x, p.y - g.y) >= CLICK_SLOP_PX) {
+      // One finger pans (there is no other way to pan on touch); a mouse drags out a selection box.
+      this.gesture = g.touch
+        ? { type: "pan", x: g.x, y: g.y }
+        : { type: "marquee", from: screenToWorld(this.vp, g.x, g.y), to: screenToWorld(this.vp, p.x, p.y), startX: g.x, endX: p.x, additive: g.additive };
+    }
+    if (this.gesture?.type === "pan") {
+      const { x, y } = this.gesture;
+      this.gesture = { type: "pan", x: p.x, y: p.y };
+      this.setViewport(panBy(this.vp, p.x - x, p.y - y));
+    } else if (this.gesture?.type === "marquee") {
+      this.gesture = { ...this.gesture, to: screenToWorld(this.vp, p.x, p.y), endX: p.x };
+    }
+    const [x, y] = screenToWorld(this.vp, p.x, p.y);
+    const hover = this.gesture || p.touch || this.state.tool === "pan" ? null : (this.at(p.x, p.y)[0] ?? null);
+    this.setCursor({ x, y, hover });
+  }
+
+  pointerUp(p: PointerInput): void {
+    this.touches.delete(p.id);
+    const g = this.gesture;
+    this.gesture = null;
+    if (g?.type === "press") this.click(g.x, g.y, g.additive);
+    else if (g?.type === "marquee") {
+      const found = objectsIn(this.scene, this.index, boxOf(g.from, g.to), g.endX >= g.startX, this.pickable);
+      this.select(g.additive ? [...new Set([...this.state.selection, ...found])] : found);
+    } else if (g?.type === "pinch") {
+      // Lifting one finger of a pinch: carry on panning with the other.
+      const [rest] = this.touches.values();
+      if (rest) this.gesture = { type: "pan", ...rest };
+    }
+    this.invalidate("overlay");
+  }
+
+  /**
+   * Drop what was in progress: the browser took the pointer away (a system gesture), or the object menu opened
+   * (a long press, or Ctrl+click on a Mac, which would otherwise end as a click under the menu).
+   */
+  pointerCancel(): void {
+    this.touches.clear();
+    this.gesture = null;
+    this.invalidate("overlay");
+  }
+
+  pointerLeave(): void {
+    if (!this.gesture) this.setCursor(null);
+  }
+
+  holdSpace(held: boolean): void {
+    this.spaceHeld = held;
+  }
+
+  private pinch(): Gesture {
+    const [a, b] = [...this.touches.values()];
+    if (!a || !b) return { type: "pan", x: a?.x ?? 0, y: a?.y ?? 0 };
+    return { type: "pinch", distance: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+
+  private click(x: number, y: number, additive: boolean): void {
+    const found = this.at(x, y);
+    if (additive) {
+      const hit = found[0];
+      if (hit === undefined) return;
+      const has = this.state.selection.includes(hit);
+      this.select(has ? this.state.selection.filter((i) => i !== hit) : [...this.state.selection, hit]);
+      this.lastPick = null;
+      return;
+    }
+    const last = this.lastPick;
+    const again =
+      last && Math.hypot(x - last.x, y - last.y) < CLICK_SLOP_PX && last.found.length === found.length && last.found.every((v, k) => v === found[k]) && this.state.selection[0] === found[last.at];
+    const at = again ? (last.at + 1) % Math.max(found.length, 1) : 0;
+    this.lastPick = { x, y, found, at };
+    this.select(found.length ? [found[at]!] : []);
+  }
+
+  // ---------------------------------------------------------------- selection
+
+  select(items: readonly number[]): void {
+    const selection = items.length ? items : NOTHING;
+    const parents = new Set(selection.filter((i) => this.scene.kind[i] === KIND.component));
+    const pads: number[] = [];
+    // A component's pads directly follow it in the scene.
+    for (const c of parents) for (let i = c + 1; i < this.scene.count && this.scene.parent[i] === c; i++) if (this.drawn(i)) pads.push(i);
+    this.selectionPads = pads.length ? pads : NOTHING;
+    this.set({ selection }, "selection");
+  }
+
+  /** Select from a list: shows what would be invisible, and moves the view to it unless `stay`. */
+  reveal(items: readonly number[], stay = false): void {
+    const hidden = items.filter((i) => !this.drawn(i));
+    if (hidden.length) {
+      const visibleLayers = new Set(this.state.visibleLayers);
+      const show = { ...this.state.show };
+      for (const i of hidden) {
+        const key = SWITCH[this.scene.kind[i]!];
+        if (key) show[key] = true;
+        if (this.layerSetVisible[this.scene.layers[i]!]) continue;
+        const names = this.scene.layerSets[this.scene.layers[i]!]!;
+        const name = names.find((n) => n.endsWith(".Cu")) ?? names[0];
+        if (name) visibleLayers.add(name);
+      }
+      this.setVisibility({ visibleLayers, show });
+    }
+    this.select(items);
+    if (!stay) this.zoomTo(items);
+  }
+
+  highlightNet(net: number | null, zoom = false): void {
+    this.netItems = this.visibleNet(net);
+    this.set({ net }, "base");
+    if (zoom && net !== null) this.zoomTo(netObjects(this.scene, net));
+  }
+
+  selectNet(net: number): void {
+    this.select(netObjects(this.scene, net).filter(this.pickable));
+  }
+
+  /** Everything that can be picked. Pads are part of their component. */
+  selectAll(): void {
+    const everywhere = { minX: -Infinity, minY: -Infinity, maxX: Infinity, maxY: Infinity };
+    this.select(objectsIn(this.scene, this.index, everywhere, true, this.pickable));
+  }
+
+  /** Net of a single selected object, if it has one. */
+  selectedNet(): number | null {
+    const [i, more] = this.state.selection;
+    return i !== undefined && more === undefined && this.scene.net[i]! >= 0 ? this.scene.net[i]! : null;
+  }
+
+  /** Escape: cancels the gesture, then the selection, then the net highlight. */
+  escape(): void {
+    if (this.gesture) {
+      this.gesture = null;
+      this.invalidate("overlay");
+    } else if (this.state.selection.length) this.select([]);
+    else if (this.state.net !== null) this.highlightNet(null);
+    else if (this.state.tool !== "select") this.setTool("select");
+  }
+
+  setTool(tool: Tool): void {
+    this.set({ tool }, "overlay");
+  }
+
+  setFilter(kind: KindName, on: boolean): void {
+    this.set({ filter: { ...this.state.filter, [kind]: on } }, null);
+  }
+
+  // ---------------------------------------------------------------- layers
+
+  private presetLayers(preset: LayerPreset): Set<string> {
+    const shared: LayerKind[] = ["edge"];
+    const usual: LayerKind[] = ["copper", "silkscreen", "edge"];
+    const keep = (l: StudioBoard["model"]["layers"][number]) => {
+      switch (preset) {
+        case "all":
+          return true;
+        case "front":
+          return shared.includes(l.kind) || (l.side === "top" && usual.includes(l.kind));
+        case "back":
+          return shared.includes(l.kind) || (l.side === "bottom" && usual.includes(l.kind));
+        case "copper":
+          return l.kind === "copper" || shared.includes(l.kind);
+        default:
+          return l.visibleByDefault;
+      }
+    };
+    return new Set(this.board.model.layers.filter(keep).map((l) => l.name));
+  }
+
+  toggleLayer(name: string): void {
+    const next = new Set(this.state.visibleLayers);
+    if (!next.delete(name)) next.add(name);
+    this.setVisibility({ visibleLayers: next });
+  }
+
+  applyPreset(preset: LayerPreset): void {
+    this.setVisibility({ visibleLayers: this.presetLayers(preset) });
+    if (preset === "front") this.activateSide("top");
+    if (preset === "back") this.activateSide("bottom");
+  }
+
+  /** The layer drawn on top and preferred when picking. Made visible if it was off. */
+  setActiveLayer(name: string): void {
+    if (!this.state.visibleLayers.has(name)) this.setVisibility({ visibleLayers: new Set([...this.state.visibleLayers, name]) });
+    this.set({ activeLayer: name }, "base");
+  }
+
+  activateSide(side: "top" | "bottom"): void {
+    const layer = this.board.model.layers.find((l) => l.kind === "copper" && l.side === side);
+    if (layer) this.setActiveLayer(layer.name);
+  }
+
+  /** Next copper layer, front to back. */
+  cycleCopper(): void {
+    const copper = this.board.model.layers.filter((l) => l.kind === "copper").reverse();
+    if (!copper.length) return;
+    const at = copper.findIndex((l) => l.name === this.state.activeLayer);
+    this.setActiveLayer(copper[(at + 1) % copper.length]!.name);
+  }
+
+  setShow(key: keyof ObjectToggles, on: boolean): void {
+    this.setVisibility({ show: { ...this.state.show, [key]: on } });
+  }
+
+  // ---------------------------------------------------------------- preferences
+
+  setPrefs(p: Partial<StudioPrefs>): void {
+    // Units and snapping only change what is written next to the pointer.
+    this.set(p, Object.keys(p).every((k) => k === "units" || k === "snapToGrid") ? "overlay" : "base");
+    const { units, grid, gridVisible, snapToGrid, labels, dimInactive } = this.state;
+    this.onPrefs({ units, grid, gridVisible, snapToGrid, labels, dimInactive });
+  }
+
+  stepGrid(direction: 1 | -1): void {
+    const at = GRID_SIZES.findIndex((g) => g >= this.state.grid);
+    const next = GRID_SIZES[Math.min(Math.max(at + direction, 0), GRID_SIZES.length - 1)];
+    if (next !== undefined) this.setPrefs({ grid: next });
+  }
+}
+
+function boxOf(a: readonly [number, number], b: readonly [number, number]): Bounds {
+  return { minX: Math.min(a[0], b[0]), minY: Math.min(a[1], b[1]), maxX: Math.max(a[0], b[0]), maxY: Math.max(a[1], b[1]) };
+}

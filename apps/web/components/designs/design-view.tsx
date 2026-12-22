@@ -18,7 +18,7 @@ import {
   Input,
   Skeleton,
 } from "@via/ui";
-import { AlertTriangle, FolderX, Pencil, Trash2 } from "lucide-react";
+import { AlertTriangle, FolderX, Pencil, PencilRuler, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useParams, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useEffect, useState } from "react";
@@ -108,7 +108,14 @@ export function DesignView() {
             <Badge>{d.revision_count} revision{d.revision_count === 1 ? "" : "s"}</Badge>
           </div>
         </div>
-        {canEdit ? <DesignActions design={d} project={p} onRenamed={design.setData} /> : null}
+        <div className="flex flex-wrap gap-2">
+          {viewedRevisionId && d.revisions.find((r) => r.id === viewedRevisionId)?.status === "ready" ? (
+            <Button asChild size="sm" variant="primary">
+              <Link href={`/projects/${p.id}/designs/${d.id}/studio${requestedRevision ? `?revision=${requestedRevision}` : ""}`}><PencilRuler /> Open in Studio</Link>
+            </Button>
+          ) : null}
+          {canEdit ? <DesignActions design={d} project={p} onRenamed={design.setData} /> : null}
+        </div>
       </div>
 
       {latest && latest.status === "failed" && latest.id !== d.current_revision?.id ? (

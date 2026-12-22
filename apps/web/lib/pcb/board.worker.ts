@@ -8,16 +8,23 @@
 import type { PCBDesign } from "@via/types";
 
 import type { FromWorker, ToWorker } from "./board-protocol";
+import { boardInfo, sourceObject } from "@/lib/studio/board-info";
+import { buildScene, sceneTransfer } from "@/lib/studio/scene";
+
 import { netGeometry } from "./overlay";
 import { buildRenderModel } from "./render-model";
 
 let design: PCBDesign | null = null;
-const post = (m: FromWorker) => (self as unknown as Worker).postMessage(m);
+const post = (m: FromWorker, transfer: Transferable[] = []) => (self as unknown as Worker).postMessage(m, transfer);
 
 self.onmessage = async (e: MessageEvent<ToWorker>) => {
   const msg = e.data;
   if (msg.type === "nets") {
     post({ type: "nets", id: msg.id, geometry: design ? netGeometry(design, msg.names) : { segments: [], circles: [] } });
+    return;
+  }
+  if (msg.type === "object") {
+    post({ type: "object", id: msg.id, result: design ? sourceObject(design, msg.kind, msg.index) : null });
     return;
   }
   const started = performance.now();
@@ -38,7 +45,8 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
     }
     design = (await resp.json()) as PCBDesign;
     const model = buildRenderModel(design);
-    post({ type: "loaded", model, stats: design.stats, durationMs: performance.now() - started });
+    const studio = msg.studio ? { scene: buildScene(design, model), info: boardInfo(design) } : undefined;
+    post({ type: "loaded", model, stats: design.stats, durationMs: performance.now() - started, studio }, studio ? sceneTransfer(studio.scene) : []);
   } catch {
     post({ type: "error", status: 0, code: "network_error", message: "The board couldn't be loaded. Check your connection and try again." });
   }

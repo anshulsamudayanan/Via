@@ -132,6 +132,7 @@ describe("DesignView", () => {
     });
     renderWith(<DesignView />, client);
     expect(await screen.findByRole("heading", { name: "Motor board" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Open in Studio" }).getAttribute("href")).toBe("/projects/p1/designs/d1/studio");
     expect(await screen.findByText("50 × 30 mm")).toBeTruthy();
     expect(screen.getByText("1500 mm²")).toBeTruthy();
     expect(screen.getByText("Parser warnings (1)")).toBeTruthy();
@@ -151,6 +152,7 @@ describe("DesignView", () => {
     renderWith(<DesignView />, client);
     expect(await screen.findByText("Revision 1 failed to parse")).toBeTruthy();
     expect(screen.getByText("No parsed revision yet")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open in Studio" })).toBeNull();
     expect(client.pcb.summary).not.toHaveBeenCalled();
   });
 });

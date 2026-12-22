@@ -344,7 +344,7 @@ export interface DesignConstraintsSummary {
   /** Schema 1.1+: "project_file" when the .kicad_pro was imported, else "board_file". */
   rules_source?: "board_file" | "project_file";
   rules?: Record<string, number | boolean | null> | null;
-  custom_rules?: { name: string; condition: string | null }[];
+  custom_rules?: { name: string; condition: string | null; constraints?: { raw: string }[] }[];
   [k: string]: unknown;
 }
 
@@ -528,6 +528,7 @@ export interface PCBDesign {
   zones: Zone[];
   graphics: Graphic[];
   outline: { graphics: Graphic[]; closed: boolean; bbox: BoundingBox | null; area: number | null };
+  constraints: DesignConstraintsSummary;
   bbox: BoundingBox | null;
   stats: DesignStats;
   warnings: ParseWarning[];

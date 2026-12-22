@@ -61,8 +61,29 @@ export function rectPolygon(cx: number, cy: number, w: number, h: number, deg: n
   return out;
 }
 
+/**
+ * Rounded rectangle (KiCad roundrect pads), rotated by `deg`. `ratio` is the corner radius over the
+ * shorter side, as KiCad stores it (0 to 0.5).
+ */
+export function roundRectPolygon(cx: number, cy: number, w: number, h: number, ratio: number, deg: number, segments = 4): number[] {
+  const r = Math.min(Math.max(ratio, 0), 0.5) * Math.min(w, h);
+  if (r <= 0) return rectPolygon(cx, cy, w, h, deg);
+  const ix = w / 2 - r;
+  const iy = h / 2 - r;
+  const out: number[] = [];
+  // Corner centres in order, each swept through a quarter turn.
+  for (const [sx, sy, from] of [[1, 1, 0], [-1, 1, 90], [-1, -1, 180], [1, -1, 270]] as const) {
+    for (let i = 0; i <= segments; i++) {
+      const t = ((from + (90 * i) / segments) * Math.PI) / 180;
+      const [x, y] = rotate([sx * ix + r * Math.cos(t), sy * iy + r * Math.sin(t)], deg);
+      out.push(cx + x, cy + y);
+    }
+  }
+  return out;
+}
+
 /** Stadium (oval pad / slot): w x h with fully rounded short ends, rotated by `deg`. */
-export function stadiumPolygon(cx: number, cy: number, w: number, h: number, deg: number, segments = 8): number[] {
+export function stadiumPolygon(cx: number, cy: number, w: number, h: number, deg: number, segments = 12): number[] {
   if (Math.abs(w - h) < 1e-9) {
     const out: number[] = [];
     for (let i = 0; i < segments * 2; i++) {

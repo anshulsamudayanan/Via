@@ -10,9 +10,9 @@
  * Arrays of coordinates are flat: [x0, y0, x1, y1, ...] (millimetres).
  */
 
-import type { Footprint, Graphic, LayerKind, PCBDesign, Side } from "@via/types";
+import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, Side } from "@via/types";
 
-import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, stadiumPolygon } from "./geometry";
+import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, roundRectPolygon, stadiumPolygon } from "./geometry";
 
 export interface StrokeGroup {
   width: number;
@@ -110,18 +110,16 @@ interface LayerBuild {
   strokes: Map<number, StrokeGroup>;
 }
 
-function padOutline(
-  shape: string,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  rotation: number,
-): { polygon?: number[]; circle?: Circle } {
-  if (shape === "circle") return { circle: { x, y, r: w / 2, width: 0 } };
-  if (shape === "oval") return { polygon: stadiumPolygon(x, y, w, h, rotation) };
-  // rect, roundrect, trapezoid, chamfered_rect, custom: drawn as their (rotated) bounding rectangle.
-  return { polygon: rectPolygon(x, y, w, h, rotation) };
+/** A pad's copper outline as VIA's model describes it (shared by drawing and picking). */
+export function padOutline(pad: Pad): { polygon?: number[]; circle?: Circle } {
+  const { x, y } = pad.position;
+  const { x: w, y: h } = pad.size;
+  // KiCad writes many round pads as an oval with equal sides.
+  if (pad.shape === "circle" || (pad.shape === "oval" && Math.abs(w - h) < 1e-9)) return { circle: { x, y, r: w / 2, width: 0 } };
+  if (pad.shape === "oval") return { polygon: stadiumPolygon(x, y, w, h, pad.rotation) };
+  if (pad.shape === "roundrect" && pad.roundrect_ratio) return { polygon: roundRectPolygon(x, y, w, h, pad.roundrect_ratio, pad.rotation) };
+  // rect; and trapezoid, chamfered_rect, custom: drawn as their (rotated) bounding rectangle.
+  return { polygon: rectPolygon(x, y, w, h, pad.rotation) };
 }
 
 function addGraphic(build: LayerBuild, g: Graphic): void {
@@ -233,7 +231,7 @@ export function buildRenderModel(design: PCBDesign): RenderModel {
     const padCircles: Circle[] = [];
     for (const pad of c.pads) {
       padCount++;
-      const { polygon, circle } = padOutline(pad.shape, pad.position.x, pad.position.y, pad.size.x, pad.size.y, pad.rotation);
+      const { polygon, circle } = padOutline(pad);
       if (polygon) {
         padPolygons.push(polygon);
         extendFlat(bbox, polygon);

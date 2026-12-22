@@ -73,10 +73,20 @@ jobs:
         with:
           node-version: "22.21.1"
           cache: pnpm
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
       - run: pnpm install --frozen-lockfile
       - run: pnpm lint
       - run: pnpm typecheck
+      - name: Parser and real KiCad boards for Studio's tests (CC BY-SA, internal testing only)
+        run: |
+          uv venv .venv
+          uv pip install --python .venv/bin/python -e services/pcb-engine
+          .venv/bin/python scripts/fetch_real_fixtures.py
       - run: pnpm test
+        env:
+          VIA_REQUIRE_REAL_BOARDS: "1"
       - run: pnpm build
         env:
           NEXT_TELEMETRY_DISABLED: "1"

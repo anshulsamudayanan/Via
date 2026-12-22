@@ -12,7 +12,7 @@ updated as they are built.
 ```
              ┌──────────────────────────── browser ─────────────────────────────┐
              │  Next.js app (apps/web) — design system (packages/ui),            │
-             │  typed client (packages/api-client), SVG PCB viewer               │
+             │  typed client (packages/api-client), Canvas PCB viewer and Studio │
              └───────────────┬──────────────────────────────────────────────────┘
                              │ same-origin /api/* (Next.js rewrite → API)
                              │ httpOnly session cookie
@@ -72,6 +72,8 @@ via/
       components/ lib/ test/      UI composition, client helpers, Vitest helpers
       lib/pcb/                    viewer: render model, viewport math, Canvas renderer, palette
       components/viewer/          BoardViewer (canvas, layers, components, info panel)
+      lib/studio/                 VIA Studio core, no React: scene, spatial index, hit tests, controller, overlays
+      components/studio/          VIA Studio workspace (docs/STUDIO_ARCHITECTURE.md)
       proxy.ts                    signed-out page-load redirect (UX only; API is the boundary)
   packages/
     ui/                           ✅ design tokens + accessible primitives (grows in CP3)

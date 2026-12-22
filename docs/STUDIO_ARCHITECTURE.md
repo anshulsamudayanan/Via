@@ -87,22 +87,23 @@ These need API, database and schema changes, so each is confirmed with the proje
 ```
 Web Worker                         main thread
 fetch normalized JSON
-  -> buildRenderModel  ----------> base canvas    drawBoard(): cached Path2D per layer and width
+  -> buildRenderModel  ----------> base canvas    drawBoard(), then highlighted net and labels
   -> buildScene        ----------> scene          ids, kind, net, layers, bounds, geometry
                                      -> spatial grid -> hit test, box select
-                                     -> overlay canvas: hover, selection, net, marquee, crosshair
+                                     -> selection canvas: selected objects
+                                     -> pointer canvas: hover, marquee, crosshair
                        StudioController (no React) <-> React panels (useSyncExternalStore)
 ```
 
 | Decision | Why |
 |---|---|
 | **Canvas 2D stays** | It already draws the largest boards VIA accepts, and the renderer is behind the render model, so WebGL stays possible. Section 6 has measurements |
-| **Two canvases** | Hover and selection change on every pointer move. Redrawing only the overlay makes that independent of board size |
+| **Three stacked canvases** | Board (with a highlighted net and labels), selection, pointer (hover, marquee, crosshair). Moving the pointer repaints only the last one, whatever the size of the board or the selection. With two canvases, hovering with everything selected cost 466 ms a frame on the stress board; with three it is one 16.7 ms frame |
 | **Scene separate from the render model** | The render model merges objects to draw fast; selection needs identity. One structure can't do both well |
 | **Scene is a structure of typed arrays** | Moves out of the worker without copying, and hit tests allocate nothing per object |
 | **Uniform grid index** | Board objects are small and evenly spread. Rebuilding one is a linear pass, which suits edits better than a packed R-tree. Objects that cover many cells (zones, large footprints) go in a separate list so they don't fill the grid |
 | **Exact hit tests** | Distance to the real copper shape (rotated pad, round track end, via ring), not to a bounding box |
-| **Controller outside React** | Pointer moves must not re-render panels, and the interaction logic can be tested without a DOM |
+| **Controller outside React** | Pointer moves and zooming must not re-render panels, and the interaction logic can be tested without a DOM |
 | **No new dependencies** | Panel resizing is a few lines of pointer handling, and the context menu reuses the Radix menu already in `@via/ui` |
 
 **Editing on this canvas (5.2).** While dragging, the moved objects are drawn on the overlay and hidden from
@@ -130,13 +131,33 @@ Studio states each of these in its Messages panel when it applies to the open bo
 
 ## 6. Measurements
 
-Added with the implementation; see the end of this section's table in the 5.1 commit.
+Milestone 5.1, in Chromium (headless, software rendering) at 1440 x 900, Next.js development build. `video` is
+KiCad 9's demo board. The stress board is that board's tracks and vias copied 44 times
+(`scripts/bench_stage2.py --make-stress 47`), a timing board and not a meaningful design.
+
+| | `video` (KiCad 9) | Stress, 49.7 MB |
+|---|---|---|
+| Objects (tracks) | 11,085 (7,932) | 395,645 (356,940) |
+| Open Studio, from navigation to a usable board | 1.2 s | 2.5 s |
+| Build the scene (in the worker) | 23 ms | 787 ms |
+| Build the spatial index | 3 ms | 42 ms |
+| Find what is under the pointer | 3 µs | 3 µs |
+| Hover, frame time (median / 95th) | 16.7 / 16.7 ms | 16.7 / 16.8 ms |
+| Hover with everything selected | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
+| Pan | 16.7 / 33.3 ms | 16.7 / 16.8 ms, also with the whole board in view |
+| Wheel zoom | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
+| Drag a panel edge (the canvas resizes on every step) | 16.7 / 50 ms | 16.7 / 33.3 ms |
+| Full redraw when the view settles | not measured | 183 ms, once, whole board in view |
+| Select everything | 150 ms, once | 900 ms, once |
+
+Above 40,000 tracks and pads, or 3,000 selected objects, moving the view shows the last full frame scaled, and
+the exact drawing follows 140 ms after the movement stops. Real graphics hardware wasn't available to measure.
 
 ## 7. Milestones
 
 | M | Scope | Status |
 |---|---|---|
-| 5.1 | Studio foundation: workspace, canvas, layers, navigation, object selection, rendering architecture | in progress |
+| 5.1 | Studio foundation: workspace, canvas, layers, navigation, object selection, rendering architecture | done |
 | 5.2 | Component editing: move, rotate, properties, footprints; draft operations with undo | planned |
 | 5.3 | Routing: ratsnest, tracks, vias, connectivity | planned |
 | 5.4 | Outline, zones and fills, more object editing | planned |
@@ -146,15 +167,17 @@ Added with the implementation; see the end of this section's table in the 5.1 co
 Undo and drafts move from 5.6 to 5.2: an editor that can't undo isn't usable, and adding history later
 would mean rewriting every operation. 5.6 keeps version history, recovery tests and polish.
 
-### 5.1 plan
+### What 5.1 consists of
 
 1. `lib/studio/scene.ts`: objects from the parsed design, built in the worker.
 2. `lib/studio/spatial-index.ts`, `hit-test.ts`: grid index, exact picking, box selection.
 3. `lib/studio/grid.ts`: units, grid sizes, snapping.
 4. `lib/studio/controller.ts`: viewport, tools, hover, selection, layers, preferences.
-5. `lib/studio/overlay.ts` and additive options in `lib/pcb/renderer.ts` (grid under the board, dimmed layers).
+5. `lib/studio/overlay.ts`, `labels.ts` and additive options in `lib/pcb/renderer.ts` (grid under the board, dimmed layers).
 6. `components/studio/*`: toolbar, project browser, layers, inspector, bottom panel, canvas.
 7. Route `/projects/{p}/designs/{d}/studio` with its own full-width layout and the same session guard.
-8. Tests: hand-derived geometry, real KiCad boards, performance, one browser test.
+8. Tests: geometry and picking derived by hand from the reference board; `real-boards.test.ts` on ten KiCad 5.1 to
+   9.0 boards (Studio's object counts and per-net lengths must equal the engine's, and every object must be found
+   at its own position); one browser test. Section 6 is measured by hand, not in CI.
 
 No API, database, authorization or parser change.

@@ -32,6 +32,14 @@ export interface DrawOptions {
   selected: RenderComponent | null;
   /** Finding regions and highlighted components/nets, drawn above everything else. */
   overlay?: ResolvedOverlay | null;
+  /** Drawn on the background, under the board (Studio's grid). Coordinates are board millimetres. */
+  underlay?: (ctx: CanvasRenderingContext2D) => void;
+  /** Layer brought to the front of the stack. */
+  activeLayer?: string | null;
+  /** Opacity factor (0 to 1) for everything but the active layer and the board outline; vias follow it too. */
+  dim?: number;
+  /** Dim the active layer as well (a highlighted net stands out from all of it). */
+  dimActive?: boolean;
 }
 
 interface PathSink {
@@ -159,8 +167,13 @@ export function drawBoard(ctx: CanvasRenderingContext2D, model: RenderModel, opt
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
+  opts.underlay?.(ctx);
+
+  const dim = opts.dim ?? 1;
+  const active = opts.activeLayer ? model.layers.find((l) => l.name === opts.activeLayer) : undefined;
+  const ordered = active ? [...model.layers.filter((l) => l !== active), active] : model.layers;
   let anyCopperVisible = false;
-  for (const layer of model.layers) {
+  for (const layer of ordered) {
     if (!opts.visibleLayers.has(layer.name)) continue;
     const lp = paths.layers.get(layer.name);
     if (!lp) continue;
@@ -168,13 +181,14 @@ export function drawBoard(ctx: CanvasRenderingContext2D, model: RenderModel, opt
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
     const copper = layer.kind === "copper";
+    const strength = layer.kind === "edge" || (layer === active && !opts.dimActive) ? 1 : dim;
     if (copper) anyCopperVisible = true;
 
     if (copper && opts.show.zones && layer.zones.length) {
-      ctx.globalAlpha = 0.12;
+      ctx.globalAlpha = 0.12 * strength;
       ctx.fill(lp.zones, "evenodd");
     }
-    ctx.globalAlpha = copper ? 0.85 : 0.9;
+    ctx.globalAlpha = (copper ? 0.85 : 0.9) * strength;
     if (!copper || opts.show.tracks) {
       for (const t of lp.tracks) {
         ctx.lineWidth = Math.max(t.width, px);
@@ -193,7 +207,7 @@ export function drawBoard(ctx: CanvasRenderingContext2D, model: RenderModel, opt
       ctx.stroke(c.path);
     }
   }
-  ctx.globalAlpha = 1;
+  ctx.globalAlpha = dim;
 
   if (anyCopperVisible && opts.show.vias && model.vias.length) {
     ctx.fillStyle = colors.via;
@@ -205,6 +219,7 @@ export function drawBoard(ctx: CanvasRenderingContext2D, model: RenderModel, opt
     ctx.fillStyle = colors.hole;
     ctx.fill(paths.holes, "nonzero");
   }
+  ctx.globalAlpha = 1;
 
   const sel = opts.selected;
   if (sel) {

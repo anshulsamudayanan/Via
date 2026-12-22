@@ -6,7 +6,10 @@
 import { ApiError, type ViaClient } from "@via/api-client";
 import type { DesignStats } from "@via/types";
 
-import type { FromWorker, ToWorker } from "./board-protocol";
+import { boardInfo, sourceObject } from "@/lib/studio/board-info";
+import { buildScene, type Scene } from "@/lib/studio/scene";
+
+import type { BoardInfo, FromWorker, SourceObject, ToWorker } from "./board-protocol";
 import { type NetGeometry, netGeometry } from "./overlay";
 import { buildRenderModel, type RenderModel } from "./render-model";
 
@@ -18,26 +21,44 @@ export interface LoadedBoard {
   dispose(): void;
 }
 
+/** A board opened in VIA Studio: also its pickable scene, board facts and single objects on request. */
+export interface StudioBoard extends LoadedBoard {
+  scene: Scene;
+  info: BoardInfo;
+  object(kind: SourceObject["kind"], index: number): Promise<SourceObject | null>;
+}
+
 function normalizedUrl(designId: string, revisionId?: string): string {
   const q = revisionId ? `?revision_id=${encodeURIComponent(revisionId)}` : "";
   return `/api/v1/pcb/${encodeURIComponent(designId)}/normalized${q}`;
 }
 
 export function loadBoard(client: ViaClient, designId: string, revisionId: string | undefined, signal: AbortSignal): Promise<LoadedBoard> {
-  if (typeof Worker === "undefined") return loadInline(client, designId, revisionId, signal);
+  return load(client, designId, revisionId, signal, false);
+}
+
+export function loadStudioBoard(client: ViaClient, designId: string, revisionId: string | undefined, signal: AbortSignal): Promise<StudioBoard> {
+  return load(client, designId, revisionId, signal, true) as Promise<StudioBoard>;
+}
+
+function load(client: ViaClient, designId: string, revisionId: string | undefined, signal: AbortSignal, studio: boolean): Promise<LoadedBoard | StudioBoard> {
+  if (typeof Worker === "undefined") return loadInline(client, designId, revisionId, signal, studio);
   let worker: Worker;
   try {
     worker = new Worker(new URL("./board.worker.ts", import.meta.url), { type: "module" });
   } catch {
-    return loadInline(client, designId, revisionId, signal);
+    return loadInline(client, designId, revisionId, signal, studio);
   }
-  return new Promise<LoadedBoard>((resolve, reject) => {
+  return new Promise<LoadedBoard | StudioBoard>((resolve, reject) => {
     let nextId = 1;
     const pending = new Map<number, (g: NetGeometry) => void>();
+    const pendingObjects = new Map<number, (o: SourceObject | null) => void>();
     const dispose = () => {
       worker.terminate();
       for (const done of pending.values()) done({ segments: [], circles: [] });
       pending.clear();
+      for (const done of pendingObjects.values()) done(null);
+      pendingObjects.clear();
     };
     signal.addEventListener("abort", () => {
       dispose();
@@ -46,7 +67,7 @@ export function loadBoard(client: ViaClient, designId: string, revisionId: strin
     worker.onerror = () => {
       dispose();
       // A worker that fails to start (e.g. blocked by policy) falls back to the main thread.
-      loadInline(client, designId, revisionId, signal).then(resolve, reject);
+      loadInline(client, designId, revisionId, signal, studio).then(resolve, reject);
     };
     worker.onmessage = (e: MessageEvent<FromWorker>) => {
       const m = e.data;
@@ -64,22 +85,44 @@ export function loadBoard(client: ViaClient, designId: string, revisionId: strin
               worker.postMessage({ type: "nets", id, names } satisfies ToWorker);
             }),
           dispose,
+          ...(m.studio
+            ? {
+                ...m.studio,
+                object: (kind: SourceObject["kind"], index: number) =>
+                  new Promise<SourceObject | null>((done) => {
+                    const id = nextId++;
+                    pendingObjects.set(id, done);
+                    worker.postMessage({ type: "object", id, kind, index } satisfies ToWorker);
+                  }),
+              }
+            : {}),
         });
       } else if (m.type === "nets") {
         pending.get(m.id)?.(m.geometry);
         pending.delete(m.id);
+      } else if (m.type === "object") {
+        pendingObjects.get(m.id)?.(m.result);
+        pendingObjects.delete(m.id);
       }
     };
-    worker.postMessage({ type: "load", url: normalizedUrl(designId, revisionId) } satisfies ToWorker);
+    worker.postMessage({ type: "load", url: normalizedUrl(designId, revisionId), studio } satisfies ToWorker);
   });
 }
 
-async function loadInline(client: ViaClient, designId: string, revisionId: string | undefined, signal: AbortSignal): Promise<LoadedBoard> {
+async function loadInline(client: ViaClient, designId: string, revisionId: string | undefined, signal: AbortSignal, studio: boolean): Promise<LoadedBoard | StudioBoard> {
   const design = await client.pcb.normalized(designId, revisionId, signal);
+  const model = buildRenderModel(design);
   return {
-    model: buildRenderModel(design),
+    model,
     stats: design.stats,
     nets: async (names) => netGeometry(design, names),
     dispose: () => undefined,
+    ...(studio
+      ? {
+          scene: buildScene(design, model),
+          info: boardInfo(design),
+          object: async (kind: SourceObject["kind"], index: number) => sourceObject(design, kind, index),
+        }
+      : {}),
   };
 }
