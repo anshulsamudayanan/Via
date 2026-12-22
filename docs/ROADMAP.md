@@ -249,7 +249,12 @@ Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITE
   multi-selection, box selection, grid and snapping; browser (project, components, footprints, nets), layers,
   object visibility and selection filter; properties, net constraints and board facts; messages; net
   highlighting; context menu and shortcuts. View only. No API, database, authorization or parser change.
-- **5.2 Component editing**: move, rotate, properties, footprints, on draft operations with undo.
+- **5.2 Component editing ✅** move, turn, flip, copy, place and delete components, with the tracks and vias attached
+  to them; reference, value, fields, BOM settings, lock and pad nets; undo and redo; a draft on the server that
+  survives a closed tab and never mixes two tabs; what came apart or touches after each edit; saving into the
+  original KiCad file as the next revision. Migration `0012` and four draft endpoints. Checked against KiCad itself
+  ([CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#checked-against-kicad)). Also corrects pads with a drill offset in the
+  checks and the board view: the offset moves the copper, not the hole.
 - **5.3 Routing**, **5.4 Advanced editing**, **5.5 Intelligence**, **5.6 Professionalization**: planned.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)

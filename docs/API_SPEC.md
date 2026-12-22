@@ -218,7 +218,7 @@ Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else
 | Method | Path | Role | Notes |
 |---|---|---|---|
 | GET | `/designs/{design_id}/draft?revision_id=` | viewer | `{version, cursor, transactions[{label, changes[{kind, target, after}], created_at}], save, others[]}`; empty, with `version: null`, when there is none. `save` is the last attempt to save while it runs or after it failed; `others` are your drafts on other revisions |
-| PATCH | `/designs/{design_id}/draft` | editor | `{revision_id, version, next_version, keep, append[{label, changes[]}], cursor}` → `{version}`. Keeps the first `keep` transactions, adds `append`, puts `cursor` in effect. Repeating a request is harmless. `409 draft_conflict / save_in_progress / project_archived`, `422 validation_error / invalid_draft / draft_full` |
+| PATCH | `/designs/{design_id}/draft` | editor | `{revision_id, version, next_version, keep, append[{label, changes[]}], cursor}` → `{version}`. Keeps the first `keep` transactions, adds `append`, puts `cursor` in effect. Repeating a request is harmless. `409 draft_conflict / base_not_current / save_in_progress / project_archived`, `422 validation_error / invalid_draft / draft_full` |
 | DELETE | `/designs/{design_id}/draft?revision_id=` | editor | Discard; `409 save_in_progress` |
 | POST | `/designs/{design_id}/draft/save` | editor | `{revision_id, version}` → 202 with the change set (without its changes). `409 draft_conflict / base_not_current / save_in_progress / apply_in_progress`, `422 invalid_change / empty_change_set`; rate limited with analyses |
 

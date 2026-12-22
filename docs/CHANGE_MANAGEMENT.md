@@ -75,8 +75,8 @@ For project archives, only the board member is replaced. Every other member keep
 ## Studio drafts
 
 Edits made in VIA Studio are stored on the server as they are made, so a closed tab, a crash or a lost
-connection loses at most what hadn't been sent yet. The board's file is not touched, or copied, until
-the draft is saved.
+connection loses at most what hadn't been sent yet. An edit made right before the page is left is sent
+while it closes. The board's file is not touched, or copied, until the draft is saved.
 
 - A **transaction** is what one action changed: a label and a list of changes. Values are absolute
   (`x` *is* 12.5, not "moved by 2"), so replaying them can't drift.
@@ -86,8 +86,11 @@ the draft is saved.
   from the base revision, leaves out what ends up unchanged, and applies the result as a change set:
   patch, verify, import, new revision. The draft is removed on success and kept on failure.
 - A draft belongs to one user and one revision. Two tabs can't overwrite each other: every write names
-  the version it started from. Two people can each have a draft; whoever saves second is told that the
-  design has a newer revision, and nothing is merged silently.
+  the version it started from. The tab that comes second is asked which edits count (`draft_conflict`).
+- No draft can be begun on a revision that isn't current any more. A tab that is still open on one says so
+  at the first edit (`base_not_current`), not only when it is saved.
+- Two people can each have a draft. Whoever saves second is told that the design has a newer revision,
+  and nothing is merged silently.
 - Limits: 2,000 transactions, 50,000 changes per draft, 10,000 changes per save.
 
 The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](API_SPEC.md#studio-drafts-stage-5-milestone-52).
@@ -156,6 +159,10 @@ The tests:
 - `tests/integration/test_drafts_api.py` goes from the edits a browser sends to the KiCad file that comes
   out, and covers undo, repeated and conflicting writes, refusals, failed saves, newer revisions, and
   that one person's draft stays out of everybody else's reach.
+- `apps/web/lib/studio/edit-parity.test.ts` edits every part of every test board in the engine and in the
+  browser's code, and compares the two: what is shown has to be what is written.
+- `apps/web/e2e/studio.spec.ts` drags, turns, edits, places, reloads and saves in a browser, then downloads
+  the file and compares everything it didn't touch with the original, character for character.
 
 ## Data
 

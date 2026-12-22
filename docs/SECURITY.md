@@ -53,6 +53,7 @@ KiCad's C++ parser is a large attack surface, so it runs only in the `eda` conta
 - Change targets and `before` values come from the parsed design, never from the client. Values are range-checked. Kinds that can't be exported are refused.
 - Nothing is overwritten. Every export is a new revision with its own stored file, and rollback only changes which revision is current. Each step is in the activity log (`change_set.*`).
 - Applying shares the per-user analysis rate limit.
+- **Studio drafts (Stage 5):** a draft can be read by the person who made it and by nobody else, not even the project's owner. Writing and saving need the editor role at that moment, so losing it stops both. Every edit is validated when it is stored and again, against the parsed design, when it is saved. Size limits apply per draft and per save (`services/drafts.py`, `tests/integration/test_drafts_api.py`).
 
 ## Security tests
 - `tests/integration/test_security_regression.py` walks **every** API route: 401 without a session, CSRF header required on every unsafe route, 404 (and no change) for every project/design/revision/file/organization/session-scoped route to a signed-in user without access, every rate limit enforced on its endpoint, account lockout, client address never read from headers, upload filename sanitization. New routes are covered automatically; write routes with bodies need an entry in its `BODIES` table.

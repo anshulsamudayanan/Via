@@ -33,10 +33,11 @@ model, then exploring them in a secure, project-based workspace.
   searchable components, nets and layers, revisions, original file download.
 - **Board viewer:** see the real parsed board: toggle layers, zoom and pan, fit,
   click or search components and inspect their properties and pad nets.
-- **VIA Studio** (view only so far): a full-window workspace for a parsed board. Select components, pads, tracks,
-  vias, zones and drawings on the canvas, trace nets, work by layer, and read exact properties and
-  constraints. Editing, routing and checks inside Studio are next; see
-  [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md).
+- **VIA Studio**: a full-window workspace for a parsed board. Select anything on the canvas, trace nets, work by
+  layer and read exact properties and constraints. Move, turn, flip, copy, place and delete components, and edit
+  their values, fields and nets, with undo and an unsaved draft that survives a closed tab. Saving edits your
+  original KiCad file and makes the next revision. Routing, outline and zone editing and checks inside Studio
+  are next; see [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md).
 - **AI foundation:** provider interfaces, disabled unless configured; project data is
   only usable with the project owner's explicit consent.
 - **Dashboard, project workspace and activity feed** built on real data only.

@@ -6,6 +6,8 @@ is at the end.
 
 ## 1. Assessment of the existing system
 
+As it was before Stage 5. What was added since is in sections 3 to 7.
+
 | Area | What exists | Fit for Studio |
 |---|---|---|
 | PCB model (`via_pcb.models`, schema 1.1) | Millimetres, absolute positions; stable `id` on components, pads, tracks, vias and zones | Good base. Board graphics and outline segments have **no id**; revisions stored with schema 1.0 have `id = null` |
@@ -40,7 +42,7 @@ Two consequences:
 |---|---|---|---|
 | 1 | PCB data model | `services/pcb-engine` `via_pcb.models`; mirrored in `packages/types` | exists |
 | 2 | Rendering engine | `apps/web/lib/pcb` (render model, batches) and `apps/web/lib/studio` (scene, overlay) | 5.1 |
-| 3 | Editing engine | Operations in `via_opt.changes`; client document in `apps/web/lib/studio` | 5.2 |
+| 3 | Editing engine | Operations in `via_opt.changes`, written to the file by `via_pcb.patch` and `via_pcb.footprint_edit`; client document in `apps/web/lib/studio` | 5.2 |
 | 4 | Connectivity engine | `via_pcb` (deterministic, server and tests), with a client copy for live feedback | 5.3 |
 | 5 | Routing engine | `apps/web/lib/studio` for interaction; the server validates the result | 5.3 |
 | 6 | Validation engine | `via_pcb.analysis` and KiCad DRC (`eda-runner`) | exists, wired in 5.5 |
@@ -49,46 +51,71 @@ Two consequences:
 
 No new service, queue or database is needed.
 
-## 3. Editing operations (design for 5.2 onwards)
+## 3. Editing (5.2)
 
-**One operation type.** An edit is a `Change`: it names a stable target id and holds the value before and
-after. The server always reads `before` from the parsed design. A client value is never trusted.
+**One operation type.** An edit is a `Change`: it names an object by its stable id and says what its state *is*
+afterwards. The server reads the value before from the parsed design. A client value is never trusted.
 
 ```
-gesture (drag, rotate, route)
-  -> transaction: one or more Changes, one undo step
-  -> applied to the client document (instant feedback)
-  -> appended to the draft change set (small request, not a board file)
-save -> collapse to one net change per target -> patch original file -> verify -> child revision
+gesture, key or typed value
+  -> transaction: a label and one or more changes, one undo step
+  -> EditHistory: transactions and a cursor -> LiveBoard: what is drawn and picked, at once
+  -> DraftSync: the new transactions, in a small request -> the person's draft on the server
+save -> one change per object -> patch the original file -> parse it again and compare -> next revision
 ```
 
-- **Undo and redo.** Each Change is its own inverse (swap before and after). The history is a list of
-  transactions with a cursor.
-- **Recovery.** The draft lives on the server, so a closed tab or a crash loses at most the request in
-  flight. Reopening replays base revision + draft.
-- **Versions.** A saved draft becomes a revision through the existing pipeline: lineage, compare and
-  rollback come for free. Board files are stored per save, never per operation.
-- **AI and Optimize** produce the same Change type with `source` set. They enter as proposals and need an
-  explicit accept.
+| Decision | Why |
+|---|---|
+| **Absolute values** | `x` *is* 12.5, never "moved by 2.5". Undoing, replaying a draft and repeating a request can't drift |
+| **Undo moves a cursor** | The board is always the revision plus the transactions up to the cursor, worked out per object. No inverse operations to get wrong |
+| **The draft is on the server, one per person and revision** | A crash or a closed tab loses nothing that was sent. Every write names the version it started from, so two tabs can't overwrite each other. Rules: [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts) |
+| **Saving is a change set** | Lineage, comparison, roll-back, follow-up analysis and the download come with it. A board file is stored per save, never per edit |
+| **The browser works out an edit by itself** | Dragging can't wait for a server. `component-state.ts` is the counterpart of `footprint_edit.py`; `edit-parity.test.ts` holds both to the same result on every part of every test board. What is written is the server's result alone |
+| **Objects keep their place in the scene** | New parts get places behind the others, and removed ones keep theirs. Selection and undo never have to look for an object that has moved in the list |
 
-Gaps to close, each in the milestone that needs it:
+### What moves with a part
+
+Pads and drawings follow their footprint ([rules, checked against KiCad](CHANGE_MANAGEMENT.md#editing-footprints)).
+The copper attached to it can follow too ("Tracks follow moved parts", on by default): vias centred in one of its
+pads, and the ends of straight tracks that lie in one of its pads or in such a via, on the same net. They stay
+behind when they are locked, are arcs, or are on a layer that the pad leaves in a flip. Nothing is re-routed: a
+track that follows is stretched in a straight line, and can end up crossing other copper.
+
+### Connections
+
+After each edit Studio compares the nets it touched with the revision, by the exact shapes of pads, tracks and
+vias, and lists what came apart and what touches copper of another net now. It looks at nothing else:
+
+- copper pours are left out, because VIA doesn't keep the fill and KiCad has to fill again anyway;
+- clearances aren't checked. That is what DRC is for, after saving.
+
+The connectivity of the whole board is Milestone 5.3.
+
+### Placing footprints
+
+A new part is a copy of one that the revision has: the same footprint, text for text, with identifiers of its own
+and the next free reference. **Place** (in the Footprints list) starts it with no nets and no fields; **Duplicate**
+keeps value, fields and nets. Neither has a symbol in the schematic. Footprints that the board doesn't use yet
+can't be placed: VIA has no footprint library, and importing `.kicad_mod` files isn't built.
+
+### Next
 
 | Gap | Milestone |
 |---|---|
-| Ordered operations with several changes per target, collapsed on save (today: 409 `conflicting_changes`) | 5.2 |
-| New change kinds: component side, properties; add and remove footprints | 5.2 |
-| Patcher insert and delete of top-level nodes (tracks, vias) | 5.3 |
+| Insert and delete of tracks and vias in the file | 5.3 |
 | Ids for board graphics and outline segments; stored zone fills and text (additive schema 1.2) | 5.4 |
+| Proposals from Optimize and the AI in a draft, each with an explicit accept | 5.5 |
 
 These need API, database and schema changes, so each is confirmed with the project owner first.
 
-## 4. Canvas architecture (5.1)
+## 4. Canvas architecture
 
 ```
 Web Worker                         main thread
 fetch normalized JSON
   -> buildRenderModel  ----------> base canvas    drawBoard(), then highlighted net and labels
   -> buildScene        ----------> scene          ids, kind, net, layers, bounds, geometry
+                                   LiveBoard keeps both up to date with the edits in effect
                                      -> spatial grid -> hit test, box select
                                      -> selection canvas: selected objects
                                      -> pointer canvas: hover, marquee, crosshair
@@ -106,8 +133,10 @@ fetch normalized JSON
 | **Controller outside React** | Pointer moves and zooming must not re-render panels, and the interaction logic can be tested without a DOM |
 | **No new dependencies** | Panel resizing is a few lines of pointer handling, and the context menu reuses the Radix menu already in `@via/ui` |
 
-**Editing on this canvas (5.2).** While dragging, the moved objects are drawn on the overlay and hidden from
-the base. On drop, only the batches of the layers they touch are rebuilt.
+**Editing on this canvas.** Parts that are being carried, and the copper that follows them, are taken out of the
+base canvas once and drawn on the pointer canvas, so a move repaints only those. After an edit, only the changed
+objects are rewritten in the scene, and only the layers they are on are collected again for drawing. The connection
+check runs after the edit is on screen (`useDeferredValue`).
 
 ### Interaction rules
 
@@ -116,7 +145,16 @@ the base. On drop, only the batches of the layers they touch are rebuilt.
 - **Only what is visible can be selected**, and the selection filter can exclude kinds.
 - **Box selection:** left to right selects what is fully inside; right to left selects everything touched
   (the KiCad and AutoCAD convention).
-- **Snapping** affects the crosshair and the coordinates shown. Object positions are never rounded.
+- **Snapping** affects the crosshair, the coordinates shown and parts that are being moved. The part under the pointer
+  is put on the grid by its anchor, and the others keep their distance to it. Nothing else is ever rounded.
+- **Moving:** drag a part that is selected, or press M and click where it goes. Dragging from anywhere else draws a
+  selection box. Esc or a right click puts everything back. On a touch screen one finger pans, so parts are moved with
+  the Move button and then a finger.
+- **Turning and flipping** go around the anchor of a single part, and around the middle of several. They work while
+  moving too.
+- **A pad stands for its component**: it can't leave its footprint. Pads with the same number are one pin and share
+  their net; pads without a number are each their own.
+- **Locked parts** aren't moved, turned, flipped or deleted.
 
 ## 5. Known limits
 
@@ -124,14 +162,26 @@ the base. On drop, only the batches of the layers they touch are rebuilt.
 - **Copper pours are drawn as outlines**, not as filled copper.
 - **Custom, trapezoid and chamfered pads** are drawn and picked by their bounding rectangle.
 - Board drawings are selected by position in the file, because they have no stable id.
-- Revisions stored with schema 1.0 have no object ids. They can be viewed; editing them will need a
-  re-import.
+- Revisions stored with schema 1.0 have no object ids. They can be viewed. To edit one, upload the board again.
+- **Only components can be edited**, with the tracks and vias attached to them. Tracks, vias, zones, drawings and the
+  outline by themselves follow in 5.3 and 5.4.
+- **The schematic isn't changed.** *Update PCB from Schematic* in KiCad sets references, values and nets back.
+- **Copper pours are out of date after a move** until they are filled again in KiCad (B).
+- Only footprints that the board uses can be placed (section 3).
+- Some edits are refused when saving, with the reason, because VIA would have to guess: see
+  [Editing footprints](CHANGE_MANAGEMENT.md#editing-footprints). The draft is kept.
+- KiCad 5 boards have no place for custom fields or BOM settings. A part placed on one isn't selected any more after
+  saving, because its identifier in the file is a shorter one.
+- iOS Safari sends no long-press menu event, so the object menu doesn't open there. Its editing actions are in the toolbar and
+  the properties too. Not tested on a device.
 
-Studio states each of these in its Messages panel when it applies to the open board.
+Studio says so where it matters: in the Messages panel, next to the field, or when an action can't be done.
 
 ## 6. Measurements
 
-Milestone 5.1, in Chromium (headless, software rendering) at 1440 x 900, Next.js development build. `video` is
+### Viewing (5.1)
+
+In Chromium (headless, software rendering) at 1440 x 900, Next.js development build. `video` is
 KiCad 9's demo board. The stress board is that board's tracks and vias copied 44 times
 (`scripts/bench_stage2.py --make-stress 47`), a timing board and not a meaningful design.
 
@@ -151,20 +201,42 @@ KiCad 9's demo board. The stress board is that board's tracks and vias copied 44
 | Select everything | 150 ms, once | 900 ms, once |
 
 Above 40,000 tracks and pads, or 3,000 selected objects, moving the view shows the last full frame scaled, and
-the exact drawing follows 140 ms after the movement stops. Real graphics hardware wasn't available to measure.
+the exact drawing follows 140 ms after the movement stops.
+
+### Editing (5.2)
+
+The same browser and boards, Next.js production build. The part is U20, with the board around it in view.
+
+| | `video` (KiCad 9) | Stress, 49.7 MB |
+|---|---|---|
+| Carry a part, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
+| Pick up a part, once | 70 ms | 350 ms |
+| Turn it on the way, once | under 50 ms | 280 ms |
+| Put it down, once | 60 ms | 400 ms for the longest step, 900 ms until all is drawn |
+| Undo, redo or a nudge | 50 to 57 ms | about 400 ms |
+| Work out what it did to connections, after it is on screen | under 50 ms | 220 ms |
+| Delete | 52 ms | 330 ms |
+| Save, until the next revision exists | 5.5 s | 85 s |
+
+On the stress board nearly all of an edit's time is the browser drawing the 100,000 and more tracks of a layer
+again. Drawing the board in tiles would avoid that; it is left for 5.6, because boards of that size are rare.
+Saving parses three times (the original, the edited file to verify it, and once more to import it), in the
+background worker.
+
+Real graphics hardware wasn't available to measure.
 
 ## 7. Milestones
 
 | M | Scope | Status |
 |---|---|---|
 | 5.1 | Studio foundation: workspace, canvas, layers, navigation, object selection, rendering architecture | done |
-| 5.2 | Component editing: move, rotate, properties, footprints; draft operations with undo | planned |
+| 5.2 | Component editing: move, turn, flip, copy, place, delete, properties, fields, nets; draft with undo and redo; saving into the original file | done |
 | 5.3 | Routing: ratsnest, tracks, vias, connectivity | planned |
 | 5.4 | Outline, zones and fills, more object editing | planned |
 | 5.5 | Analysis, Optimize, Learn and AI inside Studio, with approvals | planned |
 | 5.6 | Version history, export validation in KiCad, performance, shortcuts, documentation | planned |
 
-Undo and drafts move from 5.6 to 5.2: an editor that can't undo isn't usable, and adding history later
+Undo, redo and drafts were moved from 5.6 to 5.2: an editor that can't undo isn't usable, and adding history later
 would mean rewriting every operation. 5.6 keeps version history, recovery tests and polish.
 
 ### What 5.1 consists of
@@ -181,3 +253,22 @@ would mean rewriting every operation. 5.6 keeps version history, recovery tests 
    at its own position); one browser test. Section 6 is measured by hand, not in CI.
 
 No API, database, authorization or parser change.
+
+### What 5.2 consists of
+
+1. Engine: `via_pcb/footprint_edit.py` (KiCad's own rules for moving, turning and flipping, plus text, fields, settings
+   and nets), `patch.py` (insert, delete, track ends), `outline.py` (a part can draw some of the board edge);
+   `via_opt/changes.py` (`edit_component`, `add_component`, `remove_component`, `set_track_ends`, merging to one
+   change per object).
+2. API: migration `0012`, `services/drafts.py`, four endpoints under `/designs/{id}/draft`. Access rules are unchanged:
+   the editor role is needed to write, and a draft is its author's alone.
+3. Browser, no React: `lib/studio/component-state.ts` (what an edit does to a part), `edits.ts` (history),
+   `live-board.ts` (scene and drawing with the edits in effect), `carry.ts` (parts on their way, with their tracks),
+   `new-parts.ts`, `connections.ts`, `editor.ts` (every action), `draft-sync.ts` (the draft on the server).
+4. Interface: editable properties (`component-properties.tsx`, `fields.tsx`), notices for what needs a decision,
+   history and connection lists, Save with the number of edits, Place in the footprint list, object menu, shortcuts.
+5. Tests: `tests/engineering` applies every kind of edit to the real KiCad 5.1 to 9.0 boards and verifies the files;
+   `scripts/kicad_compare.py` has KiCad do the same edits and compares; `edit-parity.test.ts` holds the browser to the
+   engine's results on 14 boards; `editing.test.ts`, `controller.test.ts`, `draft-sync.test.ts` and `studio.test.tsx`
+   cover history, attached tracks, connections, lost answers, two tabs and the panels;
+   `tests/integration/test_drafts_api.py` covers the API; `e2e/studio.spec.ts` goes from a drag to the KiCad file.

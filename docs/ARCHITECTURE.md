@@ -72,7 +72,8 @@ via/
       components/ lib/ test/      UI composition, client helpers, Vitest helpers
       lib/pcb/                    viewer: render model, viewport math, Canvas renderer, palette
       components/viewer/          BoardViewer (canvas, layers, components, info panel)
-      lib/studio/                 VIA Studio core, no React: scene, spatial index, hit tests, controller, overlays
+      lib/studio/                 VIA Studio core, no React: scene, spatial index, hit tests, controller, overlays,
+                                  editing (editor, carry, component-state, live-board), edit history and draft sync
       components/studio/          VIA Studio workspace (docs/STUDIO_ARCHITECTURE.md)
       proxy.ts                    signed-out page-load redirect (UX only; API is the boundary)
   packages/
