@@ -202,6 +202,9 @@ export function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className="border-b border-border bg-surface-sunken px-3 py-1 text-[11px] text-muted">{children}</h3>;
 }
 
+/** Sorts names with their numbers counted: R2 before R10. */
+export const byName = new Intl.Collator(undefined, { numeric: true }).compare;
+
 /** "through_hole" as people write it. */
 export const words = (v: string) => (v === "smd" ? "SMD" : v.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()));
 

@@ -18,12 +18,10 @@ import { useTheme } from "@/lib/use-theme";
 
 import { useBoard, useStudio } from "./context";
 import { missingByNet } from "./inspector";
-import { PanelTabs, Row, VirtualList } from "./parts";
+import { byName, PanelTabs, Row, VirtualList } from "./parts";
 
 const LABELS = { project: "Project", parts: "Components", footprints: "Footprints", nets: "Nets" };
 const TABS = BROWSE_TABS.map((id) => ({ id, label: LABELS[id] }));
-
-const byName = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true });
 
 export function BrowserPanel({ tab, onTab }: { tab: PanelPrefs["browse"]; onTab: (tab: PanelPrefs["browse"]) => void }) {
   return (

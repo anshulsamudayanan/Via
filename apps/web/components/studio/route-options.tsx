@@ -85,13 +85,14 @@ export function RouteOptions() {
         Keep clearance
       </label>
       {route ? (
-        <>
+        // Stays in reach when the bar scrolls sideways on a small screen. The bar's colour is translucent, so the page's is under it.
+        <div className="sticky -right-3 flex h-full shrink-0 items-center gap-1 bg-background bg-[linear-gradient(var(--color-surface-sunken),var(--color-surface-sunken))] pr-3">
           <ToolSeparator />
           {live.stack.length > 1 ? <Act label="Place via" keys="V" pressed={route.via !== null} icon={<CircleDot />} onClick={() => routing.toggleVia()} /> : null}
           <Act label="Back" keys="Backspace" icon={<CornerUpLeft />} onClick={() => routing.back()} />
           <Act label="Finish" onClick={() => routing.finish()} disabled={!route.clicks} />
           <Act label="Cancel" icon={<X />} onClick={() => routing.cancel()} />
-        </>
+        </div>
       ) : null}
     </div>
   );

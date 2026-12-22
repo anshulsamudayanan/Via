@@ -142,6 +142,23 @@ describe("drawing a track", () => {
     expect(pathOf(route())).toEqual([[140, 105, 143, 105]]);
   });
 
+  it("leaves out what would only double a track of the net", () => {
+    const draw = (width: number, ...points: [number, number][]) => {
+      open();
+      c.setTool("route");
+      c.setSizes({ trackWidth: width });
+      for (const [x, y] of points) click(x, y);
+      c.routing.finish();
+      return placed();
+    };
+    // Along VCC, which is 0.25 wide at y = 105, and then away from it.
+    expect(draw(0.25, [120, 105], [125, 105], [125, 107])).toEqual([["F.Cu", 125, 105, 125, 107]]);
+    expect(draw(0.3, [120, 105], [125, 105], [125, 107])).toEqual([["F.Cu", 120, 105, 125, 105], ["F.Cu", 125, 105, 125, 107]]);
+    expect(says).not.toHaveBeenCalled();
+    expect(draw(0.2, [120, 105], [125, 105])).toEqual([]);
+    expect([steps(), says.mock.calls]).toEqual([[], [["There is a track of this net already."]]]);
+  });
+
   it("begins anywhere with the highlighted net, or else in a pour, and otherwise says how", () => {
     c.setTool("route");
     click(149, 122);

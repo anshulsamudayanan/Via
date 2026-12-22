@@ -14,7 +14,7 @@ import { useAsync } from "@/lib/use-async";
 
 import { useBoard, useLength, useStudio } from "./context";
 import { CheckField, SelectField, TextField } from "./fields";
-import { Prop, SectionTitle, words } from "./parts";
+import { byName, Prop, SectionTitle, words } from "./parts";
 
 /** Farther out than any board, larger than any track: typing mistakes. The server draws the same lines. */
 const MAX_COORDINATE = 2000;
@@ -25,7 +25,7 @@ const NOT_A_LENGTH = "Type a length, like 0.25 or 10 mil.";
 export const sizeProblem = (mm: number | null) => (mm === null ? NOT_A_LENGTH : mm < MIN_SIZE || mm > MAX_SIZE ? `Between ${MIN_SIZE} and ${MAX_SIZE} mm.` : null);
 export const positionProblem = (mm: number | null) => (mm === null ? NOT_A_LENGTH : Math.abs(mm) > MAX_COORDINATE ? `Between -${MAX_COORDINATE} and ${MAX_COORDINATE} mm.` : null);
 
-export const netNames = (c: StudioController) => c.scene.nets.map((n) => n.name).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+export const netNames = (c: StudioController) => c.scene.nets.map((n) => n.name).sort(byName);
 
 /** What all of them have, or undefined when they differ. */
 function shared<T>(values: readonly T[]): T | undefined {

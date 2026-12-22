@@ -15,7 +15,7 @@ import type { Edit } from "./edits";
 import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
 import { exists, KIND, netObjects, SHAPE } from "./scene";
-import { disc, gap, segment } from "./shapes";
+import { disc, gap, pointSegmentDistance, segment } from "./shapes";
 
 /** The angles that tracks turn at: 45° steps, right angles, or any. */
 export const CORNERS = [45, 90, 0] as const;
@@ -299,12 +299,27 @@ export class Route {
     this.update();
   }
 
-  /** What puts everything that was clicked on the board. */
+  /** Whether a track of the net is there already, as wide or wider. */
+  private isThere({ start, end, width, layer }: Leg): boolean {
+    const { live } = this;
+    const { scene: s, index, copper } = live;
+    const on = copper.layers([layer]);
+    let found = false;
+    index.each({ minX: Math.min(start.x, end.x), minY: Math.min(start.y, end.y), maxX: Math.max(start.x, end.x), maxY: Math.max(start.y, end.y) }, (i) => {
+      if (found || s.net[i] !== this.net || s.kind[i] !== KIND.track || s.shape[i] !== SHAPE.capsule || !(copper.on(i) & on)) return;
+      const t = live.track(i);
+      const room = (t.width - width) / 2 + EPS;
+      found = [start, end].every((p) => pointSegmentDistance(p.x, p.y, t.start.x, t.start.y, t.end.x, t.end.y) <= room);
+    });
+    return found;
+  }
+
+  /** What puts everything that was clicked on the board, without tracks that would only double others. */
   edits(): Edit[] {
     const name = this.live.scene.nets[this.net]?.name ?? "";
     const target = (kind: "track" | "via") => ({ kind, id: crypto.randomUUID(), label: name.slice(0, 300) });
     return [
-      ...this.legs.map((leg): Edit => ({ kind: "add_track", target: target("track"), after: { ...leg, net: name } })),
+      ...this.legs.filter((leg) => !this.isThere(leg)).map((leg): Edit => ({ kind: "add_track", target: target("track"), after: { ...leg, net: name } })),
       ...this.vias.map((v): Edit => ({ kind: "add_via", target: target("via"), after: { ...v, net: name } })),
     ];
   }

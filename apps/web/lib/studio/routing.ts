@@ -214,9 +214,10 @@ export class Routing {
   }
 
   private commit(): void {
-    const { net } = this.route!;
+    const { net, clicks } = this.route!;
     const edits = this.route!.edits();
     this.cancel();
+    if (clicks && !edits.length) return this.c.editor.notify("There is a track of this net already.");
     this.c.editor.commit(net < 0 ? "Route a track" : `Route ${this.live.scene.nets[net]!.name}`, edits);
   }
 

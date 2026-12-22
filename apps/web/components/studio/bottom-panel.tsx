@@ -12,7 +12,7 @@ import { boardMessages } from "@/lib/studio/messages";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 
 import { useBoard, useStudio } from "./context";
-import { PanelTabs, Row, VirtualList } from "./parts";
+import { byName, PanelTabs, Row, VirtualList } from "./parts";
 
 /** What is wrong with the board's connections: what the edits did first, then what was there before. */
 function connections({ scene: { nets }, editor: { connectivity: { missing, shorts } } }: StudioController): { apart: Missing[]; shorts: Short[]; open: Missing[] } {
@@ -20,7 +20,7 @@ function connections({ scene: { nets }, editor: { connectivity: { missing, short
   return {
     apart: missing.filter((m) => m.apart),
     shorts: [...shorts].sort((a, b) => Number(b.made) - Number(a.made)),
-    open: missing.filter((m) => !m.apart).sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true })),
+    open: missing.filter((m) => !m.apart).sort((a, b) => byName(name(a), name(b))),
   };
 }
 export const useConnections = () => useBoard(connections);

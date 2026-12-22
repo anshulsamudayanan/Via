@@ -6,7 +6,7 @@ import { chooseFile, createProject, REFERENCE_BOARD, register, uniqueEmail } fro
 
 /**
  * VIA Studio on a real parsed board, in a real browser: the canvas, picking, box selection, nets and the object
- * menu, then editing, from dragging a part to the KiCad file of the next revision. Positions come from the board
+ * menu, then editing, from dragging a part and routing a net to the KiCad file of the next revision. Positions come from the board
  * file (R1 at 110, 110; the board is 50 x 30 mm). isolation.spec.ts checks that other people can't open it.
  */
 test("studio opens a parsed board, selects and edits objects, and saves the next revision", async ({ page }) => {
@@ -90,10 +90,39 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   await page.keyboard.press("Enter");
   await expect(field("Reference")).toHaveValue("R2");
 
+  // Route from J1.1 to the other side of the board, click by click and through a via.
+  await page.getByRole("tab", { name: "Components" }).click();
+  await page.getByRole("list", { name: "Components" }).getByRole("button", { name: /J1/ }).click();
+  await properties.getByRole("list", { name: "Pads" }).getByRole("button", { name: /VCC/ }).click();
+  await page.keyboard.press("z");
+  for (let i = 0; i < 9; i++) await page.keyboard.press("-");
+  /** Moves the pointer there, and says where that is on the board. */
+  const pointAt = async (x: number, y: number) => {
+    const before = await status.innerText();
+    await page.mouse.move(centre.x + x, centre.y + y);
+    await expect(status).not.toHaveText(before, { useInnerText: true });
+    return /X\s*([\d.]+)\s*Y\s*([\d.]+)/.exec(await status.innerText())!.slice(1).map(Number) as [number, number];
+  };
+  await pointAt(0, 0);
+  await expect(status).toContainText("J1.1");
+  await page.keyboard.press("x");
+  await expect(status).toContainText("Net VCC");
+  await pointAt(60, 0);
+  await page.mouse.click(centre.x + 60, centre.y);
+  await page.keyboard.press("v");
+  await expect(status).toContainText("F.Cu to B.Cu");
+  const [viaX, viaY] = await pointAt(120, 40);
+  await page.mouse.click(centre.x + 120, centre.y + 40);
+  const [endX, endY] = await pointAt(120, 90);
+  await page.mouse.click(centre.x + 120, centre.y + 90);
+  await page.getByRole("button", { name: "Finish" }).click();
+  await page.getByRole("tab", { name: /^History/ }).click();
+  await expect(page.getByRole("tabpanel", { name: /^History/ })).toContainText("Route VCC");
+
   // The edits are on the server before they are saved.
   await expect(status).toContainText("Edits kept on VIA");
   await page.reload();
-  await page.getByRole("button", { name: "Save 3 unsaved edits" }).click();
+  await page.getByRole("button", { name: "Save 4 unsaved edits" }).click();
   await expect(page.getByText("Saved as r2")).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
 
@@ -103,10 +132,19 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   expect(after).toContain(`(at ${110 + dx} ${110 + dy} 90)`);
   expect(after).toContain('"4k7"');
   expect(after.split('(footprint "Resistor_SMD:R_0603_1608Metric"')).toHaveLength(3);
+  // The route: on along y = 115 and then at 45 degrees to the via, and from there on the other side.
+  const written = after.replace(/\s+/g, " ").replace(/ \)/g, ")");
+  const turn = viaX - (viaY - 115);
+  for (const piece of [
+    `(segment (start 140 115) (end ${turn} 115) (width 0.25) (layer "F.Cu")`,
+    `(segment (start ${turn} 115) (end ${viaX} ${viaY}) (width 0.25) (layer "F.Cu")`,
+    `(via (at ${viaX} ${viaY}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")`,
+    `(segment (start ${viaX} ${viaY}) (end ${endX} ${endY}) (width 0.25) (layer "B.Cu")`,
+  ]) expect(written.includes(piece), piece).toBe(true);
   // The other three footprints, the drawings, the via and tracks away from R1, and the zone, character for character.
-  for (const [from, to] of [['(footprint "Capacitor_SMD', "(gr_line"], ["(gr_line", "(segment"], ["(via (at", undefined]] as const) {
+  for (const [from, to] of [['(footprint "Capacitor_SMD', "(gr_line"], ["(gr_line", "(segment"], ["(via (at", "(zone"], ["(zone", undefined]] as const) {
     const same = before.slice(before.indexOf(from), to && before.indexOf(to)).trim();
-    expect(same.length).toBeGreaterThan(500);
+    expect(same.length).toBeGreaterThan(400);
     expect(after.includes(same), `${from} … is unchanged`).toBe(true);
   }
   await page.getByRole("link", { name: "Back to the design" }).click();
