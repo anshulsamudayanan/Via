@@ -231,6 +231,7 @@ def store(
         db.add(DesignChange(change_set_id=cs.id, origin_candidate_id=origin, project_id=design.project_id, design_id=design.id,
                             revision_id=revision.id, ordinal=i, kind=ch.kind.value, target=ch.target.model_dump(), before=ch.before,
                             after=ch.after, reason=ch.reason, source=ch.source, finding_ids=ch.finding_ids, exportable=True))  # fmt: skip
+    db.flush()  # a Studio save applies the set in the same request, and that reads the rows
     activity.record(db, CHANGE_SET_CREATED, actor_id=ctx.user.id, client=client, project_id=design.project_id, target_type="change_set",
                     target_id=cs.id, details={"changes": len(changes), "revision": revision.revision_number})  # fmt: skip
     return cs

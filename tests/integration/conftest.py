@@ -50,7 +50,8 @@ def db(migrated_engine: Engine) -> Iterator[Session]:
     """A session whose work is rolled back after each test."""
     conn = migrated_engine.connect()
     trans = conn.begin()
-    session = sessionmaker(bind=conn, join_transaction_mode="create_savepoint")()
+    # As via_api.db makes them: a request that reads what it hasn't flushed must fail here too.
+    session = sessionmaker(bind=conn, join_transaction_mode="create_savepoint", autoflush=False)()
     try:
         yield session
     finally:
