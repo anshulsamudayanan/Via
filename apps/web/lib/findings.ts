@@ -55,6 +55,9 @@ function trim(n: number): string {
   return String(Number(n.toFixed(Math.abs(n) >= 100 ? 1 : 3)));
 }
 
+/** Coordinates and settings, where a hundredth of a millimetre matters even at 150 mm. */
+const exact = (n: number) => String(Number(n.toFixed(4)));
+
 /** "−12.5 mm²" / "+3" / "–" (all metrics are minimized, so negative is better). */
 export function formatDelta(key: string, delta: number | null | undefined): string {
   if (delta === null || delta === undefined) return "–";
@@ -72,16 +75,40 @@ export function formatMetric(key: string, value: number | null | undefined): str
 export const CHANGE_KIND_LABEL: Record<string, string> = {
   move_component: "Move component",
   rotate_component: "Rotate component",
+  edit_component: "Edit component",
+  add_component: "Add component",
+  remove_component: "Remove component",
   set_track_width: "Track width",
+  set_track_ends: "Track ends",
   move_via: "Move via",
   set_via_size: "Via size",
   set_outline_rect: "Board outline",
   set_copper_layer_count: "Copper layer count",
 };
 
+/** Each value that differs, e.g. "x 5 → 9", "MPN none → RC0603", "start (5, 5) → (6, 5)". */
+function differences(before: Record<string, unknown>, after: Record<string, unknown>, prefix = ""): string[] {
+  const show = (v: unknown): string => {
+    if (v === null || v === undefined || v === "") return "none";
+    if (typeof v === "boolean") return v ? "yes" : "no";
+    return typeof v === "number" ? exact(v) : String(v);
+  };
+  return Object.entries(after).flatMap(([k, v]) => {
+    const was = before[k];
+    if (v && typeof v === "object") {
+      const [to, from] = [v as Record<string, unknown>, (was ?? {}) as Record<string, unknown>];
+      if ("x" in to && "y" in to) return [`${k} (${show(from.x)}, ${show(from.y)}) → (${show(to.x)}, ${show(to.y)})`];
+      return differences(from, to, k === "pad_nets" ? "pad " : "");
+    }
+    // Pads are addressed by their place in the footprint, which people count from 1.
+    const name = prefix ? `${prefix}${Number(k) + 1}` : k.replaceAll("_", " ");
+    return [`${name} ${show(was)} → ${show(v)}`];
+  });
+}
+
 /** A compact "before → after" for a change, e.g. "0.1 → 0.25 mm" or "(15, 5) → (18, 5)". */
 export function describeChange(kind: string, before: Record<string, unknown>, after: Record<string, unknown>): string {
-  const n = (v: unknown) => (typeof v === "number" ? trim(v) : "?");
+  const n = (v: unknown) => (typeof v === "number" ? exact(v) : "?");
   switch (kind) {
     case "move_component":
     case "move_via":
@@ -94,6 +121,13 @@ export function describeChange(kind: string, before: Record<string, unknown>, af
       return `⌀${n(before.diameter)}/${n(before.drill)} → ⌀${n(after.diameter)}/${n(after.drill)} mm`;
     case "set_outline_rect":
       return `${n(Number(after.max_x) - Number(after.min_x))} × ${n(Number(after.max_y) - Number(after.min_y))} mm`;
+    case "remove_component":
+      return `was at (${n(before.x)}, ${n(before.y)}) mm`;
+    case "add_component":
+      return `at (${n(after.x)}, ${n(after.y)}) mm, ${after.side === "bottom" ? "back" : "front"}`;
+    case "edit_component":
+    case "set_track_ends":
+      return differences(before, after).join(" · ");
     default:
       return JSON.stringify(after);
   }

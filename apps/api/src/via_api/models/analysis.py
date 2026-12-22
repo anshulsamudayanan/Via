@@ -300,3 +300,36 @@ class DesignChange(UUIDPk, Timestamps, Base):
     source: Mapped[str] = mapped_column(String(32))
     finding_ids: Mapped[list[str]] = mapped_column(ARRAY(String(64)), default=list, server_default="{}")
     exportable: Mapped[bool] = mapped_column(Boolean)
+
+
+class DesignDraft(UUIDPk, Timestamps, Base):
+    """One user's unsaved Studio edits to one revision. Nobody else can see them.
+
+    The transactions before ``cursor`` are in effect; undo and redo only move the cursor. Saving turns
+    them into a change set, and the draft is removed once that has been applied.
+    """
+
+    __tablename__ = "design_drafts"
+    __table_args__ = (UniqueConstraint("user_id", "base_revision_id"), CheckConstraint("cursor >= 0", name="cursor"))
+
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    design_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("designs.id", ondelete="CASCADE"), index=True)
+    base_revision_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("design_revisions.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    #: Changes with every write, so that two open tabs can't overwrite each other's edits.
+    version: Mapped[uuid.UUID]
+    cursor: Mapped[int] = mapped_column(Integer)
+    #: The last attempt to save, while it runs or after it failed.
+    change_set_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("change_sets.id", ondelete="SET NULL"))
+
+
+class DraftTransaction(UUIDPk, CreatedAt, Base):
+    """What one action in Studio changed, as a list of ``via_opt`` changes with absolute values."""
+
+    __tablename__ = "draft_transactions"
+    __table_args__ = (UniqueConstraint("draft_id", "ordinal"),)
+
+    draft_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("design_drafts.id", ondelete="CASCADE"))
+    ordinal: Mapped[int] = mapped_column(Integer)
+    label: Mapped[str] = mapped_column(String(200))
+    changes: Mapped[list[dict[str, Any]]] = mapped_column(JSONB)

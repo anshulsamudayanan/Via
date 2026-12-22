@@ -43,6 +43,8 @@ EXPECTED_TABLES = {
     "analysis_runs",
     "activity_logs",
     "data_consents",
+    "design_drafts",
+    "draft_transactions",
 }
 
 

@@ -39,7 +39,9 @@ import type {
   FindingStatus,
   Design,
   DesignDetail,
+  DesignDraft,
   DesignListItem,
+  DraftUpdate,
   FindingListPage,
   PartListPage,
   PartSort,
@@ -439,6 +441,8 @@ export function createViaClient(options: ClientOptions = {}) {
         request<ChangeSet>(`/api/v1/designs/${enc(designId)}/change-sets`, { method: "POST", body }),
       list: (designId: string, signal?: AbortSignal) => request<ChangeSet[]>(`/api/v1/designs/${enc(designId)}/change-sets`, { signal }),
       get: (id: string, signal?: AbortSignal) => request<ChangeSet>(`/api/v1/change-sets/${enc(id)}`, { signal }),
+      /** Without the changes themselves, for polling. */
+      status: (id: string, signal?: AbortSignal) => request<ChangeSet>(`/api/v1/change-sets/${enc(id)}?include_changes=false`, { signal }),
       preview: (id: string, signal?: AbortSignal) => request<ChangePreview>(`/api/v1/change-sets/${enc(id)}/preview`, { signal }),
       removeChange: (id: string, changeId: string) =>
         request<void>(`/api/v1/change-sets/${enc(id)}/changes/${enc(changeId)}`, { method: "DELETE" }),
@@ -450,6 +454,17 @@ export function createViaClient(options: ClientOptions = {}) {
       lineage: (designId: string, signal?: AbortSignal) => request<LineageEntry[]>(`/api/v1/designs/${enc(designId)}/lineage`, { signal }),
       compare: (designId: string, base: string, head: string, signal?: AbortSignal) =>
         request<RevisionComparison>(`/api/v1/designs/${enc(designId)}/compare${q({ base, head })}`, { signal }),
+    },
+    /** Studio's unsaved edits to one revision: the caller's own, nobody else's. */
+    drafts: {
+      get: (designId: string, revisionId: string, signal?: AbortSignal) =>
+        request<DesignDraft>(`/api/v1/designs/${enc(designId)}/draft${q({ revision_id: revisionId })}`, { signal }),
+      update: (designId: string, body: DraftUpdate) => request<{ version: string }>(`/api/v1/designs/${enc(designId)}/draft`, { method: "PATCH", body }),
+      discard: (designId: string, revisionId: string) =>
+        request<void>(`/api/v1/designs/${enc(designId)}/draft${q({ revision_id: revisionId })}`, { method: "DELETE" }),
+      /** Starts making the next revision; follow it with `changes.status`. */
+      save: (designId: string, body: { revision_id: string; version: string | null }) =>
+        request<ChangeSet>(`/api/v1/designs/${enc(designId)}/draft/save`, { method: "POST", body }),
     },
     pcb: {
       limits: () => request<UploadLimits>("/api/v1/pcb/limits"),

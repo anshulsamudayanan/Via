@@ -188,4 +188,22 @@ describe("pcb.upload", () => {
     ]);
     expect(client.changes.downloadUrl("cs1")).toBe("/api/v1/change-sets/cs1/download");
   });
+
+  it("reads, updates, discards and saves Studio drafts", async () => {
+    const fetch = vi.fn().mockImplementation(async () => jsonResponse(200, {}));
+    const client = createViaClient({ fetch });
+    const update = { revision_id: "r1", version: null, next_version: "v1", keep: 0, append: [{ label: "Delete R1", changes: [{ kind: "remove_component" as const, target: { kind: "component", id: "c1" }, after: {} }] }], cursor: 1 };
+    await client.drafts.get("d 1", "r1");
+    await client.drafts.update("d1", update);
+    await client.drafts.discard("d1", "r1");
+    await client.drafts.save("d1", { revision_id: "r1", version: "v1" });
+    await client.changes.status("cs1");
+    expect(fetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).method, (init as RequestInit).body ?? null])).toEqual([
+      ["/api/v1/designs/d%201/draft?revision_id=r1", "GET", null],
+      ["/api/v1/designs/d1/draft", "PATCH", JSON.stringify(update)],
+      ["/api/v1/designs/d1/draft?revision_id=r1", "DELETE", null],
+      ["/api/v1/designs/d1/draft/save", "POST", JSON.stringify({ revision_id: "r1", version: "v1" })],
+      ["/api/v1/change-sets/cs1?include_changes=false", "GET", null],
+    ]);
+  });
 });

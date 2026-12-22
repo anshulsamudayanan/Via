@@ -53,7 +53,7 @@ export function ChangesPanel({ designId, currentRevisionId, canEdit, onRevisionC
           </div>
         </CardHeader>
         {sets.data.length === 0 ? (
-          <EmptyState icon={<GitBranch />} title="No change sets yet" description="Accept optimization candidates, then create a change set from the Optimize tab." />
+          <EmptyState icon={<GitBranch />} title="No change sets yet" description="Edit the board in Studio, or accept optimization candidates and create a change set from the Optimize tab." />
         ) : null}
       </Card>
       {sets.data.map((cs) => (
@@ -95,7 +95,7 @@ function ChangeSetCard({ cs, designId, currentRevisionId, canEdit, onChanged }: 
             <Badge tone={STATUS[cs.status].tone}>{STATUS[cs.status].label}</Badge>
           </CardTitle>
           <p className="text-xs text-muted">
-            {cs.changes.length} change{cs.changes.length === 1 ? "" : "s"} · created {formatDateTime(cs.created_at)}
+            {cs.change_count} change{cs.change_count === 1 ? "" : "s"} · created {formatDateTime(cs.created_at)}
             {cs.applied_at ? ` · applied ${formatDateTime(cs.applied_at)}` : ""}
             {cs.rolled_back_at ? ` · rolled back ${formatDateTime(cs.rolled_back_at)}` : ""}
           </p>
@@ -127,12 +127,13 @@ function ChangeSetCard({ cs, designId, currentRevisionId, canEdit, onChanged }: 
               <span className="text-muted">{describeChange(ch.kind, ch.before, ch.after)}</span>
               <Badge>{ch.source === "user" ? "entered by you" : "VIA Optimize"}</Badge>
               {ch.status === "refused" ? <span className="w-full text-danger">Refused: {ch.status_reason}</span> : null}
-              {editable && cs.changes.length > 1 ? (
+              {editable && cs.change_count > 1 ? (
                 <Button size="sm" variant="ghost" className="ml-auto h-6" disabled={busy} aria-label={`Remove change ${ch.ordinal + 1}`}
                   onClick={() => void act(() => client.changes.removeChange(cs.id, ch.id))}>Remove</Button>
               ) : null}
             </li>
           ))}
+          {cs.change_count > cs.changes.length ? <li className="px-2 py-1 text-muted">and {cs.change_count - cs.changes.length} more</li> : null}
         </ul>
         {cs.status === "draft" || cs.status === "failed" ? (
           <button type="button" className="text-xs text-accent hover:underline" aria-expanded={showPreview} onClick={() => setShowPreview((p) => !p)}>

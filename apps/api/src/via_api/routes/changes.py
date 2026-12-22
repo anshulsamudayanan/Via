@@ -1,5 +1,6 @@
 # ruff: noqa: E501
-"""Change management (Stage 2, Milestone 6): change sets, export, lineage, rollback, comparison.
+"""Change management (Stage 2, Milestone 6): change sets, export, lineage, rollback, comparison; and
+Studio's drafts (Stage 5, Milestone 5.2), which become change sets when they are saved.
 
 See docs/CHANGE_MANAGEMENT.md.
 """
@@ -7,11 +8,13 @@ See docs/CHANGE_MANAGEMENT.md.
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from datetime import datetime
+from typing import Annotated, Any, Self
 
-from fastapi import APIRouter, Response, status
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Query, Response, status
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
+from via_opt import EXPORTABLE, ChangeKind, Target
 
 from via_api.deps import DB, Client, CurrentAuth, Limiter, Queue, Storage
 from via_api.errors import APIError, error_responses, not_found
@@ -21,6 +24,7 @@ from via_api.parsing.importer import source_file
 from via_api.ratelimit import ANALYSES_PER_USER
 from via_api.services import changes as svc
 from via_api.services import designs as design_svc
+from via_api.services import drafts as drafts_svc
 from via_api.storage import ObjectNotFoundError, StorageError
 
 router = APIRouter(tags=["changes"])
@@ -28,7 +32,8 @@ router = APIRouter(tags=["changes"])
 
 class ChangeIn(BaseModel):
     kind: str = Field(
-        description="move_component | rotate_component | set_track_width | move_via | set_via_size | set_outline_rect"
+        description="edit_component | add_component | remove_component | move_component | rotate_component | "
+        "set_track_width | set_track_ends | move_via | set_via_size | set_outline_rect"
     )
     target: dict[str, Any] = Field(description="{kind, id, label?}: the object's stable id from the normalized design")
     after: dict[str, Any]
@@ -69,15 +74,17 @@ class ChangeSetOut(BaseModel):
     created_at: Any
     applied_at: Any
     rolled_back_at: Any
-    changes: list[SetChangeOut]
+    change_count: int
+    changes: list[SetChangeOut] = Field(description="The first 200 when listing a design's change sets")
 
 
-def _out(db: DB, cs: ChangeSet) -> ChangeSetOut:
-    rows = svc.changes_of(db, cs)
+def _out(db: DB, cs: ChangeSet, *, limit: int | None = None) -> ChangeSetOut:
+    rows = svc.changes_of(db, cs, limit)
     return ChangeSetOut(
         id=cs.id, design_id=cs.design_id, base_revision_id=cs.base_revision_id, result_revision_id=cs.result_revision_id,
         export_run_id=cs.export_run_id, title=cs.title, status=cs.status.value, result=cs.result or {}, error_code=cs.error_code,
         error_message=cs.error_message, created_at=cs.created_at, applied_at=cs.applied_at, rolled_back_at=cs.rolled_back_at,
+        change_count=svc.count_changes(db, cs),
         changes=[SetChangeOut(id=r.id, ordinal=r.ordinal, kind=r.kind, target=r.target, before=r.before, after=r.after, reason=r.reason,
                               source=r.source, origin_candidate_id=r.origin_candidate_id, status=r.status.value, status_reason=r.status_reason)
                  for r in rows],
@@ -103,7 +110,7 @@ def list_change_sets(design_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> list[Cha
     rows = db.scalars(
         select(ChangeSet).where(ChangeSet.design_id == design.id).order_by(ChangeSet.created_at.desc()).limit(100)
     ).all()
-    return [_out(db, cs) for cs in rows]
+    return [_out(db, cs, limit=200) for cs in rows]
 
 
 @router.get("/designs/{design_id}/lineage", response_model=list[dict[str, Any]], responses=error_responses(401, 404))
@@ -114,8 +121,13 @@ def design_lineage(design_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> list[dict[
 
 
 @router.get("/change-sets/{change_set_id}", response_model=ChangeSetOut, responses=error_responses(401, 404))
-def get_change_set(change_set_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> ChangeSetOut:
-    return _out(db, svc.get_change_set(db, ctx.user.id, change_set_id))
+def get_change_set(
+    change_set_id: uuid.UUID,
+    db: DB,
+    ctx: CurrentAuth,
+    include_changes: Annotated[bool, Query(description="false: status only, for polling a large set")] = True,
+) -> ChangeSetOut:
+    return _out(db, svc.get_change_set(db, ctx.user.id, change_set_id), limit=None if include_changes else 0)
 
 
 @router.get(
@@ -159,6 +171,11 @@ def apply_change_set(
 ) -> ChangeSetOut:
     """Patch the original file with these changes, verify it and import it as a new revision (background job)."""
     cs = svc.get_change_set(db, ctx.user.id, change_set_id, ProjectRole.EDITOR)
+    _start(db, ctx, cs, client, limiter, queue)
+    return _out(db, cs)
+
+
+def _start(db: DB, ctx: CurrentAuth, cs: ChangeSet, client: Client, limiter: Limiter, queue: Queue) -> None:
     run = svc.request_apply(db, ctx, cs, client)
     limiter.hit(ANALYSES_PER_USER, str(ctx.user.id))
     db.commit()
@@ -169,7 +186,6 @@ def apply_change_set(
         db.commit()
         raise APIError(503, "queue_unavailable", "The export couldn't be started. Please try again shortly.") from exc
     db.refresh(cs)
-    return _out(db, cs)
 
 
 @router.post(
@@ -217,3 +233,134 @@ def compare_revisions(
     if base not in revs or head not in revs:
         raise not_found("Revision")
     return svc.compare_revisions(db, revs[base], revs[head])
+
+
+# --------------------------------------------------------------------------- Studio drafts
+
+
+class EditIn(BaseModel):
+    """New values for one object. What each kind accepts is declared in ``via_opt.changes``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ChangeKind
+    target: Target
+    after: dict[str, Any]
+
+    @model_validator(mode="after")
+    def _writable(self) -> Self:
+        if self.kind not in EXPORTABLE:
+            raise ValueError(f"{self.kind.value} can't be written into the file")
+        change = drafts_svc.as_change(self.model_dump())
+        self.target, self.after = change.target, change.after  # as the engine normalizes them
+        return self
+
+
+class TransactionIn(BaseModel):
+    label: str = Field(min_length=1, max_length=200, description="What the action was, e.g. 'Move R1'")
+    changes: list[EditIn] = Field(min_length=1, max_length=svc.MAX_CHANGES)
+
+
+class DraftRef(BaseModel):
+    revision_id: uuid.UUID = Field(description="The revision the edits were made on")
+    version: uuid.UUID | None = Field(description="The draft's version as the caller knows it; null when there is none")
+
+
+class DraftUpdate(DraftRef):
+    next_version: uuid.UUID = Field(
+        description="The new version, chosen by the caller: repeating a request is harmless"
+    )
+    keep: int = Field(ge=0, description="How many of the stored transactions stay")
+    append: list[TransactionIn] = Field(default_factory=list, max_length=500)
+    cursor: int = Field(ge=0, description="How many transactions are in effect; fewer than there are after an undo")
+
+
+class TransactionOut(BaseModel):
+    label: str
+    changes: list[dict[str, Any]] = Field(description="Each with kind, target and after")
+    created_at: datetime
+
+
+class RefusedChange(BaseModel):
+    target: dict[str, Any]
+    reason: str
+
+
+class DraftSaveOut(BaseModel):
+    change_set_id: uuid.UUID
+    status: str
+    error_code: str | None
+    error_message: str | None
+    refused: list[RefusedChange]
+
+
+class OtherDraft(BaseModel):
+    revision_id: uuid.UUID
+    revision_number: int
+    edits: int
+    updated_at: datetime
+
+
+class DraftOut(BaseModel):
+    version: uuid.UUID | None = None
+    cursor: int = 0
+    transactions: list[TransactionOut] = Field(default_factory=list)
+    save: DraftSaveOut | None = Field(default=None, description="The last attempt to save, unless it succeeded")
+    others: list[OtherDraft] = Field(description="Your drafts on other revisions of this design")
+
+
+class DraftVersion(BaseModel):
+    version: uuid.UUID
+
+
+@router.get("/designs/{design_id}/draft", response_model=DraftOut, responses=error_responses(401, 404, 409))
+def get_draft(design_id: uuid.UUID, revision_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> DraftOut:
+    """Your own unsaved edits to a revision (empty when there are none)."""
+    design, _, _ = design_svc.get_design(db, ctx.user.id, design_id)
+    revision = design_svc.resolve_parsed_revision(db, design, revision_id)
+    others = [OtherDraft(**o) for o in drafts_svc.others(db, ctx.user.id, design.id, revision.id)]
+    draft = drafts_svc.find(db, ctx.user.id, revision.id)
+    if draft is None:
+        return DraftOut(others=others)
+    made = [TransactionOut(label=t.label, changes=t.changes, created_at=t.created_at)
+            for t in drafts_svc.transactions(db, draft)]  # fmt: skip
+    last = drafts_svc.last_save(db, draft)
+    return DraftOut(version=draft.version, cursor=draft.cursor, transactions=made, others=others,
+                    save=DraftSaveOut(**last) if last else None)  # fmt: skip
+
+
+@router.patch("/designs/{design_id}/draft", response_model=DraftVersion, responses=error_responses(401, 403, 404, 409, 422))  # fmt: skip
+def update_draft(design_id: uuid.UUID, body: DraftUpdate, db: DB, ctx: CurrentAuth) -> DraftVersion:
+    """Record edits, undo or redo. Nothing is written to the board's file until the draft is saved."""
+    draft = drafts_svc.update(db, ctx, design_id, body.revision_id, version=body.version, next_version=body.next_version,
+                              keep=body.keep, append=[(t.label, [c.model_dump(mode="json") for c in t.changes]) for t in body.append], cursor=body.cursor)  # fmt: skip
+    db.commit()
+    return DraftVersion(version=draft.version)
+
+
+@router.delete("/designs/{design_id}/draft", status_code=status.HTTP_204_NO_CONTENT, responses=error_responses(401, 403, 404, 409))  # fmt: skip
+def discard_draft(design_id: uuid.UUID, revision_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> Response:
+    """Throw your unsaved edits to a revision away."""
+    drafts_svc.discard(db, ctx, design_id, revision_id)
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/designs/{design_id}/draft/save", response_model=ChangeSetOut, status_code=status.HTTP_202_ACCEPTED,
+             responses=error_responses(401, 403, 404, 409, 422, 429, 503))  # fmt: skip
+def save_draft(
+    design_id: uuid.UUID,
+    body: DraftRef,
+    db: DB,
+    storage: Storage,
+    ctx: CurrentAuth,
+    client: Client,
+    limiter: Limiter,
+    queue: Queue,
+) -> ChangeSetOut:
+    """Write the edits into a copy of the original file, verify it and make it the next revision (background job).
+
+    Poll ``GET /change-sets/{id}?include_changes=false``. The draft is removed on success and kept on failure."""
+    cs = drafts_svc.save(db, storage, ctx, design_id, body.revision_id, body.version, client)
+    _start(db, ctx, cs, client, limiter, queue)
+    return _out(db, cs, limit=0)

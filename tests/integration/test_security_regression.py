@@ -83,6 +83,11 @@ BODIES = {
     ("POST", "/api/v1/designs/{design_id}/optimization-runs"): {"objectives": ["area"]},
     ("POST", "/api/v1/optimization-candidates/{candidate_id}/decision"): {"status": "rejected", "reason": "pwned"},
     ("POST", "/api/v1/designs/{design_id}/change-sets"): {"title": "pwned"},
+    ("PATCH", "/api/v1/designs/{design_id}/draft"): {
+        **{"revision_id": "{revision_id}", "version": None, "next_version": "{revision_id}"},
+        **{"keep": 0, "append": [], "cursor": 0},
+    },
+    ("POST", "/api/v1/designs/{design_id}/draft/save"): {"revision_id": "{revision_id}", "version": None},
     ("POST", "/api/v1/recommendations/{recommendation_id}/feedback"): {"feedback_type": "helpful"},
     ("POST", "/api/v1/recommendations/{recommendation_id}/contribute"): {},
     ("POST", "/api/v1/learn/contributions"): {
@@ -101,6 +106,8 @@ BODIES = {
 QUERY = {
     ("GET", "/api/v1/designs/{design_id}/analysis-compare"): "?base_run_id={run_id}&target_run_id={run_id}",
     ("GET", "/api/v1/designs/{design_id}/compare"): "?base={revision_id}&head={revision_id}",
+    ("GET", "/api/v1/designs/{design_id}/draft"): "?revision_id={revision_id}",
+    ("DELETE", "/api/v1/designs/{design_id}/draft"): "?revision_id={revision_id}",
 }
 
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}
@@ -190,6 +197,13 @@ def world(make_client, db):
         json={"changes": [{"kind": "move_component", "target": {"kind": "component", "id": comp["id"]},
                            "after": {"x": comp["position"]["x"] + 1, "y": comp["position"]["y"]}}]},
     ).json()  # fmt: skip
+    lock = {"kind": "edit_component", "target": {"kind": "component", "id": comp["id"]}, "after": {"locked": True}}
+    edited = owner.patch(
+        f"/api/v1/designs/{imported['design']['id']}/draft",
+        json={"revision_id": imported["revision"]["id"], "version": None, "next_version": str(uuid.uuid4()),
+              "keep": 0, "append": [{"label": "Lock", "changes": [lock]}], "cursor": 1},
+    )  # fmt: skip
+    assert edited.status_code == 200, edited.text
     draft = owner.post(
         "/api/v1/learn/contributions",
         json={"category": "routing_practice", "title": "Keep return paths short", "source": "own experience",
@@ -316,6 +330,8 @@ def test_every_scoped_route_hides_other_users_data(app, world):
     cs = owner.get(f"/api/v1/change-sets/{ids['change_set_id']}").json()
     assert cs["status"] == "draft" and len(cs["changes"]) == 1  # not applied, discarded or edited by the stranger
     assert owner.get(f"/api/v1/designs/{ids['design_id']}").json()["revision_count"] == 1
+    studio = owner.get(f"/api/v1/designs/{ids['design_id']}/draft?revision_id={ids['revision_id']}").json()
+    assert (len(studio["transactions"]), studio["save"]) == (1, None)  # not edited, saved or thrown away
     mine = owner.get("/api/v1/learn/contributions").json()["items"]
     assert [(e["id"], e["status"]) for e in mine] == [(ids["entry_id"], "draft")]  # not submitted, withdrawn or deleted
     assert owner.get(f"/api/v1/projects/{ids['project_id']}/learn-consent").json()["granted"] is False

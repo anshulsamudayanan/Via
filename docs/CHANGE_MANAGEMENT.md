@@ -72,6 +72,26 @@ Numbers are written with up to 6 decimals, trailing zeros trimmed.
 
 For project archives, only the board member is replaced. Every other member keeps its bytes and order.
 
+## Studio drafts
+
+Edits made in VIA Studio are stored on the server as they are made, so a closed tab, a crash or a lost
+connection loses at most what hadn't been sent yet. The board's file is not touched, or copied, until
+the draft is saved.
+
+- A **transaction** is what one action changed: a label and a list of changes. Values are absolute
+  (`x` *is* 12.5, not "moved by 2"), so replaying them can't drift.
+- The **cursor** says how many transactions are in effect. Undo and redo only move it. A new edit after
+  an undo replaces the undone ones.
+- **Saving** merges the transactions in effect into one change per object, reads the values they replace
+  from the base revision, leaves out what ends up unchanged, and applies the result as a change set:
+  patch, verify, import, new revision. The draft is removed on success and kept on failure.
+- A draft belongs to one user and one revision. Two tabs can't overwrite each other: every write names
+  the version it started from. Two people can each have a draft; whoever saves second is told that the
+  design has a newer revision, and nothing is merged silently.
+- Limits: 2,000 transactions, 50,000 changes per draft, 10,000 changes per save.
+
+The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](API_SPEC.md#studio-drafts-stage-5-milestone-52).
+
 ## Editing footprints
 
 Moving a part is more than changing one coordinate. The rules below are KiCad's own, for its Move,
@@ -133,6 +153,9 @@ The tests:
 - Every kind of change is applied to every real board and verified: in one go to all parts, plus
   copies, a removal and a track end.
 - For moves and sizes, the line diff stays within the edited objects.
+- `tests/integration/test_drafts_api.py` goes from the edits a browser sends to the KiCad file that comes
+  out, and covers undo, repeated and conflicting writes, refusals, failed saves, newer revisions, and
+  that one person's draft stays out of everybody else's reach.
 
 ## Data
 
@@ -144,6 +167,8 @@ Migration `0008` adds:
   `status_reason`, with a CHECK that a change belongs to exactly one candidate or change set;
 - `design_revisions.parent_revision_id`;
 - `pcb_export` as an `analysis_runs.kind`.
+
+Migration `0012` adds `design_drafts` and `draft_transactions` for Studio.
 
 ## Not done
 

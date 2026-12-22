@@ -971,6 +971,42 @@ export interface OptimizationComparison {
 
 export type ChangeSetStatus = "draft" | "applying" | "applied" | "failed" | "rolled_back";
 
+/** One object's new values; `after` depends on the kind (docs/CHANGE_MANAGEMENT.md). */
+export interface DesignEdit {
+  kind: "edit_component" | "add_component" | "remove_component" | "set_track_ends" | "move_via";
+  target: { kind: string; id: string; label?: string | null };
+  after: Record<string, unknown>;
+}
+
+/** Your unsaved Studio edits to one revision. The first `cursor` transactions are in effect. */
+export interface DesignDraft {
+  /** Null while there is no draft. */
+  version: string | null;
+  cursor: number;
+  transactions: { label: string; changes: DesignEdit[]; created_at: string }[];
+  /** The last attempt to save, while it runs or after it failed. */
+  save: {
+    change_set_id: string;
+    status: ChangeSetStatus;
+    error_code: string | null;
+    error_message: string | null;
+    refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[];
+  } | null;
+  /** Your drafts on other revisions of the design. */
+  others: { revision_id: string; revision_number: number; edits: number; updated_at: string }[];
+}
+
+export interface DraftUpdate {
+  revision_id: string;
+  /** The version this update starts from. */
+  version: string | null;
+  /** Name of the new version, so that repeating a request is harmless. */
+  next_version: string;
+  keep: number;
+  append: { label: string; changes: DesignEdit[] }[];
+  cursor: number;
+}
+
 export interface ChangeInput {
   kind: string;
   target: { kind: string; id: string; label?: string };
@@ -1006,6 +1042,8 @@ export interface ChangeSet {
   created_at: string;
   applied_at: string | null;
   rolled_back_at: string | null;
+  change_count: number;
+  /** At most the first 200 in a list of change sets. */
   changes: SetChange[];
 }
 

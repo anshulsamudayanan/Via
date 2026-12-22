@@ -1,0 +1,284 @@
+# ruff: noqa: E501  (test data)
+"""Studio drafts: recording edits, undo, privacy, and saving them as the next verified revision.
+
+Saving runs the real sandboxed exporter and importer inline, so these tests go from the edits a browser
+sends to the KiCad file that comes out.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+from sqlalchemy import func, select
+
+from tests.engineering.synthetic import Board
+from tests.integration.conftest import register
+from via_api.models import ChangeSet, DesignDraft, DraftTransaction
+from via_api.services import drafts as drafts_svc
+from via_pcb.adapters.kicad import KiCadAdapter
+
+
+def board() -> bytes:
+    b = Board().footprint("R1", 5, 5, [{"net": "A"}], props={"Value": "10k"})
+    b.footprint("R2", 15, 5, [{"net": "A"}]).footprint("R3", 25, 5, [{}])
+    b.track((5, 5), (15, 5), 0.25, "A")
+    return b.bytes()
+
+
+class Studio:
+    """What the browser does: keeps the draft's version and sends every change to it."""
+
+    def __init__(self, client, design_id: str, revision_id: str) -> None:
+        self.client, self.url = client, f"/api/v1/designs/{design_id}/draft"
+        self.revision_id, self.version = revision_id, None
+
+    def get(self, revision_id: str | None = None):
+        return self.client.get(self.url, params={"revision_id": revision_id or self.revision_id}).json()
+
+    def send(self, keep: int, *steps: tuple[str, list[dict]], cursor: int | None = None, **extra):
+        body = {"revision_id": self.revision_id, "version": self.version, "next_version": str(uuid.uuid4()), "keep": keep,
+                "append": [{"label": label, "changes": changes} for label, changes in steps],
+                "cursor": keep + len(steps) if cursor is None else cursor, **extra}  # fmt: skip
+        resp = self.client.patch(self.url, json=body)
+        if resp.status_code == 200:
+            self.version = resp.json()["version"]
+        return resp
+
+    def save(self):
+        return self.client.post(f"{self.url}/save", json={"revision_id": self.revision_id, "version": self.version})
+
+
+@pytest.fixture
+def setup(client):
+    register(client, "studio@example.com")
+    project = client.post("/api/v1/projects", json={"name": "Studio"}).json()
+    imported = client.post("/api/v1/pcb/import", data={"project_id": project["id"]},
+                           files={"file": ("s.kicad_pcb", board(), "application/octet-stream")}).json()  # fmt: skip
+    studio = Studio(client, imported["design"]["id"], imported["revision"]["id"])
+    norm = client.get(f"/api/v1/pcb/{imported['design']['id']}/normalized").json()
+    return project, imported["design"], studio, {c["reference"]: c for c in norm["components"]}
+
+
+def edit(part: dict, **after) -> dict:
+    return {"kind": "edit_component", "target": {"kind": "component", "id": part["id"], "label": part["reference"]},
+            "after": after}  # fmt: skip
+
+
+def parts_of(data: bytes) -> dict:
+    return {c.reference: c for c in KiCadAdapter().parse(data, filename="x.kicad_pcb").components}
+
+
+def test_edits_undo_and_redo_are_kept_on_the_server(setup):
+    _, _, studio, parts = setup
+    assert studio.get() == {"version": None, "cursor": 0, "transactions": [], "save": None, "others": []}
+    assert studio.send(0, ("Move R1", [edit(parts["R1"], x=6, y=7)])).status_code == 200
+    assert studio.send(1, ("Rotate R1", [edit(parts["R1"], rotation=-90)]), ("Lock R2", [edit(parts["R2"], locked=True)])).status_code == 200  # fmt: skip
+    draft = studio.get()
+    assert draft["version"] == studio.version and draft["cursor"] == 3
+    assert [t["label"] for t in draft["transactions"]] == ["Move R1", "Rotate R1", "Lock R2"]
+    target = {"kind": "component", "id": parts["R1"]["id"], "uuid": None, "label": "R1"}
+    assert draft["transactions"][0]["changes"] == [
+        {"kind": "edit_component", "target": target, "after": {"x": 6, "y": 7}}
+    ]
+    assert draft["transactions"][1]["changes"][0]["after"] == {"rotation": 270}  # angles are stored as 0 to 360
+    # Undo twice, then go on from there: what was undone is gone, as in any editor.
+    assert studio.send(3, cursor=1).status_code == 200
+    assert (studio.get()["cursor"], len(studio.get()["transactions"])) == (1, 3)
+    assert studio.send(1, ("Move R3", [edit(parts["R3"], x=30)])).status_code == 200
+    assert [t["label"] for t in studio.get()["transactions"]] == ["Move R1", "Move R3"]
+
+
+def test_two_tabs_cannot_overwrite_each_other_and_a_repeated_request_is_harmless(setup, db):
+    _, _, studio, parts = setup
+    again = str(uuid.uuid4())
+    step = ("Move R1", [edit(parts["R1"], x=6)])
+    assert studio.send(0, step, next_version=again).json() == {"version": again}
+    # The answer was lost, so the browser sends the same request once more: nothing is added twice.
+    studio.version = None
+    assert studio.send(0, step, next_version=again).status_code == 200
+    assert db.scalar(select(func.count()).select_from(DraftTransaction)) == 1
+    # Another tab that started from the empty board, or from an older state, is told to reload.
+    for stale in (None, str(uuid.uuid4())):
+        other = Studio(studio.client, studio.url.split("/")[4], studio.revision_id)
+        other.version = stale
+        for resp in (other.send(0, ("Move R2", [edit(parts["R2"], x=1)])), other.save()):
+            assert (resp.status_code, resp.json()["error"]["code"]) == (409, "draft_conflict")
+    assert [t["label"] for t in studio.get()["transactions"]] == ["Move R1"]
+
+
+def test_edits_that_could_not_be_written_are_refused_at_once(setup, monkeypatch):
+    _, _, studio, parts = setup
+    r1 = parts["R1"]
+    bad = [
+        edit(r1, x="6"),
+        edit(r1, x=1e9),
+        edit(r1, colour="red"),
+        edit(r1, reference="  "),
+        {**edit(r1, x=1), "before": {"x": 0}},  # what was there before is read from the board, never sent
+        {"kind": "set_copper_layer_count", "target": {"kind": "stackup", "id": "stackup"}, "after": {"count": 2}},
+        {"kind": "add_component", "target": {"kind": "component", "id": "not-a-uuid"}, "after": {}},
+    ]
+    for change in bad:
+        resp = studio.send(0, ("x", [change]))
+        assert (resp.status_code, resp.json()["error"]["code"]) == (422, "validation_error"), change
+    good = ("Move R1", [edit(r1, x=6)])
+    for resp in (studio.send(1, good), studio.send(0, good, cursor=2)):  # no such transaction
+        assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_draft")
+    monkeypatch.setattr(drafts_svc, "MAX_DRAFT_CHANGES", 1)
+    assert studio.send(0, good).status_code == 200
+    assert studio.send(1, good).json()["error"]["code"] == "draft_full"
+    assert studio.send(0, good).status_code == 200  # replacing it is fine
+    assert len(studio.get()["transactions"]) == 1
+
+
+def test_saving_makes_the_next_revision_and_clears_the_draft(client, setup, db):
+    _, design, studio, parts = setup
+    new = str(uuid.uuid4())
+    copy = {"kind": "add_component", "target": {"kind": "component", "id": new, "label": "R4"},
+            "after": {"copy_of": parts["R1"]["id"], "x": 8, "y": 12, "rotation": 0, "side": "bottom", "reference": "R4",
+                      "pad_nets": {"0": None}}}  # fmt: skip
+    remove = {"kind": "remove_component", "target": {"kind": "component", "id": parts["R3"]["id"], "label": "R3"}, "after": {}}  # fmt: skip
+    studio.send(
+        0,
+        ("Move R1", [edit(parts["R1"], x=6, y=7)]),
+        ("Move R1", [edit(parts["R1"], x=9, y=8)]),
+        ("Edit R1", [edit(parts["R1"], rotation=90, value="4k7", properties={"MPN": "RC0603"})]),
+        ("Place R4", [copy]),
+        ("Move R4", [edit({"id": new, "reference": "R4"}, x=10)]),
+        ("Delete R3", [remove]),
+        ("Move R2", [edit(parts["R2"], x=40)]),
+        cursor=6,  # the last move was undone
+    )
+    resp = studio.save()
+    assert resp.status_code == 202, resp.text
+    cs = client.get(f"/api/v1/change-sets/{resp.json()['id']}", params={"include_changes": False}).json()
+    assert (cs["status"], cs["change_count"], cs["changes"]) == ("applied", 3, []), cs
+    assert cs["title"] == "Studio: 1 part edited, 1 part added, 1 part removed"
+    # One change per part, with what the board held before.
+    changes = client.get(f"/api/v1/change-sets/{cs['id']}").json()["changes"]
+    assert [(c["kind"], c["status"]) for c in changes] == [
+        ("edit_component", "applied"), ("add_component", "applied"), ("remove_component", "applied")]  # fmt: skip
+    assert changes[0]["before"] == {"x": 5, "y": 5, "rotation": 0, "value": "10k", "properties": {"MPN": None}}
+    # The file holds the edits, and nothing else changed.
+    made = parts_of(client.get(f"/api/v1/change-sets/{cs['id']}/download").content)
+    assert set(made) == {"R1", "R2", "R4"}
+    r1, r4 = made["R1"], made["R4"]
+    assert (r1.position.x, r1.position.y, r1.rotation, r1.value, r1.properties["MPN"]) == (9, 8, 90, "4k7", "RC0603")
+    assert (r4.position.x, r4.side.value, r4.uuid, r4.pads[0].net) == (10, "bottom", new, None)
+    assert made["R2"].position.x == 15
+    # The new revision is current and has no draft; the one it was made from has none left either.
+    detail = client.get(f"/api/v1/designs/{design['id']}").json()
+    assert detail["current_revision"]["id"] == cs["result_revision_id"] and detail["revision_count"] == 2
+    empty = {"version": None, "cursor": 0, "transactions": [], "save": None, "others": []}
+    assert studio.get() == studio.get(cs["result_revision_id"]) == empty
+    assert db.scalar(select(func.count()).select_from(DesignDraft)) == 0
+
+
+def test_what_cannot_be_saved_says_why_and_keeps_the_draft(client, setup, db):
+    _, _, studio, parts = setup
+    r1, r2 = parts["R1"], parts["R2"]
+    assert studio.save().json()["error"]["code"] == "draft_conflict"  # nothing was ever recorded
+    studio.send(0, ("Move R1", [edit(r1, x=6)]), ("Move R1 back", [edit(r1, x=5)]))
+    assert studio.save().json()["error"]["code"] == "empty_change_set"
+    for step, reason in [
+        (("Rename R1", [edit(r1, reference="R2")]), "R2 is already used by another component."),
+        (("Net of R1", [edit(r1, pad_nets={"0": "NOPE"})]), "The board has no net called NOPE."),
+        (("Edit R9", [edit({"id": "gone", "reference": "R9"}, x=1)]), "Component R9 isn't in this revision."),
+    ]:
+        studio.send(0, step)
+        error = studio.save().json()["error"]
+        assert (error["code"], error["message"]) == ("invalid_change", reason)
+        assert [t["label"] for t in studio.get()["transactions"]] == [step[0]]
+    assert db.scalar(select(func.count()).select_from(ChangeSet)) == 0
+    # Two parts may swap their references in one go.
+    studio.send(0, ("Swap", [edit(r1, reference="R2"), edit(r2, reference="R1")]))
+    assert studio.save().status_code == 202
+
+
+def test_a_failed_save_keeps_the_edits_and_can_be_repeated(client, setup, job_queue, db):
+    _, _, studio, parts = setup
+    studio.send(0, ("Move R1", [edit(parts["R1"], x=6)]))
+    job_queue.fail = True
+    assert studio.save().status_code == 503
+    job_queue.fail = False
+    save = studio.get()["save"]
+    assert (save["status"], save["error_code"], save["refused"]) == ("failed", "queue_unavailable", [])
+    # Still editable, and the next attempt takes the place of the failed one.
+    assert studio.send(1, ("Move R2", [edit(parts["R2"], x=16)])).status_code == 200
+    job_queue.run = False
+    cs = studio.save().json()
+    assert cs["status"] == "applying" and db.scalar(select(func.count()).select_from(ChangeSet)) == 1
+    # While it runs, the draft can be read but not changed.
+    assert studio.get()["save"]["status"] == "applying"
+    params = {"revision_id": studio.revision_id}
+    for resp in (studio.send(2, ("x", [edit(parts["R1"], x=1)])), studio.save(), studio.client.delete(studio.url, params=params)):  # fmt: skip
+        assert (resp.status_code, resp.json()["error"]["code"]) == (409, "save_in_progress")
+    job_queue.run = True
+    job_queue.enqueue_export(job_queue.exports[-1][0])
+    assert client.get(f"/api/v1/change-sets/{cs['id']}").json()["status"] == "applied"
+    assert studio.get()["version"] is None
+
+
+def test_taking_a_change_out_of_a_failed_save_does_not_lose_it(client, setup, job_queue):
+    _, _, studio, parts = setup
+    studio.send(0, ("Move both", [edit(parts["R1"], x=6), edit(parts["R2"], x=16)]))
+    job_queue.fail = True
+    studio.save()
+    job_queue.fail = False
+    cs = client.get(f"/api/v1/change-sets/{studio.get()['save']['change_set_id']}").json()
+    client.delete(f"/api/v1/change-sets/{cs['id']}/changes/{cs['changes'][0]['id']}")
+    assert client.post(f"/api/v1/change-sets/{cs['id']}/apply").status_code == 202
+    assert len(studio.get()["transactions"]) == 1  # the move of R1 is still in the draft
+
+
+def test_edits_to_an_older_revision_are_kept_but_not_saved_over_a_newer_one(client, setup):
+    _, design, studio, parts = setup
+    studio.send(0, ("Move R1", [edit(parts["R1"], x=6)]))
+    cs = client.post(f"/api/v1/designs/{design['id']}/change-sets", json={"changes": [
+        {"kind": "move_component", "target": {"kind": "component", "id": parts["R2"]["id"]}, "after": {"x": 16, "y": 5}}]}).json()  # fmt: skip
+    client.post(f"/api/v1/change-sets/{cs['id']}/apply")
+    assert studio.save().json()["error"]["code"] == "base_not_current"
+    current = client.get(f"/api/v1/designs/{design['id']}").json()["current_revision"]["id"]
+    (other,) = studio.get(current)["others"]
+    assert (other["revision_id"], other["revision_number"], other["edits"]) == (studio.revision_id, 1, 1)
+    # After a rollback the draft's revision is current again, and the edits can be saved.
+    client.post(f"/api/v1/change-sets/{cs['id']}/rollback")
+    assert studio.save().status_code == 202
+
+
+def test_drafts_are_private_and_need_the_editor_role(client, make_client, setup):
+    project, design, studio, parts = setup
+    studio.send(0, ("Move R1", [edit(parts["R1"], x=6)]))
+    people = {}
+    for role in ("editor", "viewer"):
+        people[role] = make_client()
+        register(people[role], f"studio-{role}@example.com")
+        client.post(f"/api/v1/projects/{project['id']}/members", json={"email": f"studio-{role}@example.com", "role": role})  # fmt: skip
+    # Another editor works on a draft of their own and never sees this one.
+    theirs = Studio(people["editor"], design["id"], studio.revision_id)
+    assert theirs.get()["transactions"] == []
+    assert theirs.send(0, ("Move R2", [edit(parts["R2"], x=16)])).status_code == 200
+    assert [t["label"] for t in studio.get()["transactions"]] == ["Move R1"]
+    params = {"revision_id": studio.revision_id}
+    assert people["editor"].delete(studio.url, params=params).status_code == 204
+    assert theirs.get()["version"] is None and len(studio.get()["transactions"]) == 1
+    # A viewer may open the board, and nothing more.
+    viewer = Studio(people["viewer"], design["id"], studio.revision_id)
+    assert viewer.get()["transactions"] == []
+    step = ("Move R2", [edit(parts["R2"], x=16)])
+    for resp in (viewer.send(0, step), viewer.save(), people["viewer"].delete(studio.url, params=params)):
+        assert resp.status_code == 403
+    # A revision of somebody else's design isn't reachable through one of your own.
+    stranger = make_client()
+    register(stranger, "studio-stranger@example.com")
+    own = stranger.post("/api/v1/projects", json={"name": "Own"}).json()
+    mine = stranger.post("/api/v1/pcb/import", data={"project_id": own["id"]},
+                         files={"file": ("o.kicad_pcb", board(), "application/octet-stream")}).json()["design"]  # fmt: skip
+    crossed = Studio(stranger, mine["id"], studio.revision_id)
+    assert crossed.send(0, step).status_code == 404
+    # Nothing can be changed in an archived project, but nothing is lost either.
+    client.post(f"/api/v1/projects/{project['id']}/archive")
+    assert studio.send(1, step).json()["error"]["code"] == "project_archived"
+    assert studio.save().json()["error"]["code"] == "project_archived"
+    assert len(studio.get()["transactions"]) == 1

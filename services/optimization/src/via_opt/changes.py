@@ -112,7 +112,7 @@ class ComponentState(_After):
 class NewComponent(ComponentState):
     """A copy of a footprint that is on the board in the base revision, in a state of its own."""
 
-    copy_of: str
+    copy_of: Annotated[str, StringConstraints(max_length=300)]
 
     @model_validator(mode="after")
     def _placed(self) -> Self:
@@ -127,8 +127,8 @@ class TrackEnds(_After):
     end: XY | None = None
 
 
-_AFTER: dict[ChangeKind, type[_After]] = {
-    ChangeKind.EDIT_COMPONENT: ComponentState, ChangeKind.ADD_COMPONENT: NewComponent,
+_AFTER: dict[ChangeKind, type[BaseModel]] = {
+    ChangeKind.EDIT_COMPONENT: ComponentState, ChangeKind.ADD_COMPONENT: NewComponent, ChangeKind.MOVE_VIA: XY,
     ChangeKind.REMOVE_COMPONENT: _After, ChangeKind.SET_TRACK_ENDS: TrackEnds,
 }  # fmt: skip
 
@@ -136,10 +136,10 @@ _AFTER: dict[ChangeKind, type[_After]] = {
 class Target(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: str = Field(description="component | track | via | outline | stackup")
-    id: str
-    uuid: str | None = None
-    label: str | None = None
+    kind: str = Field(max_length=32, description="component | track | via | outline | stackup")
+    id: str = Field(max_length=300)
+    uuid: str | None = Field(default=None, max_length=300)
+    label: str | None = Field(default=None, max_length=300)
 
     @property
     def name(self) -> str:

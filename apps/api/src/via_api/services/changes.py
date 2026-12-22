@@ -20,9 +20,9 @@ from collections.abc import Callable
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
-from via_opt import EXPORTABLE, Change, ChangeKind, apply, metrics
+from via_opt import EXPORTABLE, Change, ChangeKind, apply, metrics, resolve
 
 from via_api.errors import APIError, not_found
 from via_api.models import (
@@ -31,6 +31,7 @@ from via_api.models import (
     ChangeSet,
     Design,
     DesignChange,
+    DesignDraft,
     DesignFile,
     DesignRevision,
     OptimizationCandidate,
@@ -63,7 +64,7 @@ CHANGE_SET_APPLIED = "change_set.applied"
 CHANGE_SET_FAILED = "change_set.failed"
 CHANGE_SET_ROLLED_BACK = "change_set.rolled_back"
 CHANGE_SET_DISCARDED = "change_set.discarded"
-MAX_CHANGES = 2000
+MAX_CHANGES = 10_000
 
 
 def export_job_id(run_id: uuid.UUID | str, attempt: int) -> str:
@@ -90,10 +91,13 @@ def get_change_set(
     return cs
 
 
-def changes_of(db: Session, cs: ChangeSet) -> list[DesignChange]:
-    return list(
-        db.scalars(select(DesignChange).where(DesignChange.change_set_id == cs.id).order_by(DesignChange.ordinal)).all()
-    )
+def changes_of(db: Session, cs: ChangeSet, limit: int | None = None) -> list[DesignChange]:
+    query = select(DesignChange).where(DesignChange.change_set_id == cs.id).order_by(DesignChange.ordinal)
+    return list(db.scalars(query.limit(limit)))
+
+
+def count_changes(db: Session, cs: ChangeSet) -> int:
+    return db.scalar(select(func.count()).where(DesignChange.change_set_id == cs.id)) or 0
 
 
 def _as_change(row: DesignChange) -> Change:
@@ -104,40 +108,10 @@ def _as_change(row: DesignChange) -> Change:
 # --------------------------------------------------------------------------- creation
 
 
-def _before(design: PCBDesign, ch: Change) -> dict[str, Any]:
-    """The current value of what ``ch`` changes, read from the design (never trusted from the client)."""
-    tid = ch.target.id
-    if ch.kind in (ChangeKind.MOVE_COMPONENT, ChangeKind.ROTATE_COMPONENT):
-        c = next((c for c in design.components if c.id == tid), None)
-        if c is None:
-            raise LookupError(f"component {ch.target.label or tid} isn't in this revision")
-        return (
-            {"x": c.position.x, "y": c.position.y} if ch.kind == ChangeKind.MOVE_COMPONENT else {"rotation": c.rotation}
-        )
-    if ch.kind == ChangeKind.SET_TRACK_WIDTH:
-        t = next((t for t in design.tracks if t.id == tid), None)
-        if t is None:
-            raise LookupError(f"track {tid} isn't in this revision")
-        return {"width": t.width}
-    if ch.kind in (ChangeKind.MOVE_VIA, ChangeKind.SET_VIA_SIZE):
-        v = next((v for v in design.vias if v.id == tid), None)
-        if v is None:
-            raise LookupError(f"via {tid} isn't in this revision")
-        return (
-            {"x": v.position.x, "y": v.position.y}
-            if ch.kind == ChangeKind.MOVE_VIA
-            else {"diameter": v.diameter, "drill": v.drill}
-        )
-    if ch.kind == ChangeKind.SET_OUTLINE_RECT:
-        bb = design.outline.bbox
-        return bb.model_dump() if bb else {}
-    raise LookupError(f"{ch.kind.value} can't be exported automatically")
-
-
 def _validate_after(ch: Change) -> None:
     a = ch.after
     try:
-        if ch.kind in (ChangeKind.MOVE_COMPONENT, ChangeKind.MOVE_VIA):
+        if ch.kind == ChangeKind.MOVE_COMPONENT:
             float(a["x"]), float(a["y"])
         elif ch.kind == ChangeKind.ROTATE_COMPONENT:
             float(a["rotation"])
@@ -215,8 +189,6 @@ def create(
         collected.append((ch, None))
     if not collected:
         raise APIError(422, "empty_change_set", "Choose at least one accepted candidate or change.")
-    if len(collected) > MAX_CHANGES:
-        raise APIError(422, "too_many_changes", f"A change set can hold at most {MAX_CHANGES} changes.")
     seen: dict[str, int] = {}
     for i, (ch, _) in enumerate(collected):
         key = f"{ch.target.kind}:{ch.target.id}"
@@ -225,22 +197,42 @@ def create(
                            {"target": ch.target.model_dump(), "changes": [seen[key], i]})  # fmt: skip
         seen[key] = i
         _validate_after(ch)
-    design_model = _load_design(db, storage, revision)
+    changes = check(_load_design(db, storage, revision), [ch for ch, _ in collected])
+    return store(db, ctx, design, revision, title, changes, [origin for _, origin in collected], client)
+
+
+def check(design: PCBDesign, changes: list[Change]) -> list[Change]:
+    """The changes with ``before`` read from the design, or 422 saying which one can't be made and why."""
     try:
-        befores = [_before(design_model, ch) for ch, _ in collected]
-        apply(design_model, [ch for ch, _ in collected])
+        return resolve(design, changes)
     except (LookupError, ValueError) as exc:
-        raise APIError(422, "invalid_change", str(exc)) from None
-    cs = ChangeSet(project_id=project.id, design_id=design.id, base_revision_id=revision.id, created_by_id=ctx.user.id,
+        reason = str(exc)
+        raise APIError(422, "invalid_change", f"{reason[:1].upper()}{reason[1:]}.") from None
+
+
+def store(
+    db: Session,
+    ctx: AuthContext,
+    design: Design,
+    revision: DesignRevision,
+    title: str | None,
+    changes: list[Change],
+    origins: list[uuid.UUID | None] | None,
+    client: ClientInfo,
+) -> ChangeSet:
+    """A draft change set holding ``changes`` (already checked against ``revision``)."""
+    if len(changes) > MAX_CHANGES:
+        raise APIError(422, "too_many_changes", f"A change set can hold at most {MAX_CHANGES:,} changes.")
+    cs = ChangeSet(project_id=design.project_id, design_id=design.id, base_revision_id=revision.id, created_by_id=ctx.user.id,
                    title=(title or "").strip()[:200] or f"Changes to revision {revision.revision_number}")  # fmt: skip
     db.add(cs)
     db.flush()
-    for i, ((ch, origin), before) in enumerate(zip(collected, befores, strict=True)):
-        db.add(DesignChange(change_set_id=cs.id, origin_candidate_id=origin, project_id=project.id, design_id=design.id,
-                            revision_id=revision.id, ordinal=i, kind=ch.kind.value, target=ch.target.model_dump(), before=before,
+    for i, (ch, origin) in enumerate(zip(changes, origins or [None] * len(changes), strict=True)):
+        db.add(DesignChange(change_set_id=cs.id, origin_candidate_id=origin, project_id=design.project_id, design_id=design.id,
+                            revision_id=revision.id, ordinal=i, kind=ch.kind.value, target=ch.target.model_dump(), before=ch.before,
                             after=ch.after, reason=ch.reason, source=ch.source, finding_ids=ch.finding_ids, exportable=True))  # fmt: skip
-    activity.record(db, CHANGE_SET_CREATED, actor_id=ctx.user.id, client=client, project_id=project.id, target_type="change_set",
-                    target_id=cs.id, details={"changes": len(collected), "revision": revision.revision_number})  # fmt: skip
+    activity.record(db, CHANGE_SET_CREATED, actor_id=ctx.user.id, client=client, project_id=design.project_id, target_type="change_set",
+                    target_id=cs.id, details={"changes": len(changes), "revision": revision.revision_number})  # fmt: skip
     return cs
 
 
@@ -264,6 +256,8 @@ def remove_change(db: Session, cs: ChangeSet, change_id: uuid.UUID) -> None:
     if row is None or row.change_set_id != cs.id:
         raise not_found("Change")
     db.delete(row)
+    # The set no longer holds everything the Studio draft does, so applying it must not remove the draft.
+    db.execute(update(DesignDraft).where(DesignDraft.change_set_id == cs.id).values(change_set_id=None))
 
 
 def discard(db: Session, ctx: AuthContext, cs: ChangeSet, client: ClientInfo) -> None:
@@ -447,6 +441,7 @@ def process_export(
 def _finish(db: Session, cs: ChangeSet, run: AnalysisRun, rev: DesignRevision) -> None:
     for r in changes_of(db, cs):
         r.status, r.status_reason = ChangeStatus.APPLIED, None
+    db.execute(delete(DesignDraft).where(DesignDraft.change_set_id == cs.id))  # what it held is in the new revision
     now = utcnow()
     cs.status, cs.applied_at = ChangeSetStatus.APPLIED, now
     design = db.get(Design, cs.design_id)

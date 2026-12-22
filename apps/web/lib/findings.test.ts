@@ -29,5 +29,16 @@ describe("finding helpers", () => {
     expect(describeChange("set_via_size", { diameter: 0.6, drill: 0.3 }, { diameter: 0.8, drill: 0.4 })).toBe("⌀0.6/0.3 → ⌀0.8/0.4 mm");
     expect(describeChange("set_outline_rect", {}, { min_x: 0, min_y: 0, max_x: 30, max_y: 20 })).toBe("30 × 20 mm");
     expect(describeChange("rotate_component", { rotation: 0 }, { rotation: 90 })).toBe("0° → 90°");
+    expect(describeChange("move_component", { x: 150.02, y: 5 }, { x: 150.03, y: 5 })).toBe("(150.02, 5) → (150.03, 5) mm");
+  });
+
+  it("describes what was edited in Studio", () => {
+    const before = { x: 5, locked: false, value: "10k", properties: { MPN: null }, pad_nets: { "0": "GND" } };
+    const after = { x: 9, locked: true, value: "4k7", properties: { MPN: "RC0603" }, pad_nets: { "0": null } };
+    expect(describeChange("edit_component", before, after)).toBe("x 5 → 9 · locked no → yes · value 10k → 4k7 · MPN none → RC0603 · pad 1 GND → none");
+    expect(describeChange("edit_component", { side: "top", flags: { dnp: false } }, { side: "bottom", flags: { dnp: true } })).toBe("side top → bottom · dnp no → yes");
+    expect(describeChange("set_track_ends", { start: { x: 5, y: 5 } }, { start: { x: 6, y: 5.5 } })).toBe("start (5, 5) → (6, 5.5)");
+    expect(describeChange("add_component", {}, { copy_of: "u1", x: 8, y: 12, side: "bottom" })).toBe("at (8, 12) mm, back");
+    expect(describeChange("remove_component", { x: 8, y: 12 }, {})).toBe("was at (8, 12) mm");
   });
 });

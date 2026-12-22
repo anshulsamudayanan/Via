@@ -203,13 +203,24 @@ See docs/CHANGE_MANAGEMENT.md.
 | GET | `/designs/{design_id}/change-sets` | viewer | History, newest first |
 | GET | `/designs/{design_id}/lineage` | viewer | Revisions with `parent_revision_id` and producing `change_set_id` |
 | GET | `/designs/{design_id}/compare?base=&head=` | viewer | Object counts and findings diff (introduced/resolved/persisting) of two revisions |
-| GET | `/change-sets/{change_set_id}` | viewer | Set with its changes and their status |
+| GET | `/change-sets/{change_set_id}` | viewer | Set with its changes and their status; `?include_changes=false` leaves the changes out, for polling. Lists hold the first 200 changes per set; `change_count` is the total |
 | GET | `/change-sets/{change_set_id}/preview` | viewer | Simulated metrics before/after |
 | DELETE | `/change-sets/{change_set_id}/changes/{change_id}` | editor | Undo one change (draft/failed only; `409 change_set_locked`) |
 | DELETE | `/change-sets/{change_set_id}` | editor | Discard a draft |
 | POST | `/change-sets/{change_set_id}/apply` | editor | 202; background export; `409 base_not_current`; rate limited with analyses |
 | POST | `/change-sets/{change_set_id}/rollback` | editor | Base becomes current again; `409 not_applied / not_current` |
 | GET | `/change-sets/{change_set_id}/download` | viewer | The patched file; `409 not_exported` |
+
+### Studio drafts (Stage 5, Milestone 5.2)
+Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else can read it. See
+[CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts).
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/designs/{design_id}/draft?revision_id=` | viewer | `{version, cursor, transactions[{label, changes[{kind, target, after}], created_at}], save, others[]}`; empty, with `version: null`, when there is none. `save` is the last attempt to save while it runs or after it failed; `others` are your drafts on other revisions |
+| PATCH | `/designs/{design_id}/draft` | editor | `{revision_id, version, next_version, keep, append[{label, changes[]}], cursor}` → `{version}`. Keeps the first `keep` transactions, adds `append`, puts `cursor` in effect. Repeating a request is harmless. `409 draft_conflict / save_in_progress / project_archived`, `422 validation_error / invalid_draft / draft_full` |
+| DELETE | `/designs/{design_id}/draft?revision_id=` | editor | Discard; `409 save_in_progress` |
+| POST | `/designs/{design_id}/draft/save` | editor | `{revision_id, version}` → 202 with the change set (without its changes). `409 draft_conflict / base_not_current / save_in_progress / apply_in_progress`, `422 invalid_change / empty_change_set`; rate limited with analyses |
 
 ### Test coverage
 Every route is exercised by `tests/integration/test_security_regression.py` (authentication,

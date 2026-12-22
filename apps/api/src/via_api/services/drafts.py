@@ -1,0 +1,197 @@
+"""Unsaved Studio edits, kept on the server so that a closed tab or a crash loses nothing.
+
+A draft is a list of transactions (what one action changed, as absolute values) and a cursor: undo and
+redo only move the cursor. Saving merges the transactions in effect into one change set, which is applied
+like any other (``services/changes.py``): the original file is patched and verified, and becomes the next
+revision. A draft belongs to one user and one revision; nobody else can see it.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections import Counter
+from typing import Any
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+from via_opt import Change, ChangeKind, collapse, without_noops
+
+from via_api.errors import APIError
+from via_api.models import ChangeSet, Design, DesignChange, DesignDraft, DesignRevision, DraftTransaction
+from via_api.models.enums import ChangeSetStatus, ChangeStatus, ProjectRole
+from via_api.services import access
+from via_api.services import changes as changes_svc
+from via_api.services import designs as design_svc
+from via_api.services.activity import ClientInfo
+from via_api.services.analysis import _load_design
+from via_api.services.auth import AuthContext
+from via_api.storage import StorageBackend
+
+MAX_TRANSACTIONS = 2_000
+#: Changes in all transactions of a draft together (each is a few hundred bytes).
+MAX_DRAFT_CHANGES = 50_000
+
+
+def as_change(edit: dict[str, Any]) -> Change:
+    """A stored edit (kind, target, after) as the engine's change; raises ``ValueError`` when it isn't valid."""
+    return Change.model_validate({**edit, "before": {}, "reason": "Edited in Studio", "source": "user"})
+
+
+def find(db: Session, user_id: uuid.UUID, revision_id: uuid.UUID, *, lock: bool = False) -> DesignDraft | None:
+    query = select(DesignDraft).where(DesignDraft.user_id == user_id, DesignDraft.base_revision_id == revision_id)
+    return db.scalar(query.with_for_update() if lock else query)
+
+
+def transactions(db: Session, draft: DesignDraft) -> list[DraftTransaction]:
+    query = select(DraftTransaction).where(DraftTransaction.draft_id == draft.id).order_by(DraftTransaction.ordinal)
+    return list(db.scalars(query))
+
+
+def others(db: Session, user_id: uuid.UUID, design_id: uuid.UUID, revision_id: uuid.UUID) -> list[dict[str, Any]]:
+    """The user's drafts on other revisions of this design, e.g. one that was current when they started."""
+    rows = db.execute(
+        select(DesignDraft, DesignRevision.revision_number)
+        .join(DesignRevision, DesignRevision.id == DesignDraft.base_revision_id)
+        .where(DesignDraft.user_id == user_id, DesignDraft.design_id == design_id, DesignDraft.cursor > 0,
+               DesignDraft.base_revision_id != revision_id)
+        .order_by(DesignRevision.revision_number.desc())
+    )  # fmt: skip
+    return [{"revision_id": d.base_revision_id, "revision_number": n, "edits": d.cursor, "updated_at": d.updated_at}
+            for d, n in rows]  # fmt: skip
+
+
+def last_save(db: Session, draft: DesignDraft) -> dict[str, Any] | None:
+    cs = db.get(ChangeSet, draft.change_set_id) if draft.change_set_id else None
+    if cs is None:
+        return None
+    refused = db.scalars(
+        select(DesignChange).where(DesignChange.change_set_id == cs.id, DesignChange.status == ChangeStatus.REFUSED)
+        .order_by(DesignChange.ordinal).limit(100)
+    )  # fmt: skip
+    return {
+        "change_set_id": cs.id,
+        "status": cs.status.value,
+        "error_code": cs.error_code,
+        "error_message": cs.error_message,
+        "refused": [{"target": r.target, "reason": r.status_reason or ""} for r in refused],
+    }
+
+
+def _open(
+    db: Session, ctx: AuthContext, design_id: uuid.UUID, revision_id: uuid.UUID
+) -> tuple[Design, DesignRevision, DesignDraft | None]:
+    """The caller's draft, locked for writing, after checking that they may edit this design now."""
+    design, project, _ = design_svc.get_design(db, ctx.user.id, design_id, ProjectRole.EDITOR, action="edit designs")
+    access.ensure_active(project)
+    revision = design_svc.resolve_parsed_revision(db, design, revision_id)
+    draft = find(db, ctx.user.id, revision.id, lock=True)
+    if draft is not None and draft.change_set_id is not None:
+        cs = db.get(ChangeSet, draft.change_set_id)
+        if cs is not None and cs.status == ChangeSetStatus.APPLYING:
+            raise APIError(409, "save_in_progress", "These edits are being saved. Wait for that to finish.")
+    return design, revision, draft
+
+
+def _conflict() -> APIError:
+    message = "This board has been edited in another tab or window. Reload to continue from there."
+    return APIError(409, "draft_conflict", message)
+
+
+def update(
+    db: Session,
+    ctx: AuthContext,
+    design_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    *,
+    version: uuid.UUID | None,
+    next_version: uuid.UUID,
+    keep: int,
+    append: list[tuple[str, list[dict[str, Any]]]],
+    cursor: int,
+) -> DesignDraft:
+    """Keep the first ``keep`` transactions, add ``append`` behind them, and put ``cursor`` of them in effect.
+
+    ``version`` is the state the caller started from and ``next_version`` names the new one, so a request
+    that is repeated because its answer got lost changes nothing."""
+    design, revision, draft = _open(db, ctx, design_id, revision_id)
+    if draft is not None and draft.version == next_version:
+        return draft
+    if (draft.version if draft is not None else None) != version:
+        raise _conflict()
+    kept, held = 0, 0
+    if draft is not None:
+        size = func.coalesce(func.sum(func.jsonb_array_length(DraftTransaction.changes)), 0)
+        stored = select(func.count(), size).where(
+            DraftTransaction.draft_id == draft.id, DraftTransaction.ordinal < keep
+        )
+        kept, held = db.execute(stored).one()
+    if kept != keep or cursor > keep + len(append):
+        raise APIError(422, "invalid_draft", "The edit history doesn't add up.")
+    if keep + len(append) > MAX_TRANSACTIONS or held + sum(len(c) for _, c in append) > MAX_DRAFT_CHANGES:
+        raise APIError(422, "draft_full", "This is as much as VIA keeps unsaved. Save the board to go on.")
+    if draft is None:
+        draft = DesignDraft(project_id=design.project_id, design_id=design.id, base_revision_id=revision.id,
+                            user_id=ctx.user.id, version=next_version, cursor=0)  # fmt: skip
+        db.add(draft)
+        try:
+            db.flush()
+        except IntegrityError:  # another tab created it a moment ago
+            db.rollback()
+            raise _conflict() from None
+    db.execute(delete(DraftTransaction).where(DraftTransaction.draft_id == draft.id, DraftTransaction.ordinal >= keep))
+    db.add_all(
+        DraftTransaction(draft_id=draft.id, ordinal=i, label=label, changes=made)
+        for i, (label, made) in enumerate(append, start=keep)
+    )
+    draft.version, draft.cursor = next_version, cursor
+    db.flush()
+    return draft
+
+
+def discard(db: Session, ctx: AuthContext, design_id: uuid.UUID, revision_id: uuid.UUID) -> None:
+    _, _, draft = _open(db, ctx, design_id, revision_id)
+    if draft is not None:
+        db.delete(draft)
+
+
+def save(
+    db: Session,
+    storage: StorageBackend,
+    ctx: AuthContext,
+    design_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    version: uuid.UUID | None,
+    client: ClientInfo,
+) -> ChangeSet:
+    """A change set with the net effect of the draft, ready to be applied."""
+    design, revision, draft = _open(db, ctx, design_id, revision_id)
+    if draft is None or draft.version != version:
+        raise _conflict()
+    if design.current_revision_id != revision.id:
+        raise APIError(409, "base_not_current", "The design has a newer revision than the one you edited.")
+    made = [as_change(c) for t in transactions(db, draft)[: draft.cursor] for c in t.changes]
+    try:
+        net = collapse(made)
+    except ValueError as exc:
+        raise APIError(422, "invalid_change", f"{exc}.") from None
+    net = without_noops(changes_svc.check(_load_design(db, storage, revision), net))
+    if not net:
+        raise APIError(422, "empty_change_set", "There is nothing to save: the board is as it was.")
+    failed = db.get(ChangeSet, draft.change_set_id) if draft.change_set_id else None
+    if failed is not None and failed.status == ChangeSetStatus.FAILED:
+        db.delete(failed)  # the attempt this one replaces; the activity log keeps the record
+    cs = changes_svc.store(db, ctx, design, revision, summary(net), net, None, client)
+    draft.change_set_id = cs.id
+    return cs
+
+
+def summary(changes: list[Change]) -> str:
+    """What the history calls a save, e.g. "Studio: 3 parts edited, 1 part added, 2 tracks edited"."""
+    words = {
+        ChangeKind.EDIT_COMPONENT: ("part", "edited"), ChangeKind.ADD_COMPONENT: ("part", "added"),
+        ChangeKind.REMOVE_COMPONENT: ("part", "removed"), ChangeKind.SET_TRACK_ENDS: ("track", "edited"),
+        ChangeKind.MOVE_VIA: ("via", "moved"),
+    }  # fmt: skip
+    counts = Counter(words.get(ch.kind, ("object", "changed")) for ch in changes)
+    return "Studio: " + ", ".join(f"{n} {noun}{'' if n == 1 else 's'} {verb}" for (noun, verb), n in counts.items())
