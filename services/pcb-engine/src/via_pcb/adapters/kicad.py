@@ -50,6 +50,7 @@ from via_pcb.models import (
     Via,
     Zone,
 )
+from via_pcb.outline import board_outline, bounding_box
 from via_pcb.parser import SExpr, SExprParseError, parse_sexpr
 
 MIN_TESTED_VERSION = 20171130  # KiCad 5.0
@@ -657,39 +658,12 @@ class KiCadAdapter(PCBAdapter):
         )
 
     def _outline(self, graphics: list[Graphic], ctx: _Context) -> BoardOutline:
+        outline, open_chains = board_outline(graphics)
         if not graphics:
             ctx.warn("missing_outline", "No board outline found on Edge.Cuts")
-            return BoardOutline()
-        edges: list[geo.OutlineEdge] = []
-        bbox = geo.BBox()
-        for g in graphics:
-            p = [(pt.x, pt.y) for pt in g.points]
-            if g.kind == "line":
-                edges.append(geo.OutlineEdge(p))
-            elif g.kind == "arc":
-                edges.append(geo.OutlineEdge(geo.sample_arc(p[0], p[1], p[2])))
-            elif g.kind == "circle":
-                edges.append(geo.OutlineEdge(geo.sample_circle(p[0], geo.distance(p[0], p[1])), closed=True))
-            elif g.kind == "rect":
-                (x1, y1), (x2, y2) = p
-                edges.append(geo.OutlineEdge([(x1, y1), (x2, y1), (x2, y2), (x1, y2)], closed=True))
-            elif g.kind == "polygon":
-                edges.append(geo.OutlineEdge(p, closed=True))
-        for e in edges:
-            bbox.extend(e.points)
-        result = geo.assemble_outline(edges)
-        if not result.closed:
-            ctx.warn(
-                "open_outline",
-                f"Board outline is not closed ({result.open_chains} open chain(s)); area not computed",
-            )
-        area = result.area if result.closed else None
-        return BoardOutline(
-            graphics=graphics,
-            closed=result.closed,
-            bbox=_bbox(bbox),
-            area=round(area, 6) if area is not None else None,
-        )
+        elif not outline.closed:
+            ctx.warn("open_outline", f"Board outline is not closed ({open_chains} open chain(s)); area not computed")
+        return outline
 
     def _stackup(self, root: SExpr, ctx: _Context) -> Stackup | None:
         setup = root.child("setup")
@@ -761,7 +735,7 @@ class KiCadAdapter(PCBAdapter):
             bbox.add((v.position.x, v.position.y), v.diameter / 2)
         for g in graphics:
             bbox.extend((p.x, p.y) for p in g.points)
-        return _bbox(bbox)
+        return bounding_box(bbox)
 
     def _stats(self, ctx, nets, components, tracks, vias, zones, outline, constraints):
         per_net: dict[str, NetStat] = {n.name: NetStat(name=n.name) for n in nets}
@@ -924,11 +898,3 @@ def _poly_points(pts: SExpr | None) -> list[geo.Vec]:
                 seg = geo.sample_arc(s, m, e)
                 out.extend(seg[1:] if out and out[-1] == s else seg)
     return out
-
-
-def _bbox(b: geo.BBox) -> BoundingBox | None:
-    if b.empty:
-        return None
-    return BoundingBox(
-        min_x=round(b.min_x, 6), min_y=round(b.min_y, 6), max_x=round(b.max_x, 6), max_y=round(b.max_y, 6)
-    )

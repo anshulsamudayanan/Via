@@ -29,7 +29,8 @@ from pydantic import (
 
 from via_pcb import geometry as geo
 from via_pcb.footprint_edit import V6, V8_DNP, LayerFlip, is_editable_field
-from via_pcb.models import BoundingBox, Component, Graphic, Pad, PadType, PCBDesign, Point, Side
+from via_pcb.models import Component, Graphic, Pad, PadType, PCBDesign, Point, Side
+from via_pcb.outline import board_outline
 
 
 class ChangeKind(StrEnum):
@@ -436,6 +437,19 @@ def _count_parts(d: PCBDesign) -> None:
     )
 
 
+def _edges(components: list[Component]) -> list[Graphic]:
+    """What footprints draw of the board outline: slots, or the edge under a connector."""
+    return [g for c in components for g in c.graphics if g.layer == "Edge.Cuts"]
+
+
+def _set_outline(d: PCBDesign, graphics: list[Graphic]) -> None:
+    d.outline, _ = board_outline(graphics)
+    bb = d.outline.bbox
+    d.stats.board_width = round(bb.max_x - bb.min_x, 4) if bb else None
+    d.stats.board_height = round(bb.max_y - bb.min_y, 4) if bb else None
+    d.stats.board_area = d.outline.area
+
+
 def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCBDesign:
     """A copy of ``design`` with ``changes`` applied (moves carry pads and graphics along).
 
@@ -443,6 +457,7 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
     export verification on very large boards)."""
     out = design.model_copy(deep=True) if copy else design
     comps = {c.id: c for c in out.components if c.id}
+    part_edges = _edges(out.components)
     tracks = {t.id: t for t in out.tracks if t.id}
     vias = {v.id: v for v in out.vias if v.id}
     flip = LayerFlip(out.layers)
@@ -473,16 +488,14 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
         elif ch.kind == ChangeKind.SET_OUTLINE_RECT:
             x1, y1, x2, y2 = (float(a[k]) for k in ("min_x", "min_y", "max_x", "max_y"))
             g = Graphic(kind="rect", layer="Edge.Cuts", width=0.05, points=[Point(x=x1, y=y1), Point(x=x2, y=y2)])
-            out.outline.graphics = [g]
-            out.outline.closed = True
-            out.outline.bbox = BoundingBox(min_x=x1, min_y=y1, max_x=x2, max_y=y2)
-            out.outline.area = round((x2 - x1) * (y2 - y1), 6)
-            out.stats.board_width, out.stats.board_height = round(x2 - x1, 6), round(y2 - y1, 6)
-            out.stats.board_area = out.outline.area
+            _set_outline(out, [g, *part_edges])
         else:
             raise UnsupportedChange(f"{ch.kind} can't be applied automatically")
     if gone:
         out.components = [c for c in out.components if c.id not in gone]
+    if part_edges or _edges(out.components):  # the outline's own drawings come first, then those of the parts
+        own = out.outline.graphics[: len(out.outline.graphics) - len(part_edges)]
+        _set_outline(out, own + _edges(out.components))
     if gone or any(ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.EDIT_COMPONENT) for ch in changes):
         _count_parts(out)
     return out

@@ -17,9 +17,10 @@ import uuid
 from pathlib import Path
 
 import pytest
-from via_opt.changes import Change, ChangeKind, Target, collapse, resolve, takes_net, without_noops
+from via_opt.changes import Change, ChangeKind, Target, apply, collapse, resolve, takes_net, without_noops
 from via_opt.export import export_changes
 
+from tests.engineering.synthetic import Board
 from via_pcb.adapters.kicad import KiCadAdapter
 from via_pcb.models import Component, PCBDesign, Side
 from via_pcb.parser import SExpr, parse_sexpr
@@ -116,6 +117,26 @@ def test_moving_a_part_carries_its_keep_outs_and_glyph_cache():
     cached = [text_of(footprint(b, "J1"), "Reference").child("render_cache") for b in (EVERYTHING, out)]
     first = [[float(v) for v in c.child("polygon").child("pts").child("xy").atoms()] for c in cached]  # type: ignore[union-attr]
     assert first[1] == pytest.approx([first[0][0] + 1, first[0][1]])
+
+
+def test_a_part_that_draws_board_edge_takes_it_along():
+    """A 40 x 30 board from (0, 0), and J1 at (5, 5) whose footprint cuts a slot of 2 x 1 mm around itself."""
+    b = Board().footprint("J1", 5, 5, [{}])
+    slot = '(fp_rect (start -1 -0.5) (end 1 0.5) (stroke (width 0.05) (type solid)) (fill none) (layer "Edge.Cuts"))'
+    data = b.text().replace('(property "Reference" "J1"', slot + '\n  (property "Reference" "J1"').encode()
+    d = parse(data)
+    assert d.outline.area == 40 * 30 - 2 * 1
+    # As the API loads it: from JSON, where the outline's drawings are copies of the footprint's.
+    loaded = PCBDesign.model_validate_json(d.model_dump_json())
+    for ch, max_x, slots in [
+        (edit(part(d, "J1"), x=40.0), 41, [(39, 4.5), (41, 5.5)]),
+        (edit(part(d, "J1"), x=40.0, rotation=90.0), 40.5, [(39.5, 6), (39.5, 4), (40.5, 4), (40.5, 6)]),
+        (change(ChangeKind.REMOVE_COMPONENT, part(d, "J1").id, {}), 40, None),
+    ]:
+        saved = parse(export(data, ch))
+        assert saved.outline.bbox.max_x == max_x
+        assert [[(p.x, p.y) for p in g.points] for g in saved.outline.graphics[1:]] == ([slots] if slots else [])
+        assert apply(loaded, [ch]).outline == saved.outline
 
 
 def test_turning_a_part_by_90_degrees():
