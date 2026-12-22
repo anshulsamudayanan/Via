@@ -10,6 +10,7 @@ import fixture from "@/test/fixtures/reference-board.json";
 import { boardInfo, sourceObject } from "./board-info";
 import { type PointerInput, StudioController } from "./controller";
 import { boardMessages } from "./messages";
+import { drawSelection } from "./overlay";
 import { DEFAULT_PREFS, loadPanels, loadPrefs, savePanels, savePrefs } from "./preferences";
 import { buildScene, KIND_NAMES } from "./scene";
 
@@ -290,6 +291,21 @@ describe("drawing options", () => {
     expect(alphas.at(-1)).toBe(0.85); // B.Cu, on top
     expect(alphas).toContain(0.2125); // F.Cu, 0.85 dimmed to a quarter
     expect(alphas).toContain(0.9); // Edge.Cuts, undimmed
+  });
+
+  it("outlines a selected part's pads, or tints them when they are only a few pixels wide", () => {
+    const last = (scale: number) => {
+      const calls: string[] = [];
+      const ctx = new Proxy({ globalAlpha: 1, canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
+        get: (t, k: string) => (k in t ? t[k] : () => (k === "fill" || k === "stroke" ? calls.push(`${k} ${String(t.globalAlpha)}`) : undefined)),
+        set: (t, k: string, v) => ((t[k] = v), true),
+      }) as unknown as CanvasRenderingContext2D;
+      drawSelection(ctx, c.scene, [find("component:R1")], [find("pad:R1.1"), find("pad:R1.2")], { viewport: { scale, tx: 0, ty: 0 }, dpr: 1, theme: "dark" });
+      return calls.at(-1);
+    };
+    // R1's pads are 0.8 mm wide: 8 px at 10 px/mm, 4 px at 5 px/mm.
+    expect(last(10)).toBe("stroke 1");
+    expect(last(5)).toBe("fill 0.4");
   });
 });
 

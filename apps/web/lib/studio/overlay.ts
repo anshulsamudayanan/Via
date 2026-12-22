@@ -14,6 +14,8 @@ interface GroupPaths {
   fills: Path2D;
   strokes: Map<number, Path2D>;
   boxes: Path2D;
+  /** Shortest side of any object's bounding box, in mm. */
+  narrowest: number;
 }
 
 export function traceObjects(s: Scene, items: readonly number[]): GroupPaths {
@@ -26,7 +28,10 @@ export function traceObjects(s: Scene, items: readonly number[]): GroupPaths {
     return p;
   };
   const g = s.geom;
+  const b = s.bounds;
+  let narrowest = Infinity;
   for (const i of items) {
+    narrowest = Math.min(narrowest, b[4 * i + 2]! - b[4 * i]!, b[4 * i + 3]! - b[4 * i + 1]!);
     const a = s.geomStart[i]!;
     const z = s.geomStart[i + 1]!;
     switch (s.shape[i]) {
@@ -65,7 +70,7 @@ export function traceObjects(s: Scene, items: readonly number[]): GroupPaths {
         fills.closePath();
     }
   }
-  return { fills, strokes, boxes };
+  return { fills, strokes, boxes, narrowest };
 }
 
 const cache = new WeakMap<readonly number[], GroupPaths>();
@@ -122,7 +127,10 @@ export function drawNet(ctx: CanvasRenderingContext2D, s: Scene, items: readonly
   solid(ctx, pathsOf(s, items), VIEWER_COLORS[theme].highlight, 0.85, 1 / vp.scale);
 }
 
-/** `pads`: the selected components' pads, outlined so the part reads as selected. */
+/** Pads narrower than this on screen would vanish under an outline. */
+const MIN_OUTLINED_PX = 6;
+
+/** `pads`: the selected components' pads, outlined (or tinted when tiny) so the part reads as selected. */
 export function drawSelection(ctx: CanvasRenderingContext2D, s: Scene, items: readonly number[], pads: readonly number[], frame: Frame): void {
   const px = begin(ctx, frame);
   if (!items.length) return;
@@ -131,10 +139,17 @@ export function drawSelection(ctx: CanvasRenderingContext2D, s: Scene, items: re
   solid(ctx, pathsOf(s, items), colors.selection, 0.5, px);
   ctx.fillStyle = colors.selectionFill;
   ctx.fill(pathsOf(s, items).boxes);
-  if (pads.length) {
+  if (!pads.length) return;
+  const { fills, narrowest } = pathsOf(s, pads);
+  if (narrowest >= MIN_OUTLINED_PX * px) {
     ctx.strokeStyle = colors.selection;
     ctx.lineWidth = 1.25 * px;
-    ctx.stroke(pathsOf(s, pads).fills);
+    ctx.stroke(fills);
+  } else {
+    ctx.fillStyle = colors.selection;
+    ctx.globalAlpha = 0.4;
+    ctx.fill(fills, "nonzero");
+    ctx.globalAlpha = 1;
   }
 }
 
