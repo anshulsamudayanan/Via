@@ -28,6 +28,8 @@ test("another user can't see a private project, its designs or its files", async
   await expect(stranger.getByText(/not found/i).first()).toBeVisible();
   await stranger.goto(`${designUrl}/viewer`);
   await expect(stranger.getByText(/not found/i).first()).toBeVisible();
+  await stranger.goto(`${designUrl}/studio`);
+  await expect(stranger.getByText("Design not found")).toBeVisible();
 
   // Every read endpoint works for the owner and answers 404 to the stranger, with the stranger's real session.
   const [firstFile] = (await (await owner.request.get(`/api/v1/files?project_id=${projectId}`)).json()) as { id: string }[];

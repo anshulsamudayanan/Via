@@ -3,10 +3,11 @@ import { expect, test } from "@playwright/test";
 import { chooseFile, createProject, REFERENCE_BOARD, register, uniqueEmail } from "./helpers";
 
 /**
- * VIA Studio on a real parsed board, in a real browser: the canvas, picking, box selection, nets, the object
- * menu and access control. Positions come from the board file (R1 at 110, 110; the board is 50 x 30 mm).
+ * VIA Studio on a real parsed board, in a real browser: the canvas, picking, box selection, nets and the object
+ * menu. Positions come from the board file (R1 at 110, 110; the board is 50 x 30 mm). isolation.spec.ts checks
+ * that other people can't open it.
  */
-test("studio opens a parsed board, selects objects, traces a net and stays private", async ({ page, browser }) => {
+test("studio opens a parsed board, selects objects and traces a net", async ({ page }) => {
   await register(page, "Studio Engineer", uniqueEmail("studio"));
   const projectUrl = await createProject(page, "Studio e2e");
   await chooseFile(page, projectUrl, REFERENCE_BOARD);
@@ -61,12 +62,4 @@ test("studio opens a parsed board, selects objects, traces a net and stays priva
 
   // Editing doesn't exist yet, and says so.
   await expect(page.getByRole("button", { name: "Save (not available yet)" })).toBeVisible();
-
-  // Someone else can't open it by its address.
-  const other = await browser.newContext();
-  const stranger = await other.newPage();
-  await register(stranger, "Stranger", uniqueEmail("stranger"));
-  await stranger.goto(page.url());
-  await expect(stranger.getByText("Design not found")).toBeVisible();
-  await other.close();
 });

@@ -28,6 +28,10 @@ export function idAfter(url: string, segment: string): string {
   return match[1];
 }
 
+/**
+ * Sign-up is limited to 10 an hour per address, also in CI, and the suite uses all 10: a new test has to share
+ * an account with an existing one. Past the limit this waits for the dashboard until the test times out.
+ */
 export async function register(page: Page, name: string, email: string): Promise<void> {
   await page.goto("/register");
   await page.getByLabel("Name").fill(name);

@@ -35,6 +35,7 @@ cd apps/api && alembic revision --autogenerate -m "..."   # review by hand; `ale
 ## Tests
 - Engineering fixtures need documented provenance and licence (`tests/engineering/fixtures/README.md`). Expected values are derived by hand, not copied from parser output.
 - Studio's `real-boards.test.ts` runs when the real boards are fetched and `.venv` exists, and is skipped otherwise. CI sets `VIA_REQUIRE_REAL_BOARDS=1`, so there it can't be skipped.
+- The browser tests register 10 accounts, which is the API's hourly sign-up limit per address (on in CI). Add checks to an existing test or share its account; don't add an 11th or relax the limit.
 - A checkpoint is done only when lint, types and tests pass.
 - New API routes are picked up by `tests/integration/test_security_regression.py`: public routes go in `PUBLIC`, query-scoped ones in `QUERY_SCOPED`, write bodies in `BODIES`, other required query parameters in `QUERY`; new id path parameters go in `ID_PARAMS` (and the `world` fixture).
 - Analysis checks: follow docs/FINDINGS_SYSTEM.md "Adding a check". Honest `source`/`verification`, evidence measured not invented, hand-derived tests including a clean case, bump the check `version` on logic changes.
