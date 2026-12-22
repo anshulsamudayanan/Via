@@ -159,7 +159,7 @@ def connectivity(ctx: AnalysisContext) -> tuple[_UnionFind, set[str]]:
 
 class CopperIslandsCheck(Check):
     id = "copper_islands"
-    version = "1.0.0"
+    version = "1.0.1"
     category = Category.CONNECTIVITY
     title = "Unrouted connections"
     description = (

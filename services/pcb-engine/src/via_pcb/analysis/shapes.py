@@ -201,9 +201,16 @@ def _rect(cx: float, cy: float, w: float, h: float, angle: float) -> tuple[Vec, 
     return tuple(geo.to_board(c, (cx, cy), angle) for c in corners)
 
 
+def copper_centre(pad: Pad) -> Vec:
+    """The middle of a pad's copper. KiCad's drill offset moves the copper, along the pad's own axes; the
+    hole stays at the pad's position (``PAD::ShapePos``)."""
+    at, offset = (pad.position.x, pad.position.y), pad.drill.offset if pad.drill else None
+    return geo.to_board((offset.x, offset.y), at, pad.rotation) if offset else at
+
+
 def pad_core(pad: Pad) -> tuple[tuple[Vec, ...], float, bool]:
     """(core, radius, approximate?) of a pad's copper outline."""
-    cx, cy = pad.position.x, pad.position.y
+    cx, cy = copper_centre(pad)
     w, h = pad.size.x, pad.size.y
     shape = pad.shape
     if shape == "circle":
@@ -298,8 +305,7 @@ def holes(design: PCBDesign) -> list[Hole]:
         for p in c.pads:
             if p.drill is None or p.drill.diameter <= 0:
                 continue
-            cx = p.position.x + (p.drill.offset.x if p.drill.offset else 0.0)
-            cy = p.position.y + (p.drill.offset.y if p.drill.offset else 0.0)
+            cx, cy = p.position.x, p.position.y
             d = p.drill.diameter
             core: tuple[Vec, ...] = ((cx, cy),)
             radius = d / 2

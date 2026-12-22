@@ -14,12 +14,13 @@ from via_pcb.analysis.shapes import (
     arc_chords,
     core_distance,
     distance,
+    holes,
     pad_core,
     point_in_polygon,
     segment_segment_distance,
     via_layers,
 )
-from via_pcb.models import Pad, PadType, Point, Via
+from via_pcb.models import Component, Drill, Pad, PadType, PCBDesign, Point, Via
 
 OWNER = Owner("track", "t", "t")
 
@@ -107,6 +108,17 @@ def test_oval_is_a_stadium():
         )
     )
     assert r == 0.5 and sorted(core) == [(0.0, -1.0), (0.0, 1.0)]
+
+
+def test_a_drill_offset_moves_the_copper_not_the_hole():
+    """KiCad's PAD::ShapePos: at 90 degrees the offset (0.5, 0.1) points to (0.1, -0.5) on the board."""
+    drill = Drill(diameter=0.8, offset=Point(x=0.5, y=0.1))
+    pad = Pad(number="1", type=PadType.THROUGH_HOLE, shape="circle", position=Point(x=10, y=20), rotation=90,
+              size=Point(x=2, y=2), layers=["F.Cu", "B.Cu"], drill=drill)  # fmt: skip
+    assert pad_core(pad)[0][0] == pytest.approx((10.1, 19.5))
+    part = Component.model_construct(reference="J1", pads=[pad])
+    design = PCBDesign.model_construct(components=[part], vias=[])
+    assert [h.core for h in holes(design)] == [((10, 20),)]
 
 
 def test_unsupported_shapes_are_flagged():

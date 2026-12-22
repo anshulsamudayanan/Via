@@ -50,13 +50,17 @@ The exported file is the original upload with only the changed objects' text edi
 
 ## What can be exported
 
-The patcher is `services/pcb-engine/src/via_pcb/patch.py`.
+The patcher is `services/pcb-engine/src/via_pcb/patch.py`; footprints are handled by `footprint_edit.py`
+next to it. The values each kind accepts are declared in `via_opt.changes`.
 
 | Change | Edit made in the file |
 |---|---|
-| `move_component` | Footprint/module `(at x y [angle])`. The angle is kept; pads and graphics are relative, so they follow |
-| `rotate_component` | Footprint angle, plus every pad, `fp_text` and `property` angle. KiCad stores these as absolute angles |
+| `edit_component` | Any of: position, rotation, side, lock, reference, value, fields, the BOM / position file / DNP settings, pad nets. See [Editing footprints](#editing-footprints) |
+| `add_component` | A copy of a footprint that is on the board, behind the last one, in a state of its own. New identifiers throughout, and no link to a schematic symbol |
+| `remove_component` | The footprint's text goes, and its id from the board groups that listed it |
+| `move_component`, `rotate_component` | The position or the rotation alone (what VIA Optimize proposes) |
 | `set_track_width` | `(width w)` of the segment or arc |
+| `set_track_ends` | `(start x y)` and/or `(end x y)` of a straight track |
 | `move_via` | `(at x y)` of the via |
 | `set_via_size` | `(size d)` and `(drill h)`. KiCad 5 vias without a drill get an explicit one |
 | `set_outline_rect` | All top-level Edge.Cuts graphics are replaced by a rectangle in the file's own style: a copy of its first `gr_rect`, or four copies of its first `gr_line` (layer, width, stroke kept, fresh UUIDs or KiCad 5 tstamps). Refused when the outline includes footprint edges |
@@ -68,12 +72,52 @@ Numbers are written with up to 6 decimals, trailing zeros trimmed.
 
 For project archives, only the board member is replaced. Every other member keeps its bytes and order.
 
+## Editing footprints
+
+Moving a part is more than changing one coordinate. The rules below are KiCad's own, for its Move,
+Rotate and Flip commands:
+
+- Pads, texts and drawings are stored relative to the footprint and follow by themselves. Pad and text
+  *angles* are absolute and turn with the part. Keep-out zones inside a footprint and the glyph cache of
+  outline fonts are stored in board coordinates: keep-outs are carried point by point, the cache is
+  moved, or dropped after a turn (KiCad rebuilds it).
+- A flip mirrors the part about its own X axis: local Y changes sign, F.* and B.* layers swap, text is
+  mirrored on layers that have a side. Inner copper layers are counted from the other side, which is
+  what happens physically and what KiCad 8 does; KiCad 9.0 leaves inner layers alone.
+- Text marked "keep upright" that would end up upside down is turned by 180° and its justification
+  swapped, so it stays in place and readable.
+
+Refused with a reason, never approximated:
+
+- moving, turning or flipping a footprint that contains a dimension, a picture, a table or anything
+  VIA doesn't know;
+- flipping a footprint with pads that have a different shape per layer (KiCad 9 pad stacks), or with
+  drawings on a KiCad 9 user layer that is assigned to one board side;
+- fields and BOM settings on a KiCad 5 board, and "do not populate" before KiCad 8: the format has no
+  place for them;
+- fields the schematic or the library owns (`Footprint`, `Sheetname`, `ki_*`...);
+- a net on a pad without copper: KiCad drops it when it opens the file.
+
+VIA edits the board only. KiCad's *Update PCB from Schematic* would set a changed reference, value or
+net back to what the schematic says.
+
+### Checked against KiCad
+
+`scripts/kicad_compare.py` has KiCad perform the same operations with its own code, opens VIA's file in
+KiCad and compares the two: position, copper shape, text placement and justification, drawings,
+keep-outs, layers and nets, to within 3 nm. Over the fixture that holds every construct and the ten
+real boards (KiCad 5.1 to 9.0), 5,052 edits give 0 differences with KiCad 9.0.6. With `--open`, KiCad
+5.1.5, 6.0.2, 7.0.11 and 8.0.9 open VIA's edits of the boards made for them and read the same parts,
+pads and nets. The script needs Docker, so it is run by hand when `footprint_edit.py` changes, not in CI.
+
 ## Verification
 
 `via_opt.export.export_changes` parses the patched board again and compares it with
 `apply(original, changes)`:
 
-- every component position, rotation and pad position/rotation;
+- everything `edit_component` can set, for every component: position, rotation, side, lock, reference,
+  value, fields, settings, and each pad's position, angle, layers and net; plus the points and layers
+  of its drawings;
 - every track (width, ends, layer, net);
 - every via (position, diameter, drill, net);
 - outline bounding box and closure;
@@ -86,8 +130,9 @@ The tests:
 
 - An empty change set reproduces every test board byte for byte. These are the fixtures plus the real
   KiCad 5.1, 6, 7, 8 and 9 demo boards, up to 8.5 MB.
-- Move, rotate, width, via size and via move are applied to every real board and verified.
-- The line diff stays within the edited objects.
+- Every kind of change is applied to every real board and verified: in one go to all parts, plus
+  copies, a removal and a track end.
+- For moves and sizes, the line diff stays within the edited objects.
 
 ## Data
 
@@ -103,6 +148,5 @@ Migration `0008` adds:
 ## Not done
 
 - Exporting to formats other than KiCad.
-- Moving tracks attached to a moved part (moves of connected parts show up as DRC findings after the
-  follow-up analysis).
-- Zone refill (KiCad refills zones when the file is opened; VIA's DRC runs without refilling).
+- Zone refill: a pour keeps the fill it has in the file until it is refilled (press B in KiCad), so
+  after moving a part the pour around it is out of date. VIA's DRC runs without refilling.

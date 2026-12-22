@@ -253,7 +253,7 @@ class PadHoleCheck(_MfgCheck):
 
 class HoleSpacingCheck(_MfgCheck):
     id = "mfg_hole_spacing"
-    version = "1.0.0"
+    version = "1.0.1"
     title = "Hole-to-hole spacing vs fabrication profile"
     description = "Pairs of holes whose edges are closer than the profile minimum."
 
@@ -296,7 +296,7 @@ class HoleSpacingCheck(_MfgCheck):
 
 class CopperToEdgeCheck(_MfgCheck):
     id = "mfg_copper_to_edge"
-    version = "1.0.0"
+    version = "1.0.1"
     title = "Copper to board edge vs fabrication profile"
     description = "Pads, tracks and vias closer to the board outline than the profile minimum (zones excluded)."
 
@@ -341,7 +341,7 @@ class CopperToEdgeCheck(_MfgCheck):
 
 class CopperSpacingCheck(_MfgCheck):
     id = "mfg_copper_spacing"
-    version = "1.0.0"
+    version = "1.0.1"
     title = "Copper spacing vs fabrication profile"
     description = (
         "Copper of different nets closer than the profile's minimum clearance (pads, tracks and vias; "

@@ -12,7 +12,7 @@
 
 import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, Side } from "@via/types";
 
-import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, roundRectPolygon, stadiumPolygon } from "./geometry";
+import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, rotate, roundRectPolygon, stadiumPolygon } from "./geometry";
 
 export interface StrokeGroup {
   width: number;
@@ -112,7 +112,9 @@ interface LayerBuild {
 
 /** A pad's copper outline as VIA's model describes it (shared by drawing and picking). */
 export function padOutline(pad: Pad): { polygon?: number[]; circle?: Circle } {
-  const { x, y } = pad.position;
+  // KiCad's drill offset moves the copper, along the pad's own axes; the hole stays at the pad's position.
+  const [dx, dy] = rotate([pad.drill?.offset?.x ?? 0, pad.drill?.offset?.y ?? 0], pad.rotation);
+  const [x, y] = [pad.position.x + dx, pad.position.y + dy];
   const { x: w, y: h } = pad.size;
   // KiCad writes many round pads as an oval with equal sides.
   if (pad.shape === "circle" || (pad.shape === "oval" && Math.abs(w - h) < 1e-9)) return { circle: { x, y, r: w / 2, width: 0 } };
@@ -248,10 +250,9 @@ export function buildRenderModel(design: PCBDesign): RenderModel {
         if (circle) prims.padCircles.push(circle);
       }
       if (pad.drill && pad.drill.diameter > 0) {
-        const ox = pad.position.x + (pad.drill.offset?.x ?? 0);
-        const oy = pad.position.y + (pad.drill.offset?.y ?? 0);
-        if (pad.drill.slot_length) holes.polygons.push(stadiumPolygon(ox, oy, pad.drill.diameter, pad.drill.slot_length, pad.rotation));
-        else holes.circles.push({ x: ox, y: oy, r: pad.drill.diameter / 2, width: 0 });
+        const { x, y } = pad.position;
+        if (pad.drill.slot_length) holes.polygons.push(stadiumPolygon(x, y, pad.drill.diameter, pad.drill.slot_length, pad.rotation));
+        else holes.circles.push({ x, y, r: pad.drill.diameter / 2, width: 0 });
       }
     }
     for (const g of c.graphics) {

@@ -1,25 +1,45 @@
-"""Explicit design changes: the only way VIA Optimize (and later VIA Studio) proposes edits.
+"""Explicit design changes: the only way VIA Optimize and VIA Studio edit a design.
 
 A change names its target by stable id (and source UUID when known), records the value before and
 after, why, and where it came from. ``apply`` produces a *new* design; the original is never mutated.
 ``via_opt.export`` writes supported changes into the original file (see docs/CHANGE_MANAGEMENT.md).
+
+Studio edits are absolute: ``edit_component`` says what a component's state *is* afterwards, not by
+how much it moved. A draft can therefore be replayed, undone and merged (``collapse``) without drift.
 """
 
 from __future__ import annotations
 
+import unicodedata
+import uuid
+from collections import Counter
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+    ValidationError,
+    model_validator,
+)
 
 from via_pcb import geometry as geo
-from via_pcb.models import BoundingBox, Graphic, PCBDesign, Point
+from via_pcb.footprint_edit import V6, V8_DNP, LayerFlip, is_editable_field
+from via_pcb.models import BoundingBox, Component, Graphic, Pad, PadType, PCBDesign, Point, Side
 
 
 class ChangeKind(StrEnum):
     MOVE_COMPONENT = "move_component"  # after: {x, y}
     ROTATE_COMPONENT = "rotate_component"  # after: {rotation}
+    EDIT_COMPONENT = "edit_component"  # after: ComponentState
+    ADD_COMPONENT = "add_component"  # after: NewComponent; target.id is the new part's UUID
+    REMOVE_COMPONENT = "remove_component"  # after: {}
     SET_TRACK_WIDTH = "set_track_width"  # after: {width}
+    SET_TRACK_ENDS = "set_track_ends"  # after: TrackEnds
     MOVE_VIA = "move_via"  # after: {x, y}
     SET_VIA_SIZE = "set_via_size"  # after: {diameter, drill}
     SET_OUTLINE_RECT = "set_outline_rect"  # after: {min_x, min_y, max_x, max_y}
@@ -27,9 +47,89 @@ class ChangeKind(StrEnum):
 
 
 #: Kinds ``via_pcb.patch`` can write back into a KiCad file. Others need manual work in the EDA tool.
-EXPORTABLE = {
-    ChangeKind.MOVE_COMPONENT, ChangeKind.ROTATE_COMPONENT, ChangeKind.SET_TRACK_WIDTH, ChangeKind.MOVE_VIA,
-    ChangeKind.SET_VIA_SIZE, ChangeKind.SET_OUTLINE_RECT,
+EXPORTABLE = set(ChangeKind) - {ChangeKind.SET_COPPER_LAYER_COUNT}
+
+#: Kinds that set part of a component's state.
+_STATE_KINDS = {ChangeKind.MOVE_COMPONENT, ChangeKind.ROTATE_COMPONENT, ChangeKind.EDIT_COMPONENT}
+_MAPS = {"properties", "flags", "pad_nets"}
+
+
+# ---------------------------------------------------------------- what a change may set
+
+
+def _angle(deg: float) -> float:
+    return round(deg % 360, 6) % 360
+
+
+def _one_line(s: str) -> str:
+    if any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in s):
+        raise ValueError("must be a single line without control characters")
+    return s
+
+
+Coord = Annotated[float, Field(strict=True, ge=-2000, le=2000, allow_inf_nan=False)]
+Angle = Annotated[float, Field(strict=True, ge=-360, le=360, allow_inf_nan=False), AfterValidator(_angle)]
+Line = Annotated[str, StringConstraints(max_length=2000), AfterValidator(_one_line)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128), AfterValidator(_one_line)]
+PadIndex = Annotated[str, StringConstraints(pattern=r"^\d{1,5}$")]
+
+
+class _After(BaseModel):
+    """What a change sets. Anything not given stays as it is, so a given value can't be null."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _given_values(self) -> Self:
+        for name in self.model_fields_set:
+            if getattr(self, name) is None:
+                raise ValueError(f"{name} can't be null")
+        return self
+
+
+class XY(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    x: Coord
+    y: Coord
+
+
+class ComponentState(_After):
+    x: Coord | None = None
+    y: Coord | None = None
+    rotation: Angle | None = None
+    side: Literal["top", "bottom"] | None = None
+    locked: StrictBool | None = None
+    reference: Name | None = None
+    value: Line | None = None
+    #: Field name -> text; null (or empty) removes the field.
+    properties: dict[Name, Line | None] | None = None
+    flags: dict[Literal["exclude_from_bom", "exclude_from_pos_files", "dnp"], StrictBool] | None = None
+    #: Position of the pad in the footprint -> net name; null disconnects it.
+    pad_nets: dict[PadIndex, Line | None] | None = None
+
+
+class NewComponent(ComponentState):
+    """A copy of a footprint that is on the board in the base revision, in a state of its own."""
+
+    copy_of: str
+
+    @model_validator(mode="after")
+    def _placed(self) -> Self:
+        missing = {"x", "y", "rotation", "side", "reference"} - self.model_fields_set
+        if missing:
+            raise ValueError(f"a new component needs {', '.join(sorted(missing))}")
+        return self
+
+
+class TrackEnds(_After):
+    start: XY | None = None
+    end: XY | None = None
+
+
+_AFTER: dict[ChangeKind, type[_After]] = {
+    ChangeKind.EDIT_COMPONENT: ComponentState, ChangeKind.ADD_COMPONENT: NewComponent,
+    ChangeKind.REMOVE_COMPONENT: _After, ChangeKind.SET_TRACK_ENDS: TrackEnds,
 }  # fmt: skip
 
 
@@ -40,6 +140,10 @@ class Target(BaseModel):
     id: str
     uuid: str | None = None
     label: str | None = None
+
+    @property
+    def name(self) -> str:
+        return self.label or f"{self.kind} {self.id}"
 
 
 class Change(BaseModel):
@@ -53,6 +157,23 @@ class Change(BaseModel):
     source: str = Field(default="via_optimize", description="via_optimize | user | ai_suggestion")
     finding_ids: list[str] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _known_after(self) -> Self:
+        model = _AFTER.get(self.kind)
+        if model is None:
+            return self
+        try:
+            self.after = model.model_validate(self.after).model_dump(exclude_unset=True)
+        except ValidationError as exc:
+            errors = (f"{'.'.join(map(str, e['loc'])) or self.kind.value}: {e['msg']}" for e in exc.errors())
+            raise ValueError("; ".join(errors)) from None
+        if self.kind == ChangeKind.ADD_COMPONENT:
+            try:
+                self.target.id = str(uuid.UUID(self.target.id))
+            except ValueError:
+                raise ValueError("a new component needs a UUID as its target id") from None
+        return self
+
     @property
     def exportable(self) -> bool:
         return self.kind in EXPORTABLE
@@ -60,6 +181,259 @@ class Change(BaseModel):
 
 class UnsupportedChange(ValueError):
     """The change can't be applied to the normalized model automatically."""
+
+
+# -------------------------------------------------------------------- draft -> net changes
+
+
+def _merge(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """``new`` on top of ``old``: named values replace, the maps of fields, flags and pad nets merge."""
+    return {**old, **{k: {**old.get(k, {}), **v} if k in _MAPS else v for k, v in new.items()}}
+
+
+def collapse(changes: list[Change]) -> list[Change]:
+    """One net change per object from a sequence of edits, in the order the objects were first touched."""
+    net: dict[tuple[str, str], Change] = {}
+    for ch in changes:
+        key = (ch.target.kind, ch.target.id)
+        old = net.get(key)
+        if old is None:
+            kind = ChangeKind.EDIT_COMPONENT if ch.kind in _STATE_KINDS else ch.kind
+            net[key] = ch.model_copy(update={"kind": kind})
+        elif old.kind == ChangeKind.REMOVE_COMPONENT:
+            raise ValueError(f"{ch.target.name} was deleted earlier and can't be changed")
+        elif ch.kind == ChangeKind.REMOVE_COMPONENT:
+            if old.kind == ChangeKind.ADD_COMPONENT:
+                del net[key]
+            else:
+                net[key] = ch
+        elif ch.kind == old.kind != ChangeKind.ADD_COMPONENT or ch.kind in _STATE_KINDS:
+            net[key] = old.model_copy(update={"after": _merge(old.after, ch.after)})
+        else:
+            raise ValueError(f"{ch.target.name} is changed in two ways that can't be combined")
+    return list(net.values())
+
+
+def _same(name: str, a: Any, b: Any) -> bool:
+    if name in _MAPS:
+        return all(_same("", (a or {}).get(k) or None, v or None) for k, v in b.items())
+    if isinstance(b, dict):
+        return all(_same(k, (a or {}).get(k), v) for k, v in b.items())
+    if isinstance(b, float) and isinstance(a, (int, float)):
+        d = abs(a - b)
+        return min(d, 360 - d) < 1e-6 if name == "rotation" else d < 1e-6
+    return a == b
+
+
+def without_noops(changes: list[Change]) -> list[Change]:
+    """Drop what a change sets to the value it already has (``before`` has to be filled in)."""
+    out = []
+    for ch in changes:
+        if ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.REMOVE_COMPONENT):
+            out.append(ch)
+            continue
+        before: dict[str, Any] = {}
+        after: dict[str, Any] = {}
+        for k, v in ch.after.items():
+            was = ch.before.get(k)
+            if k in _MAPS:
+                v = {n: x for n, x in v.items() if not _same(k, was, {n: x})}
+                was = {n: (was or {}).get(n) for n in v}
+                if not v:
+                    continue
+            if not _same(k, was, v):
+                before[k], after[k] = was, v
+        if after:
+            out.append(ch.model_copy(update={"after": after, "before": before}))
+    return out
+
+
+def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
+    """``changes`` with ``before`` read from the design they apply to (never trusted from the caller).
+
+    Raises ``LookupError`` or ``ValueError`` with a readable reason when one can't be applied to it."""
+    comps = {c.id: c for c in design.components}
+    tracks = {t.id: t for t in design.tracks}
+    vias = {v.id: v for v in design.vias}
+    version = int(design.source.format_version or 0) if (design.source.format_version or "").isdigit() else 0
+    nets = {n.name for n in design.nets}
+    out = []
+    for ch in changes:
+        a, tid, name = ch.after, ch.target.id, ch.target.name
+        before: dict[str, Any]
+        if ch.kind in _STATE_KINDS or ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.REMOVE_COMPONENT):
+            c = comps.get(a["copy_of"] if ch.kind == ChangeKind.ADD_COMPONENT else tid)
+            if c is None:
+                raise LookupError(f"component {name} isn't in this revision")
+            if ch.kind == ChangeKind.REMOVE_COMPONENT:
+                before = {**_state(c, {"x", "y", "rotation", "side", "reference", "value"}), "footprint": c.footprint}
+            else:
+                _check_state(design, c, a, version, nets, name)
+                before = {} if ch.kind == ChangeKind.ADD_COMPONENT else _state(c, set(a), a)
+            if ch.kind == ChangeKind.ADD_COMPONENT and tid in comps:
+                raise ValueError(f"{name} is already on the board")
+        elif ch.kind in (ChangeKind.SET_TRACK_WIDTH, ChangeKind.SET_TRACK_ENDS):
+            t = tracks.get(tid)
+            if t is None:
+                raise LookupError(f"track {name} isn't in this revision")
+            if ch.kind == ChangeKind.SET_TRACK_WIDTH:
+                before = {"width": t.width}
+            else:
+                if t.kind != "segment":
+                    raise ValueError("only straight tracks can have their ends moved")
+                before = {k: {"x": p.x, "y": p.y} for k, p in (("start", t.start), ("end", t.end)) if k in a}
+        elif ch.kind in (ChangeKind.MOVE_VIA, ChangeKind.SET_VIA_SIZE):
+            v = vias.get(tid)
+            if v is None:
+                raise LookupError(f"via {name} isn't in this revision")
+            moved = ch.kind == ChangeKind.MOVE_VIA
+            before = {"x": v.position.x, "y": v.position.y} if moved else {"diameter": v.diameter, "drill": v.drill}
+        elif ch.kind == ChangeKind.SET_OUTLINE_RECT:
+            before = design.outline.bbox.model_dump() if design.outline.bbox else {}
+        else:
+            raise LookupError(f"{ch.kind.value} can't be exported automatically")
+        out.append(ch.model_copy(update={"before": before}))
+    _check_references(design, out)
+    return out
+
+
+def _state(c: Component, names: set[str], like: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The parts of a component's current state called ``names``, with the same map keys as ``like``."""
+    now: dict[str, Any] = {
+        "x": c.position.x, "y": c.position.y, "rotation": c.rotation, "side": c.side.value, "locked": c.locked,
+        "reference": c.reference, "value": c.value or "",
+        "properties": {k: c.properties.get(k) for k in (like or {}).get("properties", {})},
+        "flags": {k: k in c.attributes for k in (like or {}).get("flags", {})},
+        "pad_nets": {k: c.pads[int(k)].net for k in (like or {}).get("pad_nets", {})},
+    }  # fmt: skip
+    return {k: v for k, v in now.items() if k in names}
+
+
+def takes_net(pad: Pad, copper: set[str]) -> bool:
+    """Whether KiCad keeps a net on this pad: it needs copper. A paste-only pad has none, nor has an
+    unplated hole whose pad is no larger than the hole (the usual mounting hole)."""
+    if copper.isdisjoint(pad.layers):
+        return False
+    if pad.type != PadType.NPTH or pad.drill is None or pad.shape not in {"circle", "oval"}:
+        return True
+    d, off = pad.drill, pad.drill.offset
+    ring = pad.size.x > d.diameter or (pad.shape == "oval" and pad.size.y > (d.slot_length or d.diameter))
+    return ring or (off is not None and (off.x, off.y) != (0, 0))
+
+
+def _check_state(design: PCBDesign, c: Component, a: dict[str, Any], version: int, nets: set[str], name: str) -> None:
+    """What the file couldn't hold is refused here, before a job is queued (the patcher checks again)."""
+    if a.get("properties"):
+        if version < V6:
+            raise ValueError("KiCad 5 boards can't store fields; save the board with KiCad 6 or later first")
+        locked = [k for k in a["properties"] if not is_editable_field(k)]
+        if locked:
+            raise ValueError(f"{name}: the {locked[0]} field belongs to the schematic or the library")
+    for flag in a.get("flags", {}):
+        if version < (V8_DNP if flag == "dnp" else V6):
+            need = "KiCad 8" if flag == "dnp" else "KiCad 6"
+            raise ValueError(f"this board's format can't store that setting; save it with {need} or later first")
+    for i, net in a.get("pad_nets", {}).items():
+        if int(i) >= len(c.pads):
+            raise ValueError(f"{name} has no pad {i}")
+        if net and net not in nets:
+            raise ValueError(f"the board has no net called {net}")
+        if net and not takes_net(c.pads[int(i)], set(LayerFlip(design.layers).copper)):
+            raise ValueError(f"{name}: a pad without copper can't have a net")
+    if a.get("side", c.side.value) != c.side.value and len(LayerFlip(design.layers).copper) < 2:
+        raise ValueError("the board has no copper layer on the other side")
+
+
+def _check_references(design: PCBDesign, changes: list[Change]) -> None:
+    """A new reference must be free once all changes are made (so two parts can swap theirs)."""
+    refs = {c.id: c.reference for c in design.components}
+    new: list[str] = []
+    for ch in changes:
+        if ch.kind == ChangeKind.REMOVE_COMPONENT:
+            refs.pop(ch.target.id, None)
+        elif "reference" in ch.after and ch.after["reference"] != refs.get(ch.target.id):
+            refs[ch.target.id] = ch.after["reference"]
+            new.append(ch.after["reference"])
+    used = Counter(refs.values())
+    taken = next((r for r in new if used[r] > 1), None)
+    if taken is not None:
+        raise ValueError(f"{taken} is already used by another component")
+
+
+# ------------------------------------------------------------------- apply to the model
+
+
+def set_state(c: Component, s: dict[str, Any], flip: LayerFlip) -> None:
+    """Put a component into state ``s``. The model's counterpart of ``via_pcb.footprint_edit``."""
+    x0, y0, r0 = c.position.x, c.position.y, c.rotation
+    x1, y1 = float(s.get("x", x0)), float(s.get("y", y0))
+    r1 = _angle(float(s["rotation"])) if "rotation" in s else r0
+    flipped = "side" in s and s["side"] != c.side
+    turned = bool(_angle(r1 - r0))
+
+    def carry(p: Point) -> Point:
+        if not (turned or flipped):
+            return Point(x=round(p.x + x1 - x0, 6), y=round(p.y + y1 - y0, 6))
+        lx, ly = geo.rotate((p.x - x0, p.y - y0), -r0)
+        x, y = geo.to_board((lx, -ly if flipped else ly), (x1, y1), r1)
+        return Point(x=round(x, 6), y=round(y, 6))
+
+    if turned or flipped or (x1, y1) != (x0, y0):
+        for p in c.pads:
+            p.position = carry(p.position)
+            p.rotation = _angle(r1 - (p.rotation - r0) if flipped else r1 + (p.rotation - r0))
+            if flipped:
+                p.layers = [flip(la) for la in p.layers]
+                if p.drill is not None and p.drill.offset is not None:
+                    p.drill.offset = Point(x=p.drill.offset.x, y=-p.drill.offset.y)
+        for g in c.graphics:
+            pts = g.points
+            if g.kind == "rect" and r1:  # a turned rectangle is a polygon, as the parser reports it
+                (a, b) = pts
+                pts, g.kind = [a, Point(x=b.x, y=a.y), b, Point(x=a.x, y=b.y)], "polygon"
+            g.points = [carry(q) for q in pts]
+            if flipped:
+                g.layer = flip(g.layer)
+        c.position, c.rotation = Point(x=x1, y=y1), r1
+        if flipped:
+            c.layer, c.side = flip(c.layer), Side(s["side"])
+    c.locked = s.get("locked", c.locked)
+    c.reference = s.get("reference", c.reference)
+    c.value = s.get("value", c.value)
+    for k, v in s.get("properties", {}).items():
+        if v:
+            c.properties[k] = v
+        else:
+            c.properties.pop(k, None)
+    for k, on in s.get("flags", {}).items():
+        if on != (k in c.attributes):
+            c.attributes = [*c.attributes, k] if on else [x for x in c.attributes if x != k]
+    for i, net in s.get("pad_nets", {}).items():
+        c.pads[int(i)].net = net or None
+
+
+def _new_component(base: Component, ch: Change, flip: LayerFlip) -> Component:
+    c = base.model_copy(deep=True)
+    c.id = c.uuid = ch.target.id
+    for i, p in enumerate(c.pads):
+        p.uuid, p.id = None, f"{c.id}/pad:{i}"
+    for k in ("Sheetname", "Sheetfile"):  # a copy has no schematic symbol of its own
+        c.properties.pop(k, None)
+    set_state(c, ch.after, flip)
+    return c
+
+
+def _count_parts(d: PCBDesign) -> None:
+    copper = {la.name for la in d.layers if la.kind == "copper"}
+    pads = [p for c in d.components for p in c.pads]
+    d.stats.component_count, d.stats.pad_count = len(d.components), len(pads)
+    d.stats.smd_pad_count = sum(p.type == PadType.SMD for p in pads)
+    d.stats.through_hole_pad_count = sum(p.type == PadType.THROUGH_HOLE for p in pads)
+    d.stats.components_top = sum(c.side == Side.TOP for c in d.components)
+    d.stats.components_bottom = sum(c.side == Side.BOTTOM for c in d.components)
+    d.stats.unconnected_pad_count = sum(
+        not p.net and p.type != PadType.NPTH and not copper.isdisjoint(p.layers) for p in pads
+    )
 
 
 def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCBDesign:
@@ -71,33 +445,26 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
     comps = {c.id: c for c in out.components if c.id}
     tracks = {t.id: t for t in out.tracks if t.id}
     vias = {v.id: v for v in out.vias if v.id}
+    flip = LayerFlip(out.layers)
+    # New parts copy the footprint as it is in the base revision, whatever else happens to the original.
+    copied = {ch.after["copy_of"] for ch in changes if ch.kind == ChangeKind.ADD_COMPONENT}
+    bases = {i: comps[i].model_copy(deep=True) for i in copied}
+    gone: set[str] = set()
     for ch in changes:
         a = ch.after
-        if ch.kind == ChangeKind.MOVE_COMPONENT:
-            c = comps[ch.target.id]
-            dx, dy = float(a["x"]) - c.position.x, float(a["y"]) - c.position.y
-            c.position = Point(x=float(a["x"]), y=float(a["y"]))
-            for p in c.pads:
-                p.position = Point(x=p.position.x + dx, y=p.position.y + dy)
-            for g in c.graphics:
-                g.points = [Point(x=q.x + dx, y=q.y + dy) for q in g.points]
-        elif ch.kind == ChangeKind.ROTATE_COMPONENT:
-            c = comps[ch.target.id]
-            delta = float(a["rotation"]) - c.rotation
-            origin = (c.position.x, c.position.y)
-
-            def turn(q: Point, o: tuple[float, float] = origin, d: float = delta) -> Point:
-                x, y = geo.to_board((q.x - o[0], q.y - o[1]), o, d)
-                return Point(x=x, y=y)
-
-            c.rotation = float(a["rotation"]) % 360
-            for p in c.pads:
-                p.position = turn(p.position)
-                p.rotation = (p.rotation + delta) % 360
-            for g in c.graphics:
-                g.points = [turn(q) for q in g.points]
+        if ch.kind in _STATE_KINDS:
+            set_state(comps[ch.target.id], a, flip)
+        elif ch.kind == ChangeKind.ADD_COMPONENT:
+            out.components.append(_new_component(bases[a["copy_of"]], ch, flip))
+        elif ch.kind == ChangeKind.REMOVE_COMPONENT:
+            gone.add(ch.target.id)
         elif ch.kind == ChangeKind.SET_TRACK_WIDTH:
             tracks[ch.target.id].width = float(a["width"])
+        elif ch.kind == ChangeKind.SET_TRACK_ENDS:
+            t = tracks[ch.target.id]
+            t.start = Point(**a["start"]) if "start" in a else t.start
+            t.end = Point(**a["end"]) if "end" in a else t.end
+            t.length = round(geo.distance((t.start.x, t.start.y), (t.end.x, t.end.y)), 6)
         elif ch.kind == ChangeKind.MOVE_VIA:
             vias[ch.target.id].position = Point(x=float(a["x"]), y=float(a["y"]))
         elif ch.kind == ChangeKind.SET_VIA_SIZE:
@@ -114,4 +481,8 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
             out.stats.board_area = out.outline.area
         else:
             raise UnsupportedChange(f"{ch.kind} can't be applied automatically")
+    if gone:
+        out.components = [c for c in out.components if c.id not in gone]
+    if gone or any(ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.EDIT_COMPONENT) for ch in changes):
+        _count_parts(out)
     return out

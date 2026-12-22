@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator
 
-__all__ = ["SExpr", "SExprParseError", "Symbol", "parse_sexpr"]
+__all__ = ["SExpr", "SExprParseError", "SpannedSExpr", "Symbol", "atom_spans", "parse_sexpr"]
 
 _TOKEN_RE = re.compile(
     r"""
@@ -197,3 +197,18 @@ def parse_sexpr(text: str, *, spans: bool = False) -> SExpr:
     if root is None:
         raise SExprParseError("Empty document")
     return root
+
+
+def atom_spans(text: str, node: SExpr) -> list[tuple[int, int]]:
+    """Where the atoms of a node parsed with spans sit in the source, its name first (nested lists skipped)."""
+    assert isinstance(node, SpannedSExpr)
+    out: list[tuple[int, int]] = []
+    depth = 0
+    for m in _TOKEN_RE.finditer(text, node.start, node.end):
+        if m.lastgroup == "open":
+            depth += 1
+        elif m.lastgroup == "close":
+            depth -= 1
+        elif m.lastgroup in {"string", "atom"} and depth == 1:
+            out.append(m.span())
+    return out

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import board from "@/test/fixtures/reference-board.json";
 
 import { arcPolyline, circleThrough, rotate } from "./geometry";
-import { buildRenderModel, componentAt } from "./render-model";
+import { buildRenderModel, componentAt, padOutline } from "./render-model";
 import { fitViewport, focusOn, panBy, screenToWorld, worldToScreen, zoomAt } from "./viewport";
 
 const design = board as unknown as PCBDesign;
@@ -66,6 +66,17 @@ describe("buildRenderModel (reference board)", () => {
     expect(layer("F.Cu").padPolygons.length + layer("F.Cu").padCircles.length).toBe(2 + 2 + 1);
     expect(layer("B.Cu").padPolygons.length + layer("B.Cu").padCircles.length).toBe(2 + 2 + 1);
     expect(model.holes.circles.map((h) => h.r).sort()).toEqual([0.5, 0.5, 1.6]);
+  });
+
+  it("moves the copper by a drill offset, not the hole", () => {
+    // KiCad: at 90 degrees the offset (0.5, 0.1) points to (0.1, -0.5) on the board.
+    const d = structuredClone(design);
+    const pad = d.components.find((c) => c.reference === "J1")!.pads[0]!;
+    Object.assign(pad, { shape: "circle", rotation: 90, position: { x: 10, y: 20 }, size: { x: 2, y: 2 } });
+    pad.drill = { diameter: 0.8, slot_length: null, offset: { x: 0.5, y: 0.1 } };
+    const { circle } = padOutline(pad);
+    expect([circle!.x, circle!.y]).toEqual([expect.closeTo(10.1), expect.closeTo(19.5)]);
+    expect(buildRenderModel(d).holes.circles).toContainEqual({ x: 10, y: 20, r: 0.4, width: 0 });
   });
 
   it("includes vias, zones and graphics", () => {
