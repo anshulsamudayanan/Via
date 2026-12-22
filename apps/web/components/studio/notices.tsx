@@ -13,7 +13,7 @@ const MAX_REASONS = 4;
 
 /** What the person has to know or decide about their edits, under the toolbar. */
 export function Notices() {
-  const { sync, others, project, design } = useStudio();
+  const { sync, others, project, design, openCurrent } = useStudio();
   const { store, problem, failure } = useSync();
   const client = useApi();
   const [gone, setGone] = useState<readonly string[]>([]);
@@ -34,8 +34,9 @@ export function Notices() {
       {problem ? (
         <Notice warning>
           <p>{problem}</p>
-          {store === "conflict" ? <Action onClick={() => window.location.reload()}>Load the edits stored last</Action> : null}
-          {store === "conflict" ? <Action onClick={() => void sync?.keepMine()}>Keep the ones on this screen</Action> : null}
+          {store === "conflict" ? <Action onClick={() => void sync?.keepMine()}>The ones on this screen</Action> : null}
+          {store === "conflict" ? <Action onClick={() => void sync?.takeTheirs()}>The other ones</Action> : null}
+          {store === "outdated" ? <Action onClick={openCurrent}>Open the newest revision</Action> : null}
           {store === "stopped" ? <Action onClick={() => void sync?.keepMine()}>Try again</Action> : null}
         </Notice>
       ) : null}
@@ -50,6 +51,7 @@ export function Notices() {
               </ul>
             ) : null}
           </div>
+          {failure.outdated ? <Action onClick={openCurrent}>Open the newest revision</Action> : null}
           <Action onClick={() => sync?.dismissFailure()}>Dismiss</Action>
         </Notice>
       ) : null}

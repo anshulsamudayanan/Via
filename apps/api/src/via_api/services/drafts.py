@@ -98,6 +98,15 @@ def _conflict() -> APIError:
     return APIError(409, "draft_conflict", message)
 
 
+def _outdated() -> APIError:
+    return APIError(409, "base_not_current", "The design has a newer revision than the one you edited.")
+
+
+def _stale(design: Design, revision: DesignRevision, draft: DesignDraft | None) -> APIError:
+    """The draft isn't in the state the caller knows: another tab has edited it, or saved it and so ended it."""
+    return _outdated() if draft is None and design.current_revision_id != revision.id else _conflict()
+
+
 def update(
     db: Session,
     ctx: AuthContext,
@@ -118,7 +127,7 @@ def update(
     if draft is not None and draft.version == next_version:
         return draft
     if (draft.version if draft is not None else None) != version:
-        raise _conflict()
+        raise _stale(design, revision, draft)
     kept, held = 0, 0
     if draft is not None:
         size = func.coalesce(func.sum(func.jsonb_array_length(DraftTransaction.changes)), 0)
@@ -167,9 +176,9 @@ def save(
     """A change set with the net effect of the draft, ready to be applied."""
     design, revision, draft = _open(db, ctx, design_id, revision_id)
     if draft is None or draft.version != version:
-        raise _conflict()
+        raise _stale(design, revision, draft)
     if design.current_revision_id != revision.id:
-        raise APIError(409, "base_not_current", "The design has a newer revision than the one you edited.")
+        raise _outdated()
     made = [as_change(c) for t in transactions(db, draft)[: draft.cursor] for c in t.changes]
     try:
         net = collapse(made)

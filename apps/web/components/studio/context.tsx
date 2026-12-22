@@ -15,6 +15,8 @@ export interface StudioValue {
   readOnly: string | null;
   /** The person's unsaved edits to other revisions of this design. */
   others: DesignDraft["others"];
+  /** Opens the current revision, whichever that is by now. */
+  openCurrent: () => void;
   project: Project;
   design: DesignDetail;
   revision: Revision;

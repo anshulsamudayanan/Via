@@ -126,7 +126,12 @@ interface RequestOptions {
   signal?: AbortSignal;
   /** HTTP statuses (besides 2xx) whose body is a valid typed response, e.g. readiness 503. */
   acceptStatuses?: number[];
+  /** Finish the request even when the page is left meanwhile, if it is small enough for that. */
+  keepalive?: boolean;
 }
+
+/** Browsers refuse more than 64 KiB with `keepalive`. A character takes up to three bytes. */
+const MAX_KEEPALIVE_CHARS = 20_000;
 
 const UNSAFE_METHODS = new Set(["POST", "PATCH", "PUT", "DELETE"]);
 
@@ -159,13 +164,15 @@ export function createViaClient(options: ClientOptions = {}) {
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
     // CSRF defence: the API requires this header on cookie-authenticated unsafe requests.
     if (UNSAFE_METHODS.has(method)) headers["X-VIA-Request"] = "1";
+    const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
 
     let response: Response;
     try {
       response = await doFetch(`${baseUrl}${path}`, {
         method,
         headers,
-        body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
+        body,
+        keepalive: opts.keepalive && (body?.length ?? 0) <= MAX_KEEPALIVE_CHARS,
         credentials: "same-origin",
         signal: opts.signal,
       });
@@ -459,7 +466,7 @@ export function createViaClient(options: ClientOptions = {}) {
     drafts: {
       get: (designId: string, revisionId: string, signal?: AbortSignal) =>
         request<DesignDraft>(`/api/v1/designs/${enc(designId)}/draft${q({ revision_id: revisionId })}`, { signal }),
-      update: (designId: string, body: DraftUpdate) => request<{ version: string }>(`/api/v1/designs/${enc(designId)}/draft`, { method: "PATCH", body }),
+      update: (designId: string, body: DraftUpdate) => request<{ version: string }>(`/api/v1/designs/${enc(designId)}/draft`, { method: "PATCH", body, keepalive: true }),
       discard: (designId: string, revisionId: string) =>
         request<void>(`/api/v1/designs/${enc(designId)}/draft${q({ revision_id: revisionId })}`, { method: "DELETE" }),
       /** Starts making the next revision; follow it with `changes.status`. */

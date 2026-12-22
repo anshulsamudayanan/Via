@@ -3,6 +3,7 @@ import type { DesignDraft, DraftUpdate } from "@via/types";
 import { vi } from "vitest";
 
 const down = new ApiError(0, "network_error", "Could not reach the VIA API.");
+const outdated = new ApiError(409, "base_not_current", "The design has a newer revision than the one you edited.");
 
 /** Follows the rules of via_api/services/drafts.py, so a request that VIA would refuse fails here too. */
 export class DraftServer {
@@ -14,8 +15,12 @@ export class DraftServer {
   next: ("before" | "after" | ApiError)[] = [];
   statuses: object[] = [];
   lastSave: DesignDraft["save"] = null;
+  /** Whether nobody has made a newer revision. */
+  current = true;
   saved = vi.fn();
   discarded = 0;
+
+  private stale = () => (this.version === null && !this.current ? outdated : new ApiError(409, "draft_conflict", "This board has been edited in another tab or window."));
 
   readonly drafts = {
     get: async (): Promise<DesignDraft> => ({
@@ -28,7 +33,7 @@ export class DraftServer {
       if (trouble === "before") throw down;
       if (trouble instanceof ApiError) throw trouble;
       if (body.next_version !== this.version) {
-        if (body.version !== this.version) throw new ApiError(409, "draft_conflict", "This board has been edited in another tab or window.");
+        if (body.version !== this.version) throw this.stale();
         if (body.keep > this.transactions.length || body.cursor > body.keep + body.append.length || body.append.length > 500) throw new ApiError(422, "invalid_draft", "The edit history doesn't add up.");
         this.transactions = [...this.transactions.slice(0, body.keep), ...body.append];
         this.cursor = body.cursor;
@@ -40,8 +45,10 @@ export class DraftServer {
     discard: async () => {
       Object.assign(this, { version: null, transactions: [], cursor: 0, discarded: this.discarded + 1 });
     },
-    save: async (_design: string, body: object) => {
+    save: async (_design: string, body: { version: string | null }) => {
       this.saved(body);
+      if (this.version === null || body.version !== this.version) throw this.stale();
+      if (!this.current) throw outdated;
       return { id: "cs1" };
     },
   };

@@ -6,7 +6,7 @@ import { Button, cn, EmptyState, ErrorState, Spinner, useToast } from "@via/ui";
 import { FolderX } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
@@ -37,9 +37,9 @@ export function Studio() {
   const router = useRouter();
   const page = `/projects/${projectId}/designs/${designId}`;
   const back = `${page}${revisionId ? `?revision=${revisionId}` : ""}`;
-  const saved = () => {
+  const openCurrent = () => {
     design.reload();
-    if (revisionId) router.replace(`${page}/studio`); // the current revision, which is the new one
+    if (revisionId) router.replace(`${page}/studio`);
   };
 
   const error = design.error ?? project.error;
@@ -74,7 +74,7 @@ export function Studio() {
       </Centred>
     );
   }
-  return <BoardGate key={design.data.id} project={project.data} design={design.data} revision={revision} back={back} onSaved={saved} />;
+  return <BoardGate key={design.data.id} project={project.data} design={design.data} revision={revision} back={back} openCurrent={openCurrent} />;
 }
 
 const Centred = ({ children }: { children: ReactNode }) => <main id="main" className="flex h-dvh items-center justify-center bg-background p-6">{children}</main>;
@@ -84,8 +84,7 @@ interface OpenProps {
   design: DesignDetail;
   revision: Revision;
   back: string;
-  /** The edits have become a new revision. */
-  onSaved: () => void;
+  openCurrent: () => void;
 }
 
 interface Opened {
@@ -133,13 +132,13 @@ function BoardGate(props: OpenProps) {
   if (!opened.data) return <Centred><Spinner label="Loading the board" /></Centred>;
   const onSaved = () => {
     savedFrom.current = revision.id;
-    props.onSaved();
+    props.openCurrent();
   };
-  return <Workspace key={opened.data.revision.id} {...props} {...opened.data} loading={opened.loading} onShow={onShow} onSaved={onSaved} />;
+  return <Workspace key={opened.data.revision.id} {...props} {...opened.data} next={revision} onShow={onShow} onSaved={onSaved} />;
 }
 
 /** Why a board can only be looked at, or null when it can be edited. */
-function whyReadOnly({ project, design, revision, board }: Pick<OpenProps, "project" | "design"> & Pick<Opened, "revision" | "board">): string | null {
+function whyReadOnly({ project, design, revision }: OpenProps, board: StudioBoard): string | null {
   if (project.my_role === "viewer") return "You can view this project, but not edit it.";
   if (project.archived_at) return "This project is archived.";
   if (revision.id !== design.current_revision?.id) return "Only the current revision can be edited.";
@@ -147,7 +146,15 @@ function whyReadOnly({ project, design, revision, board }: Pick<OpenProps, "proj
   return null;
 }
 
-function Workspace({ project, design, revision, back, board, draft, from, loading, onShow, onSaved }: OpenProps & Opened & { loading: boolean; onShow: (c: StudioController) => void }) {
+interface WorkspaceProps extends OpenProps, Opened {
+  /** The revision that was asked for. Another one than `revision` while that is still loading. */
+  next: Revision;
+  onShow: (c: StudioController) => void;
+  onSaved: () => void;
+}
+
+function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
+  const { project, design, revision, back, board, draft, from, openCurrent } = props;
   const client = useApi();
   const { push } = useToast();
   const [{ controller, sync }] = useState(() => {
@@ -156,13 +163,13 @@ function Workspace({ project, design, revision, back, board, draft, from, loadin
   });
   const [panels, setPanels] = useState(() => loadPanels(window.matchMedia("(max-width: 1023px)").matches));
   const [help, setHelp] = useState(false);
-  const readOnly = whyReadOnly({ project, design, revision, board });
-  const others = draft?.others;
-  const value = useMemo(() => ({ controller, sync, readOnly, others: others ?? [], project, design, revision }), [controller, sync, readOnly, others, project, design, revision]);
+  const leaving = next.id !== revision.id;
+  const readOnly = whyReadOnly({ ...props, revision: next }, board);
+  const value = { controller, sync, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent };
 
   useEffect(() => onShow(controller), [onShow, controller]);
   useEffect(() => controller.editor.onNotice((title) => push({ title })), [controller, push]);
-  useEffect(() => controller.setEditable(readOnly === null && !sync?.state.saving), [controller, sync, readOnly]);
+  useEffect(() => controller.setEditable(readOnly === null && !leaving && !sync?.state.saving), [controller, sync, readOnly, leaving]);
   useEffect(() => sync?.start(), [sync]);
   useShortcuts(controller, sync, setHelp);
   useEffect(() => {
@@ -187,7 +194,7 @@ function Workspace({ project, design, revision, back, board, draft, from, loadin
   return (
     <StudioContext.Provider value={value}>
       <main id="main" className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
-        <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={loading} />
+        <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={leaving} />
         <Notices />
         <div className="relative flex min-h-0 flex-1">
           {panels.left ? (

@@ -36,6 +36,7 @@ export class LiveBoard {
   private ids: Map<string, number> | null = null;
   private saved: Scene | null = null;
   private grid: SpatialIndex | null = null;
+  private savedGrid: SpatialIndex | null = null;
   private drawn: RenderModel;
   /** Layers whose component or track drawings have to be collected again before the next frame. */
   private readonly stale = { parts: new Set<string>(), tracks: new Set<string>(), vias: false, holes: false };
@@ -56,6 +57,11 @@ export class LiveBoard {
   /** The scene as the revision has it, for comparing. */
   get original(): Scene {
     return this.saved ?? this.scene;
+  }
+
+  /** Finds objects of `original`. */
+  get originalIndex(): SpatialIndex {
+    return this.saved ? (this.savedGrid ??= new SpatialIndex(this.saved)) : this.index;
   }
 
   private get byId(): Map<string, number> {

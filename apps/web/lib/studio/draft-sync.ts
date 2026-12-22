@@ -17,15 +17,16 @@ import type { Edit, Transaction } from "./edits";
 
 export interface SyncState {
   /**
-   * Where the edits are. `stored`: with the server. `sending`: on their way. `waiting`: in this tab only, trying
-   * again. `conflict`: another tab has edited this board too. `stopped`: the server doesn't take them.
+   * Where the edits are. `stored`: with the server. `sending`: on their way, or about to be. `waiting`: in this tab only, trying
+   * again. `conflict`: another tab has edited this board too. `outdated`: another tab has saved it. `stopped`: the
+   * server doesn't take them.
    */
-  store: "stored" | "sending" | "waiting" | "conflict" | "stopped";
+  store: "stored" | "sending" | "waiting" | "conflict" | "outdated" | "stopped";
   /** What is wrong, until it is over. */
   problem: string | null;
   saving: boolean;
-  /** Why the last attempt to save failed. */
-  failure: { message: string; refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[] } | null;
+  /** Why the last attempt to save failed. `outdated`: the design has a newer revision, so it would fail again. */
+  failure: { message: string; refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[]; outdated?: boolean } | null;
 }
 
 /** Edits are sent this long after the first of them, so a burst goes in one request. */
@@ -40,6 +41,9 @@ interface History {
   cursor: number;
 }
 
+const CONFLICT = "draft_conflict";
+const OUTDATED = "base_not_current";
+
 /** Whether the same request may work later. After signing in again in another tab, for instance. */
 const temporary = (err: unknown) => err instanceof ApiError && (err.isNetworkError || err.status >= 500 || err.status === 429 || err.status === 401);
 
@@ -47,7 +51,7 @@ export class DraftSync {
   state: SyncState = { store: "stored", problem: null, saving: false, failure: null };
   private readonly listeners = new Set<() => void>();
   /** What the server has. */
-  private stored: History & { version: string | null };
+  private stored!: History & { version: string | null };
   /** A request that was sent and not answered. Nothing else may be sent before it is. */
   private unanswered: { body: DraftUpdate; makes: History } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -64,11 +68,16 @@ export class DraftSync {
     /** The edits are in a new revision now. */
     private readonly onSaved: (revisionId: string) => void,
   ) {
-    const transactions = draft.transactions.map(({ label, changes }) => ({ label, changes: changes as unknown as Edit[] }));
-    this.stored = { version: draft.version, transactions, cursor: draft.cursor };
-    c.editor.load(transactions, draft.cursor);
+    this.take(draft);
     const save = draft.save;
     if (save?.status === "failed") this.state.failure = { message: save.error_message ?? "The board couldn't be saved.", refused: save.refused };
+  }
+
+  /** Puts the edits that the server has on the board. */
+  private take({ version, transactions: made, cursor }: DesignDraft): void {
+    const transactions = made.map(({ label, changes }) => ({ label, changes: changes as unknown as Edit[] }));
+    this.stored = { version, transactions, cursor };
+    this.c.editor.load(transactions, cursor);
   }
 
   subscribe = (fn: () => void) => {
@@ -88,8 +97,12 @@ export class DraftSync {
     const off = this.c.subscribe(() => this.changed());
     const now = () => void this.push();
     const hidden = () => document.visibilityState === "hidden" && now();
-    // The browser asks before it closes a tab that has edits nobody else has.
-    const leaving = (e: BeforeUnloadEvent) => this.behind() && e.preventDefault();
+    // The browser asks before it closes a tab that has edits nobody else has. They are sent meanwhile.
+    const leaving = (e: BeforeUnloadEvent) => {
+      if (!this.behind()) return;
+      e.preventDefault();
+      now();
+    };
     window.addEventListener("online", now);
     window.addEventListener("beforeunload", leaving);
     document.addEventListener("visibilitychange", hidden);
@@ -119,10 +132,15 @@ export class DraftSync {
     return this.history.transactions !== this.stored.transactions || this.history.cursor !== this.stored.cursor;
   }
 
+  /** The server won't take anything until the person has decided what to do. */
+  private get blocked(): boolean {
+    return this.state.store === "conflict" || this.state.store === "outdated" || this.state.store === "stopped";
+  }
+
   private changed(): void {
-    if (this.behind() && !this.running && this.timer === null && this.state.store !== "conflict" && this.state.store !== "stopped") {
-      this.timer = setTimeout(() => void this.push(), DELAY_MS);
-    }
+    if (!this.behind() || this.running || this.timer !== null || this.blocked) return;
+    this.timer = setTimeout(() => void this.push(), DELAY_MS);
+    this.set({ store: "sending" });
   }
 
   private next(): { body: DraftUpdate; makes: History } {
@@ -141,7 +159,7 @@ export class DraftSync {
     if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     if (this.running) return this.wake();
-    if (!this.behind() || this.state.store === "conflict" || this.state.store === "stopped") return;
+    if (this.blocked || (this.state.store === "stored" && !this.behind())) return;
     this.running = true;
     this.set({ store: "sending", problem: null });
     let failures = 0;
@@ -178,17 +196,29 @@ export class DraftSync {
 
   /** The server has refused the edits, and would again. */
   private stop(err: unknown): void {
-    const conflict = err instanceof ApiError && (err.code === "draft_conflict" || err.code === "save_in_progress");
-    this.set({ store: conflict ? "conflict" : "stopped", problem: errorMessage(err, "VIA couldn't store your edits.") });
+    const code = err instanceof ApiError && err.code;
+    if (code === CONFLICT) this.set({ store: "conflict", problem: "This board has been edited in another tab or window too. Which edits should count?" });
+    else if (code === OUTDATED) this.set({ store: "outdated", problem: "This board has been saved from another tab or window. What you do here can't be stored any more." });
+    else this.set({ store: "stopped", problem: errorMessage(err, "VIA couldn't store your edits.") });
   }
 
-  /** After a conflict: puts what is on the screen in the place of what the other tab stored. */
+  /** After a conflict: puts what is on the screen in the place of what the other tab stored. Also tries again after a refusal. */
   async keepMine(): Promise<void> {
     try {
       const { version } = await this.api.drafts.get(this.designId, this.revisionId);
       this.stored = { version, transactions: [], cursor: 0 };
       this.set({ store: "stored", problem: null });
       await this.push();
+    } catch (err) {
+      this.set({ problem: errorMessage(err) });
+    }
+  }
+
+  /** After a conflict: goes on from what the other tab stored. */
+  async takeTheirs(): Promise<void> {
+    try {
+      this.take(await this.api.drafts.get(this.designId, this.revisionId));
+      this.set({ store: "stored", problem: null });
     } catch (err) {
       this.set({ problem: errorMessage(err) });
     }
@@ -226,16 +256,22 @@ export class DraftSync {
     this.c.setEditable(false);
     this.set({ saving: true, failure: null });
     try {
-      if (!(await this.settled())) throw new Error();
-      const set = await this.api.drafts.save(this.designId, { revision_id: this.revisionId, version: this.stored.version });
-      await this.finish(set.id);
+      if (await this.settled()) {
+        const set = await this.api.drafts.save(this.designId, { revision_id: this.revisionId, version: this.stored.version });
+        return await this.finish(set.id);
+      }
     } catch (err) {
-      this.saveFailed(err instanceof ApiError ? err.message : (this.state.problem ?? "The board couldn't be saved. Please try again."));
+      const code = err instanceof ApiError && err.code;
+      if (code === CONFLICT) this.stop(err);
+      else return this.saveFailed(errorMessage(err, "The board couldn't be saved. Please try again."), [], code === OUTDATED);
     }
+    // `problem` says why it can't be saved now.
+    this.set({ saving: false });
+    this.c.setEditable(true);
   }
 
-  private saveFailed(message: string, refused: NonNullable<SyncState["failure"]>["refused"] = []): void {
-    this.set({ saving: false, failure: { message, refused } });
+  private saveFailed(message: string, refused: NonNullable<SyncState["failure"]>["refused"] = [], outdated = false): void {
+    this.set({ saving: false, failure: { message, refused, outdated } });
     this.c.setEditable(true);
   }
 

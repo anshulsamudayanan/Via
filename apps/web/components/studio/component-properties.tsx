@@ -55,7 +55,8 @@ export function ComponentProperties({ index }: { index: number }) {
       editable={loose} check={checkLength} onCommit={(t) => place({ [axis]: parseLength(t, units)! })}
     />
   );
-  const fields = Object.entries(c.properties).filter(([name, v]) => v || (editable && isEditableField(name)));
+  // KiCad repeats the footprint's name in a field.
+  const fields = Object.entries(c.properties).filter(([name, v]) => (v || (editable && isEditableField(name))) && v !== c.footprint);
   const attributes = c.attributes.filter((a) => !editable || !FLAG_LABELS.some(([f]) => f === a));
   return (
     // Off while the board is being saved.

@@ -173,6 +173,9 @@ def test_saving_makes_the_next_revision_and_clears_the_draft(client, setup, db):
     empty = {"version": None, "cursor": 0, "transactions": [], "save": None, "others": []}
     assert studio.get() == studio.get(cs["result_revision_id"]) == empty
     assert db.scalar(select(func.count()).select_from(DesignDraft)) == 0
+    # A tab that still shows the old revision is told that there is a newer one, whatever it tries.
+    for resp in (studio.send(7, ("Move R2", [edit(parts["R2"], x=1)])), studio.save()):
+        assert (resp.status_code, resp.json()["error"]["code"]) == (409, "base_not_current")
 
 
 def test_what_cannot_be_saved_says_why_and_keeps_the_draft(client, setup, db):

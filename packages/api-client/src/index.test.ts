@@ -205,5 +205,8 @@ describe("pcb.upload", () => {
       ["/api/v1/designs/d1/draft/save", "POST", JSON.stringify({ revision_id: "r1", version: "v1" })],
       ["/api/v1/change-sets/cs1?include_changes=false", "GET", null],
     ]);
+    // An edit made just before the page is left still gets through, unless it is more than browsers allow.
+    await client.drafts.update("d1", { ...update, append: Array(200).fill(update.append[0]) });
+    expect(fetch.mock.calls.map(([, init]) => Boolean((init as RequestInit).keepalive))).toEqual([false, true, false, false, false, false]);
   });
 });

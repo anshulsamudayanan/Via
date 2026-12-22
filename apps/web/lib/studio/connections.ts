@@ -11,7 +11,7 @@ import type { EditHistory } from "./edits";
 import { distanceTo, pointSegmentDistance } from "./hit-test";
 import type { LiveBoard } from "./live-board";
 import { exists, KIND, netObjects, type Scene, SHAPE } from "./scene";
-import { SpatialIndex } from "./spatial-index";
+import type { SpatialIndex } from "./spatial-index";
 
 export interface ConnectionChange {
   kind: "apart" | "touching";
@@ -120,7 +120,7 @@ export function connectionChanges(live: LiveBoard, history: EditHistory): Connec
     for (let k = i + 1; k < s.count && s.parent[k] === i; k++) edited.add(k);
   }
   if (!edited.size) return [];
-  const before = new SpatialIndex(o);
+  const before = live.originalIndex;
   const out: ConnectionChange[] = [];
 
   const nets = new Set<number>();

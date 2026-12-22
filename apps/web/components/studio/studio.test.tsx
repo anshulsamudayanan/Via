@@ -407,11 +407,32 @@ describe("editing in Studio", () => {
     await change("X", "111");
     expect((await screen.findByRole("alert", undefined, { timeout: 3000 })).textContent).toContain("edited in another tab");
     expect(screen.getByText("Edits only in this tab")).toBeTruthy();
-    expect(button("Load the edits stored last")).toBeTruthy();
-    await userEvent.click(button("Keep the ones on this screen"));
+    await userEvent.click(button("The ones on this screen"));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     await waitFor(() => expect(screen.getByText("Edits kept on VIA")).toBeTruthy());
     expect(server.transactions).toHaveLength(1);
+    // The other way round: another tab turns R1 over, this one moves it again.
+    server.transactions = [{ label: "Rotate R1", changes: [{ kind: "edit_component", target: { kind: "component", id: normalized.components[0]!.id! }, after: { rotation: 90 } }] }];
+    server.version = "theirs";
+    await change("X", "112");
+    await userEvent.click(await screen.findByRole("button", { name: "The other ones" }, { timeout: 3000 }));
+    await waitFor(() => expect([value("X"), value("Rotation")]).toEqual(["110", "90"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Edits kept on VIA")).toBeTruthy();
+  });
+
+  it("goes on with the newest revision when the edited one is no longer current", async () => {
+    const newer = revision({ id: "r5", revision_number: 5 });
+    const get = vi.fn().mockResolvedValueOnce(design()).mockResolvedValue(design({ current_revision: newer, latest_revision: newer, revisions: [newer, revision()] }));
+    const save = vi.fn().mockRejectedValue(new ApiError(409, "base_not_current", "The design has a newer revision than the one you edited."));
+    await open(editing({ designs: { get, list: vi.fn().mockResolvedValue([]) }, drafts: { ...server.drafts, save } }));
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    press("s", { ctrlKey: true });
+    await userEvent.click(await screen.findByRole("button", { name: "Open the newest revision" }, { timeout: 3000 }));
+    expect(await screen.findByText("r5")).toBeTruthy();
+    expect(screen.queryByText(/^Saved as/)).toBeNull();
+    expect(value("Reference")).toBe("R1");
   });
 
   it("points to unsaved edits of another revision", async () => {

@@ -48,7 +48,7 @@ describe("storing edits", () => {
     to(111);
     to(112);
     await pass(400);
-    expect(server.requests).toHaveLength(0);
+    expect([server.requests.length, sync.state.store]).toEqual([0, "sending"]); // never "stored" before it is
     await pass(200);
     expect(sync.state.store).toBe("stored");
     to(113);
@@ -68,6 +68,12 @@ describe("storing edits", () => {
     await pass(600);
     expect(server.requests.at(-1)).toMatchObject({ keep: 1, cursor: 2 });
     expect([labels().length, server.cursor]).toEqual([2, 2]);
+    // Undone and done again before anything was sent: nothing to send.
+    const sent = server.requests.length;
+    c.editor.undo();
+    c.editor.redo();
+    await pass(600);
+    expect([server.requests.length, sync.state.store]).toEqual([sent, "stored"]);
   });
 
   it("opens the board again as it was left, undone edits included", async () => {
@@ -140,15 +146,18 @@ describe("storing edits", () => {
     expect([sync.state, server.requests.length]).toEqual([expect.objectContaining({ store: "stopped", problem: "This project is archived." }), 1]);
   });
 
-  it("asks before the tab is closed while it has edits nobody else has, and sends them when it is left", async () => {
+  it("asks before the tab is closed while it has edits nobody else has, and sends them meanwhile", async () => {
     const asks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
     expect(asks()).toBe(false);
     to(111);
     expect(asks()).toBe(true);
+    await pass(0);
+    expect([labels(), asks()]).toEqual([["Move R1"], false]);
+    // Going to another page of VIA doesn't ask, and sends them too.
+    to(112);
     stop();
     await pass(0);
-    expect(labels()).toEqual(["Move R1"]);
-    expect(asks()).toBe(false);
+    expect(labels()).toEqual(["Move R1", "Move R1"]);
   });
 
   it("discards everything, here and there", async () => {
@@ -200,13 +209,42 @@ describe("saving", () => {
     void sync.save();
     await pass(0);
     expect(server.saved).not.toHaveBeenCalled();
-    expect(sync.state).toMatchObject({ saving: false, failure: { message: expect.stringContaining("can't be reached") } });
+    expect(sync.state).toMatchObject({ saving: false, failure: null, problem: expect.stringContaining("can't be reached") });
     expect(c.state.editable).toBe(true);
     // Asked again, it tries at once instead of waiting for its turn.
     server.statuses = [{ status: "applied", result_revision_id: "r2" }];
     void sync.save();
     await pass(1000);
     expect(savedAs).toHaveBeenCalledWith("r2");
+  });
+
+  it("asks which edits count when another tab has added some", async () => {
+    to(111);
+    await pass(600);
+    Object.assign(server, { version: "theirs", transactions: [...server.transactions, { label: "Theirs", changes: [] }], cursor: 2 });
+    void sync.save();
+    await pass(0);
+    expect([sync.state, c.state.editable]).toEqual([expect.objectContaining({ store: "conflict", saving: false, failure: null }), true]);
+    await sync.takeTheirs();
+    expect([sync.state.store, sync.state.problem, c.editor.history.transactions.map((t) => t.label)]).toEqual(["stored", null, ["Move R1", "Theirs"]]);
+  });
+
+  it("points to the newest revision when there is one", async () => {
+    // Somebody else has made it: the edits stay, but can't be saved over it.
+    server.current = false;
+    to(111);
+    void sync.save();
+    await pass(1000);
+    expect(sync.state).toMatchObject({ store: "stored", saving: false, failure: { outdated: true } });
+    // Another tab has made it from this draft, so there is nothing left to add to.
+    Object.assign(server, { version: null, transactions: [], cursor: 0 });
+    to(112);
+    await pass(600);
+    expect(sync.state).toMatchObject({ store: "outdated", problem: expect.stringContaining("saved from another tab") });
+    const sent = server.requests.length;
+    to(113);
+    await pass(60_000);
+    expect(server.requests.length).toBe(sent);
   });
 
   it("goes on waiting for a save that was under way when the page was opened", async () => {
