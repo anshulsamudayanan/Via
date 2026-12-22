@@ -54,7 +54,7 @@ Other modelling details:
 ### Connectivity and layers
 | Check | What | Severity / trust |
 |---|---|---|
-| `copper_islands` | Pads of one net that copper doesn't join (union-find over touching same-net copper). Pads with the same number in one footprint count as connected. Zone fills aren't stored, so a zone's outline stands in for its fill. Markers show the nearest pad pairs. **Skipped when KiCad DRC ran** (its unconnected-items check is authoritative) | high, `verified`; medium, `heuristic` when a zone or approximated pad is involved |
+| `copper_islands` | Copper of one net that nothing joins, by KiCad's own rules (`via_pcb/analysis/connectivity.py`): pads, tracks, vias, copper drawings and every island of a filled zone join where their shapes meet on a layer; pads with the same number don't. Equal to KiCad 9.0.6 net by net on 60 thinned-out variants of the real boards (`tests/engineering/test_connectivity.py`). Markers show the shortest missing connections. **Skipped when KiCad DRC ran** (its unconnected-items check is authoritative) | high, `verified`; medium, `heuristic` when a zone of the net isn't filled in the file or a pad's shape is only known roughly |
 | `single_pad_nets` | Nets reaching one pad. KiCad's names for pins connected to nothing (`unconnected-…`, and KiCad 5's `Net-(REF-PadN)` on that same pad) are excluded | low |
 | `copper_layer_usage` | Copper layers with no tracks, zones or SMD pads. Per-layer statistics go in the details | info |
 | `pads_without_net` | Copper pads with no net (from Milestone 2) | low |

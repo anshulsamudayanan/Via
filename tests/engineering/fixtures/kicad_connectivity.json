@@ -1,0 +1,379 @@
+{
+ "kicad": "9.0.6",
+ "variants": {
+  "as_is": {},
+  "a_few": {
+   "tracks": [
+    17,
+    3
+   ],
+   "vias": [
+    11,
+    3
+   ]
+  },
+  "some_vias": {
+   "vias": [
+    5,
+    1
+   ]
+  },
+  "no_vias": {
+   "vias": [
+    1,
+    0
+   ],
+   "nets": [
+    3,
+    1
+   ]
+  },
+  "bare": {
+   "tracks": [
+    1,
+    0
+   ],
+   "vias": [
+    1,
+    0
+   ],
+   "nets": [
+    6,
+    4
+   ]
+  },
+  "poured": {
+   "tracks": [
+    1,
+    0
+   ],
+   "vias": [
+    3,
+    0
+   ],
+   "nets": "filled"
+  }
+ },
+ "boards": {
+  "pic_programmer_5.1.12": {
+   "a_few": {
+    "missing": 18,
+    "nets": 13,
+    "digest": "ef31b6b737b6a405"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 16,
+    "nets": 4,
+    "digest": "0685203dc3085518"
+   },
+   "no_vias": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "poured": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "some_vias": {
+    "missing": 1,
+    "nets": 1,
+    "digest": "ca03bdb3513f870e"
+   }
+  },
+  "pic_programmer_6.0.11": {
+   "a_few": {
+    "missing": 21,
+    "nets": 15,
+    "digest": "6099375430b5a0fb"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 16,
+    "nets": 5,
+    "digest": "e5c82aad90db6b2b"
+   },
+   "no_vias": {
+    "missing": 3,
+    "nets": 1,
+    "digest": "3e3115485156d4ea"
+   },
+   "poured": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "some_vias": {
+    "missing": 1,
+    "nets": 1,
+    "digest": "ca03bdb3513f870e"
+   }
+  },
+  "pic_programmer_7.0.11": {
+   "a_few": {
+    "missing": 21,
+    "nets": 15,
+    "digest": "6099375430b5a0fb"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 16,
+    "nets": 5,
+    "digest": "e5c82aad90db6b2b"
+   },
+   "no_vias": {
+    "missing": 3,
+    "nets": 1,
+    "digest": "3e3115485156d4ea"
+   },
+   "poured": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "some_vias": {
+    "missing": 1,
+    "nets": 1,
+    "digest": "ca03bdb3513f870e"
+   }
+  },
+  "pic_programmer_8.0.8": {
+   "a_few": {
+    "missing": 21,
+    "nets": 16,
+    "digest": "f993f682f65c979a"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 15,
+    "nets": 5,
+    "digest": "902322cd66e0939b"
+   },
+   "no_vias": {
+    "missing": 3,
+    "nets": 1,
+    "digest": "3e3115485156d4ea"
+   },
+   "poured": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "some_vias": {
+    "missing": 1,
+    "nets": 1,
+    "digest": "ca03bdb3513f870e"
+   }
+  },
+  "pic_programmer_9.0.0": {
+   "a_few": {
+    "missing": 21,
+    "nets": 16,
+    "digest": "f993f682f65c979a"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 15,
+    "nets": 5,
+    "digest": "902322cd66e0939b"
+   },
+   "no_vias": {
+    "missing": 3,
+    "nets": 1,
+    "digest": "3e3115485156d4ea"
+   },
+   "poured": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "some_vias": {
+    "missing": 1,
+    "nets": 1,
+    "digest": "ca03bdb3513f870e"
+   }
+  },
+  "video_5.1.12": {
+   "a_few": {
+    "missing": 473,
+    "nets": 250,
+    "digest": "6f5bd227c91cb327"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 178,
+    "nets": 62,
+    "digest": "ca9c2692907b8a09"
+   },
+   "no_vias": {
+    "missing": 310,
+    "nets": 94,
+    "digest": "e2dc524f0ff0897b"
+   },
+   "poured": {
+    "missing": 267,
+    "nets": 2,
+    "digest": "54abf29503d0a8fb"
+   },
+   "some_vias": {
+    "missing": 174,
+    "nets": 122,
+    "digest": "3e22779c9482babe"
+   }
+  },
+  "video_6.0.11": {
+   "a_few": {
+    "missing": 477,
+    "nets": 247,
+    "digest": "a7c59ca0162f2cc3"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 351,
+    "nets": 64,
+    "digest": "b4860a3fb730e1f5"
+   },
+   "no_vias": {
+    "missing": 350,
+    "nets": 89,
+    "digest": "4b94250e2fa83bf9"
+   },
+   "poured": {
+    "missing": 265,
+    "nets": 2,
+    "digest": "e28306c19f903e06"
+   },
+   "some_vias": {
+    "missing": 167,
+    "nets": 121,
+    "digest": "cfc3bf43fad1a897"
+   }
+  },
+  "video_7.0.11": {
+   "a_few": {
+    "missing": 472,
+    "nets": 248,
+    "digest": "85dbed87fe6db1ef"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 351,
+    "nets": 64,
+    "digest": "3f1571536673e560"
+   },
+   "no_vias": {
+    "missing": 349,
+    "nets": 88,
+    "digest": "754fae65cfe2bd32"
+   },
+   "poured": {
+    "missing": 264,
+    "nets": 2,
+    "digest": "5149557dd3b12db1"
+   },
+   "some_vias": {
+    "missing": 166,
+    "nets": 122,
+    "digest": "b8d72fe28fe040fb"
+   }
+  },
+  "video_8.0.8": {
+   "a_few": {
+    "missing": 470,
+    "nets": 247,
+    "digest": "1eed1574e347409d"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 441,
+    "nets": 62,
+    "digest": "0918b2819030bd9c"
+   },
+   "no_vias": {
+    "missing": 433,
+    "nets": 90,
+    "digest": "871d292ef696ab8c"
+   },
+   "poured": {
+    "missing": 264,
+    "nets": 2,
+    "digest": "5149557dd3b12db1"
+   },
+   "some_vias": {
+    "missing": 166,
+    "nets": 122,
+    "digest": "b8d72fe28fe040fb"
+   }
+  },
+  "video_9.0.0": {
+   "a_few": {
+    "missing": 470,
+    "nets": 247,
+    "digest": "605f4a22f6373f6c"
+   },
+   "as_is": {
+    "missing": 0,
+    "nets": 0,
+    "digest": "e3b0c44298fc1c14"
+   },
+   "bare": {
+    "missing": 441,
+    "nets": 62,
+    "digest": "0918b2819030bd9c"
+   },
+   "no_vias": {
+    "missing": 433,
+    "nets": 90,
+    "digest": "871d292ef696ab8c"
+   },
+   "poured": {
+    "missing": 264,
+    "nets": 2,
+    "digest": "5149557dd3b12db1"
+   },
+   "some_vias": {
+    "missing": 166,
+    "nets": 122,
+    "digest": "b8d72fe28fe040fb"
+   }
+  }
+ }
+}

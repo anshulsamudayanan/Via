@@ -1,10 +1,10 @@
-"""Connectivity starter check: copper pads with no net (the fact is exact; its meaning needs judgement)."""
+"""Connectivity checks: pads and copper that aren't joined to what they should be, or to anything."""
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterable
 
+from via_pcb.analysis.connectivity import connectivity, ratsnest
 from via_pcb.analysis.context import AnalysisContext
 from via_pcb.analysis.findings import (
     Category,
@@ -17,7 +17,6 @@ from via_pcb.analysis.findings import (
     Verification,
 )
 from via_pcb.analysis.registry import Check
-from via_pcb.analysis.shapes import Owner, boxes_within, distance, point_in_polygon, segment_segment_distance
 from via_pcb.models import BoundingBox, Component, Pad, PadType, Point
 
 
@@ -72,98 +71,13 @@ class PadsWithoutNetCheck(Check):
             ).with_fingerprint(comp.id or comp.reference, *sorted(p.number for p in pads))
 
 
-# --- Copper connectivity graph -----------------------------------------------------------------
-
-#: Items closer than this (mm) count as touching.
-TOUCH = 0.001
-
-
-class _UnionFind:
-    def __init__(self) -> None:
-        self.parent: dict[str, str] = {}
-
-    def find(self, x: str) -> str:
-        self.parent.setdefault(x, x)
-        root = x
-        while self.parent[root] != root:
-            root = self.parent[root]
-        while self.parent[x] != root:
-            self.parent[x], x = root, self.parent[x]
-        return root
-
-    def union(self, a: str, b: str) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra != rb:
-            self.parent[ra] = rb
-
-
-def _owner_key(owner: Owner) -> str:
-    # Pads with the same number in one footprint are connected inside the part (e.g. split thermal pads).
-    if owner.kind == "pad" and owner.component and owner.pad_number:
-        return f"pad:{owner.component}/{owner.pad_number}"
-    return f"{owner.kind}:{owner.id}"
-
-
-def connectivity(ctx: AnalysisContext) -> tuple[_UnionFind, set[str]]:
-    """Union-find over copper owners joined by same-net copper contact (and same-net zone outlines).
-
-    Returns the structure and the nets whose connectivity relied on a zone outline (zone fills
-    aren't stored, so the outline stands in for the fill: an approximation).
-    """
-    uf = _UnionFind()
-    shapes = ctx.shapes
-    grid = ctx.shape_grid
-    for i, a in enumerate(shapes):
-        if a.net is None:
-            continue
-        ka = _owner_key(a.owner)
-        uf.find(ka)
-        for j in grid.query(a.bbox, TOUCH):
-            if j <= i:
-                continue
-            b = shapes[j]
-            if b.net != a.net or b.layer != a.layer or not boxes_within(a.bbox, b.bbox, TOUCH):
-                continue
-            kb = _owner_key(b.owner)
-            if ka != kb and uf.find(ka) != uf.find(kb) and distance(a, b) <= TOUCH:
-                uf.union(ka, kb)
-    zone_nets: set[str] = set()
-    for zone in ctx.design.zones:
-        if zone.keepout or not zone.net or len(zone.outline) < 3:
-            continue
-        poly = [(p.x, p.y) for p in zone.outline]
-        zkey = f"zone:{zone.id or id(zone)}"
-        layers = set(zone.layers)
-        for s in shapes:
-            if s.net != zone.net or s.layer not in layers:
-                continue
-            inside = any(point_in_polygon(p, poly) for p in s.core)
-            near = (
-                inside
-                or min(
-                    segment_segment_distance(p, q, poly[k], poly[(k + 1) % len(poly)])
-                    for p, q in (
-                        zip(s.core, s.core[1:] + s.core[:1], strict=False)
-                        if len(s.core) > 1
-                        else [(s.core[0], s.core[0])]
-                    )
-                    for k in range(len(poly))
-                )
-                <= s.radius
-            )
-            if near:
-                uf.union(zkey, _owner_key(s.owner))
-                zone_nets.add(zone.net)
-    return uf, zone_nets
-
-
 class CopperIslandsCheck(Check):
     id = "copper_islands"
-    version = "1.0.1"
+    version = "1.1.0"
     category = Category.CONNECTIVITY
     title = "Unrouted connections"
     description = (
-        "Pads of the same net that copper doesn't join (VIA's own connectivity graph). "
+        "Copper of the same net that nothing joins, by the rules KiCad uses, filled zones included. "
         "Skipped when KiCad DRC ran, whose unconnected-items check is authoritative."
     )
 
@@ -174,40 +88,36 @@ class CopperIslandsCheck(Check):
         return None
 
     def run(self, ctx: AnalysisContext) -> Iterable[Finding]:
-        uf, zone_nets = connectivity(ctx)
-        pads_by_net: dict[str, dict[str, list[tuple[Component, Pad]]]] = {}
-        for comp, pad in ctx.pads_with_component:
-            if not pad.net or pad.type == PadType.NPTH or not ctx.copper_layers.intersection(pad.layers):
-                continue
-            owner_key = f"pad:{comp.reference}/{pad.number}" if comp.reference and pad.number else f"pad:{pad.id}"
-            pads_by_net.setdefault(pad.net, {}).setdefault(uf.find(owner_key), []).append((comp, pad))
+        pads = {p.id or f"{c.reference}/{p.number}": (c, p) for c, p in ctx.pads_with_component}
         approx_pads = {s.owner.id for s in ctx.shapes if s.approx and s.owner.kind == "pad"}
-        for net, islands in sorted(pads_by_net.items()):
-            if len(islands) < 2:
+        unfilled = {z.net for z in ctx.design.zones if z.net and not z.keepout and not z.filled}
+        for net, copper in sorted(connectivity(ctx.design, ctx.shapes).items()):
+            if not copper.missing:
                 continue
-            groups = sorted(islands.values(), key=len, reverse=True)
-            gaps = _ratsnest(groups)
-            uses_zone = net in zone_nets
-            approx = uses_zone or any(p.id in approx_pads for g in groups for _, p in g)
+            groups = [[pads[p.owner.id] for p in g if p.owner.kind == "pad"] for g in copper.groups]
             all_pads = [cp for g in groups for cp in g]
+            gaps = ratsnest(copper.groups)
+            ends = [Point(x=x, y=y) for _, *line in gaps for x, y in line]
+            doubt = ""
+            if copper.unknown:
+                doubt = " This net has a filled zone whose copper VIA hasn't stored, so some of it may be joined."
+            elif net in unfilled:
+                doubt = " This net has a zone that isn't filled in this file. Filling it may join some of it."
+            elif any(p.id in approx_pads for _, p in all_pads):
+                doubt = " A pad of this net has a shape VIA only knows roughly, so check it in KiCad."
             yield Finding(
                 check_id=self.id,
                 rule="net_not_connected",
                 category=self.category,
-                severity=Severity.MEDIUM if approx else Severity.HIGH,
+                severity=Severity.MEDIUM if doubt else Severity.HIGH,
                 title=f"Net {net} isn't fully connected",
                 description=(
-                    f"Net {net}'s {len(all_pads)} pads form {len(groups)} separate copper groups; "
-                    f"{len(groups) - 1} connection(s) are missing."
+                    f"The copper of net {net} ({len(all_pads)} pads) is in {len(groups)} separate groups; "
+                    f"{copper.missing} connection(s) are missing."
                 ),
                 explanation=(
-                    "Pads on the same net must be joined by copper. Unjoined groups mean the board doesn't "
-                    "implement the schematic connection until they're routed."
-                    + (
-                        " This net uses a zone; VIA approximates the zone's fill by its outline, so check in KiCad."
-                        if uses_zone
-                        else ""
-                    )
+                    "Everything on one net must be joined by copper. Unjoined groups mean the board doesn't "
+                    "implement the schematic connection until they're routed." + doubt
                 ),
                 objects=[
                     ObjectRef(kind=ObjectKind.NET, id=net, label=net),
@@ -220,15 +130,15 @@ class CopperIslandsCheck(Check):
                 nets=[net],
                 region=Region(
                     bbox=BoundingBox(
-                        min_x=min(p.position.x for _, p in all_pads),
-                        min_y=min(p.position.y for _, p in all_pads),
-                        max_x=max(p.position.x for _, p in all_pads),
-                        max_y=max(p.position.y for _, p in all_pads),
+                        min_x=min(p.x for p in ends),
+                        min_y=min(p.y for p in ends),
+                        max_x=max(p.x for p in ends),
+                        max_y=max(p.y for p in ends),
                     ),
-                    points=[pt for gap in gaps for pt in gap[1:]],
+                    points=ends,
                 ),
-                verification=Verification.HEURISTIC if approx else Verification.VERIFIED,
-                confidence=0.6 if approx else 0.95,
+                verification=Verification.HEURISTIC if doubt else Verification.VERIFIED,
+                confidence=0.6 if doubt else 0.95,
                 evidence=[
                     Evidence(
                         kind="measurement",
@@ -238,39 +148,16 @@ class CopperIslandsCheck(Check):
                         expected="1",
                     ),
                     Evidence(kind="measurement", label="Pads per group", value=", ".join(str(len(g)) for g in groups)),
-                    *[
-                        Evidence(
-                            kind="measurement",
-                            label="Shortest missing connection",
-                            value=f"{d:.2f} mm",
-                            numeric_value=round(d, 4),
-                            unit="mm",
-                        )
-                        for d, _, _ in gaps[:1]
-                    ],
+                    Evidence(
+                        kind="measurement",
+                        label="Shortest missing connection",
+                        value=f"{gaps[0][0]:.2f} mm",
+                        numeric_value=round(gaps[0][0], 4),
+                        unit="mm",
+                    ),
                 ],
-                suggested_resolution="Route the missing connections (the markers show the nearest pad pairs).",
+                suggested_resolution="Route the missing connections (the markers show where they are shortest).",
             ).with_fingerprint(net)
-
-
-def _ratsnest(groups: list[list[tuple[Component, Pad]]]) -> list[tuple[float, Point, Point]]:
-    """Nearest pad pairs joining the groups (Prim's algorithm over groups), shortest first."""
-    joined = [groups[0]]
-    rest = groups[1:]
-    out: list[tuple[float, Point, Point]] = []
-    while rest:
-        best: tuple[float, int, Point, Point] | None = None
-        for gi, g in enumerate(rest):
-            for _, a in g:
-                for j in joined:
-                    for _, b in j:
-                        d = math.hypot(a.position.x - b.position.x, a.position.y - b.position.y)
-                        if best is None or d < best[0]:
-                            best = (d, gi, a.position, b.position)
-        assert best is not None
-        out.append((best[0], best[2], best[3]))
-        joined.append(rest.pop(best[1]))
-    return sorted(out, key=lambda x: x[0])
 
 
 class SinglePadNetsCheck(Check):

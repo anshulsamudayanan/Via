@@ -345,7 +345,7 @@ class CopperSpacingCheck(_MfgCheck):
     title = "Copper spacing vs fabrication profile"
     description = (
         "Copper of different nets closer than the profile's minimum clearance (pads, tracks and vias; "
-        "zone fills aren't stored, so zones are left to KiCad DRC)."
+        "zones are left to KiCad DRC)."
     )
 
     def run(self, ctx: AnalysisContext) -> Iterable[Finding]:

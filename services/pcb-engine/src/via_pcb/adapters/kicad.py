@@ -47,6 +47,7 @@ from via_pcb.models import (
     Track,
     Via,
     Zone,
+    ZoneFill,
 )
 from via_pcb.outline import board_outline, bounding_box
 from via_pcb.parser import SExpr, SExprParseError, parse_sexpr
@@ -556,7 +557,8 @@ class KiCadAdapter(PCBAdapter):
             out_kind = "polygon"
         else:
             pts = [tf(p) for p in pts]
-        return Graphic(kind=out_kind, layer=layer, width=width, points=[_pt(p) for p in pts], filled=filled)
+        net = ctx.resolve_net(node) if origin is None else None  # KiCad connects drawings of the board, not of parts
+        return Graphic(kind=out_kind, layer=layer, width=width, points=[_pt(p) for p in pts], filled=filled, net=net)
 
     def _tracks(self, root: SExpr, ctx: _Context) -> list[Track]:
         tracks: list[Track] = []
@@ -644,6 +646,9 @@ class KiCadAdapter(PCBAdapter):
             )
         connect = node.child("connect_pads")
         priority = node.number("priority")
+        # KiCad 5 draws the edge of a fill with a pen as wide as the zone's minimum thickness.
+        stroke = 0.0 if node.atom("filled_areas_thickness") == "no" else node.number("min_thickness") or 0.0
+        islands = ((n, _poly_points(n.child("pts"))) for n in node.children("filled_polygon"))
         return Zone(
             net=net_name or ctx.resolve_net(node),
             layers=layers,
@@ -657,6 +662,9 @@ class KiCadAdapter(PCBAdapter):
             priority=int(priority) if priority is not None else None,
             clearance=connect.number("clearance") if connect is not None else None,
             min_thickness=node.number("min_thickness"),
+            fills=[
+                ZoneFill.of(n.atom("layer") or layers[0], pts, stroke) for n, pts in islands if layers and len(pts) > 2
+            ],
         )
 
     def _outline(self, graphics: list[Graphic], ctx: _Context) -> BoardOutline:

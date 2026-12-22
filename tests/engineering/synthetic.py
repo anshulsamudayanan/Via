@@ -69,10 +69,17 @@ class Board:
         )
         return self
 
-    def zone(self, net: str, layer: str, pts: list[tuple[float, float]]) -> Board:
-        xy = " ".join(f"(xy {x} {y})" for x, y in pts)
+    def zone(self, net: str, layer: str, pts: list[tuple[float, float]],
+             *islands: list[tuple[float, float]]) -> Board:  # fmt: skip
+        """``islands`` are its filled copper; without any it isn't filled."""
+
+        def corners(points: list[tuple[float, float]]) -> str:
+            return f"(pts {' '.join(f'(xy {x} {y})' for x, y in points)})"
+
+        fills = "".join(f' (filled_polygon (layer "{layer}") {corners(i)})' for i in islands)
         self.items.append(
-            f'(zone {self.net(net)} (net_name "{net}") (layer "{layer}") (uuid "{uid()}") (polygon (pts {xy})))'
+            f'(zone {self.net(net)} (net_name "{net}") (layer "{layer}") (uuid "{uid()}") (filled_areas_thickness no) '
+            f"(polygon {corners(pts)}){fills})"
         )
         return self
 

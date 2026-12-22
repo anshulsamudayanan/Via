@@ -28,7 +28,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-SCHEMA_VERSION = "1.1.0"
+SCHEMA_VERSION = "1.2.0"
 ENGINE_VERSION = "0.2.0"
 
 
@@ -125,7 +125,7 @@ class Pad(_Model):
 
 
 class Graphic(_Model):
-    """A non-electrical drawing primitive (outline, silkscreen, courtyard...)."""
+    """A drawing primitive (outline, silkscreen, courtyard...)."""
 
     kind: str = Field(description="line | arc | circle | rect | polygon")
     layer: str
@@ -137,6 +137,7 @@ class Graphic(_Model):
         )
     )
     filled: bool = False
+    net: str | None = Field(default=None, description="A drawing on copper can carry a net (KiCad 8+; schema 1.2+)")
 
 
 class Component(_Model):
@@ -192,6 +193,40 @@ class KeepoutRules(_Model):
     footprints: bool | None = None
 
 
+class ZoneFill(_Model):
+    """One island of a filled zone: copper that is really there, as stored in the source."""
+
+    layer: str
+    path: list[int] = Field(
+        description=(
+            "Its edge in units of 0.1 µm: x and y of the first corner, then the step (dx, dy) to each next one. "
+            "Holes hang on the edge by a slit, so this is a single closed line."
+        )
+    )
+    stroke: float = Field(
+        default=0.0, description="Width of a round pen drawn along the edge that is copper too (KiCad 5), in mm"
+    )
+
+    @classmethod
+    def of(cls, layer: str, corners: list[tuple[float, float]], stroke: float = 0.0) -> ZoneFill:
+        path: list[int] = []
+        px = py = 0
+        for x, y in corners:
+            ix, iy = round(x * 10_000), round(y * 10_000)
+            path += (ix - px, iy - py)
+            px, py = ix, iy
+        return cls(layer=layer, path=path, stroke=stroke)
+
+    def corners(self) -> list[tuple[float, float]]:
+        out: list[tuple[float, float]] = []
+        x = y = 0
+        for i in range(0, len(self.path), 2):
+            x += self.path[i]
+            y += self.path[i + 1]
+            out.append((x / 10_000, y / 10_000))
+        return out
+
+
 class Zone(_Model):
     net: str | None = None
     layers: list[str]
@@ -206,6 +241,9 @@ class Zone(_Model):
     priority: int | None = None
     clearance: float | None = Field(default=None, description="Zone-to-other-copper clearance")
     min_thickness: float | None = None
+    fills: list[ZoneFill] | None = Field(
+        default=None, description="The zone's copper; empty when it isn't filled, None when not recorded (schema < 1.2)"
+    )
 
 
 class BoardOutline(_Model):
@@ -415,4 +453,5 @@ __all__ = [
     "Track",
     "Via",
     "Zone",
+    "ZoneFill",
 ]

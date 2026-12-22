@@ -129,6 +129,10 @@ class TestReferenceBoardKiCad8:
         assert len(ref.zones) == 1
         zone = ref.zones[0]
         assert (zone.net, zone.layers, zone.filled, zone.keepout) == ("GND", ["B.Cu"], True, False)
+        (fill,) = zone.fills  # (filled_areas_thickness no): the polygon is the copper, no pen around it
+        assert (fill.layer, fill.stroke) == ("B.Cu", 0.0)
+        assert fill.corners() == [(101.5, 101.5), (148.5, 101.5), (148.5, 128.5), (101.5, 128.5)]
+        assert fill.path == [1015000, 1015000, 470000, 0, 0, 270000, -470000, 0]
         assert zone.area == pytest.approx(48 * 28)
 
     def test_graphics_exclude_text_and_outline(self, ref):

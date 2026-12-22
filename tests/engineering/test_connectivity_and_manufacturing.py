@@ -42,8 +42,9 @@ def test_half_routed_net_reports_two_groups_and_the_gap():
     assert f.nets == ["A"] and f.components == ["P1", "P2"]
     ev = {e.label: e for e in f.evidence}
     assert ev["Copper groups"].numeric_value == 2
-    assert ev["Shortest missing connection"].numeric_value == pytest.approx(10.0)  # pad centre to pad centre
-    assert sorted((p.x, p.y) for p in f.region.points) == [(10.0, 10.0), (20.0, 10.0)]
+    assert ev["Pads per group"].value == "1, 1"
+    assert ev["Shortest missing connection"].numeric_value == pytest.approx(5.0)  # the track's end to P2's centre
+    assert sorted((p.x, p.y) for p in f.region.points) == [(15.0, 10.0), (20.0, 10.0)]
 
 
 def test_t_junction_and_via_layer_change_connect():
@@ -66,20 +67,27 @@ def test_t_junction_and_via_layer_change_connect():
 
 def test_tracks_on_different_layers_dont_connect_without_a_via():
     board = two_pads().track((10, 10), (15, 10), 0.25, "A").track((15, 10), (20, 10), 0.25, "A", layer="B.Cu")
-    assert len(findings(board, "copper_islands")) == 1
+    # P1 and its track; the track on the back, which reaches neither; P2, whose pad is on the front only.
+    (f,) = findings(board, "copper_islands")
+    assert {e.label: e.value for e in f.evidence}["Pads per group"] == "1, 1, 0"
 
 
-def test_zone_outline_connects_pads_but_is_marked_approximate():
+def test_filled_copper_connects_pads_and_an_unfilled_zone_doesnt():
     tht = {"type": "thru_hole", "shape": "circle", "size": (1.6, 1.6), "drill": 0.8, "net": "GND"}
-    board = Board().footprint("J1", 10, 10, [tht]).footprint("J2", 20, 10, [tht])
-    board.zone("GND", "B.Cu", [(5, 5), (25, 5), (25, 15), (5, 15)])
-    assert findings(board, "copper_islands") == []
-    # Shrink the zone so it misses J2: still split, reported as an approximation.
-    board2 = Board().footprint("J1", 10, 10, [tht]).footprint("J2", 20, 10, [tht])
-    board2.zone("GND", "B.Cu", [(5, 5), (15, 5), (15, 15), (5, 15)])
-    (f,) = findings(board2, "copper_islands")
+    zone = [(5, 5), (25, 5), (25, 15), (5, 15)]
+
+    def board(*islands) -> Board:
+        two = Board().footprint("J1", 10, 10, [tht]).footprint("J2", 20, 10, [tht])
+        return two.zone("GND", "B.Cu", zone, *islands)
+
+    assert findings(board(zone), "copper_islands") == []
+    # The copper stops at x = 15 and misses J2: a fact, not an estimate.
+    (f,) = findings(board([(5, 5), (15, 5), (15, 15), (5, 15)]), "copper_islands")
+    assert (f.severity, f.verification) == (Severity.HIGH, Verification.VERIFIED)
+    # Without any filled copper nothing joins the pads, but filling the zone may.
+    (f,) = findings(board(), "copper_islands")
     assert (f.severity, f.verification) == (Severity.MEDIUM, Verification.HEURISTIC)
-    assert "zone" in f.explanation
+    assert "isn't filled" in f.explanation
 
 
 def test_islands_check_defers_to_kicad_drc():

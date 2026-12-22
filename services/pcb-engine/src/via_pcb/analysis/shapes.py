@@ -12,8 +12,8 @@ exact for:
   ``ARC_TOLERANCE`` (2 µm).
 
 Trapezoid, chamfered and custom pads use their bounding rectangle and are flagged ``approx``
-(custom pad primitives aren't in the normalized model). Zones are not shapes here: their filled
-copper isn't stored (see docs/PCB_ANALYSIS.md).
+(custom pad primitives aren't in the normalized model). Zones are not shapes here: for connections
+their filled copper is an ``Area`` in ``connectivity.py``; spacing to them is left to KiCad's DRC.
 """
 
 from __future__ import annotations
