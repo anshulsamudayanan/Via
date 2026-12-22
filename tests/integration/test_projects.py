@@ -34,6 +34,11 @@ def test_create_validation(client):
     assert client.post("/api/v1/projects", json={"name": "x" * 121}).status_code == 422
     assert client.post("/api/v1/projects", json={"name": "ok", "description": "d" * 2001}).status_code == 422
     assert client.post("/api/v1/projects", json={"name": "ok", "visibility": "public"}).status_code == 422
+    # Text the database can't store: NUL, and half of a character.
+    for text in ("\\u0000", "\\ud800"):
+        for body in (f'{{"name": "a{text}b"}}', f'{{"name": "ok", "description": "a{text}b"}}'):
+            resp = client.post("/api/v1/projects", content=body, headers={"content-type": "application/json"})
+            assert resp.status_code == 422, body
 
 
 def test_cannot_create_in_an_organization_you_dont_belong_to(client, make_client):

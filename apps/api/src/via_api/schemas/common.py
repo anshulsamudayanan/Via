@@ -24,9 +24,14 @@ def _normalize_email(value: str) -> str:
 Email = Annotated[str, AfterValidator(_normalize_email)]
 
 
+def is_control(c: str) -> bool:
+    """A control character, or half of a character (a lone surrogate): the database can't store all of them."""
+    return ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF
+
+
 def _clean_text(value: str) -> str:
     value = value.strip()
-    if any(ord(c) < 32 for c in value):
+    if any(is_control(c) for c in value):
         raise ValueError("Control characters are not allowed.")
     return value
 

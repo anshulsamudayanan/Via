@@ -25,8 +25,8 @@ interface TextFieldProps {
   mono?: boolean;
 }
 
-/** On one line and without what can't be seen, which KiCad's files have no place for. */
-const clean = (text: string) => text.replace(/\p{Cc}+/gu, " ").trim();
+/** On one line and without what can't be seen, which KiCad's files have no place for. `_one_line` in via_opt/changes.py refuses it. */
+const clean = (text: string) => text.replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim();
 
 /** Takes the text over on Enter or when the field is left. Escape puts the old one back. */
 export function TextField({ label, value, editable, shown, check, onCommit, unit, options, mono = true }: TextFieldProps) {

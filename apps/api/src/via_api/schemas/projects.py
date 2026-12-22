@@ -10,12 +10,12 @@ from typing import Annotated, Any
 from pydantic import AfterValidator, BaseModel, Field
 
 from via_api.models.enums import AnalysisStatus, OrganizationRole, ProjectRole, ProjectVisibility, RevisionStatus
-from via_api.schemas.common import APIModel, Email, Name
+from via_api.schemas.common import APIModel, Email, Name, is_control
 
 
 def _clean_description(value: str) -> str:
     value = value.strip()
-    if any(ord(c) < 32 and c not in "\n\t" for c in value):
+    if any(is_control(c) and c not in "\n\t" for c in value):
         raise ValueError("Control characters are not allowed.")
     return value
 

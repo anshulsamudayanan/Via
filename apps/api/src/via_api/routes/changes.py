@@ -15,6 +15,7 @@ from fastapi import APIRouter, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from via_opt import EXPORTABLE, ChangeKind, Target
+from via_opt.changes import STORABLE
 
 from via_api.deps import DB, Client, CurrentAuth, Limiter, Queue, Storage
 from via_api.errors import APIError, error_responses, not_found
@@ -37,11 +38,11 @@ class ChangeIn(BaseModel):
     )
     target: dict[str, Any] = Field(description="{kind, id, label?}: the object's stable id from the normalized design")
     after: dict[str, Any]
-    reason: str | None = Field(default=None, max_length=2000)
+    reason: str | None = Field(default=None, max_length=2000, pattern=STORABLE)
 
 
 class ChangeSetCreate(BaseModel):
-    title: str | None = Field(default=None, max_length=200)
+    title: str | None = Field(default=None, max_length=200, pattern=STORABLE)
     candidate_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
     changes: list[ChangeIn] = Field(default_factory=list, max_length=svc.MAX_CHANGES)
 
@@ -257,7 +258,9 @@ class EditIn(BaseModel):
 
 
 class TransactionIn(BaseModel):
-    label: str = Field(min_length=1, max_length=200, description="What the action was, e.g. 'Move R1'")
+    label: str = Field(
+        min_length=1, max_length=200, pattern=STORABLE, description="What the action was, e.g. 'Move R1'"
+    )
     changes: list[EditIn] = Field(min_length=1, max_length=svc.MAX_CHANGES)
 
 

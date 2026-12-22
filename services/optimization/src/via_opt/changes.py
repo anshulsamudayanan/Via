@@ -134,13 +134,17 @@ _AFTER: dict[ChangeKind, type[BaseModel]] = {
 }  # fmt: skip
 
 
+#: Any text without NUL, which the database can't store.
+STORABLE = r"^[^\x00]*$"
+
+
 class Target(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    kind: str = Field(max_length=32, description="component | track | via | outline | stackup")
-    id: str = Field(max_length=300)
-    uuid: str | None = Field(default=None, max_length=300)
-    label: str | None = Field(default=None, max_length=300)
+    kind: str = Field(max_length=32, pattern=STORABLE, description="component | track | via | outline | stackup")
+    id: str = Field(max_length=300, pattern=STORABLE)
+    uuid: str | None = Field(default=None, max_length=300, pattern=STORABLE)
+    label: str | None = Field(default=None, max_length=300, pattern=STORABLE)
 
     @property
     def name(self) -> str:

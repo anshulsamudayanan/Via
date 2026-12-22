@@ -372,6 +372,8 @@ Studio (`components/studio/*`) is a tool window, not a page, so it departs from 
 
 - **Flat, not glass.** Panels are `bg-background` with 1px borders, because the board changes behind them on every frame.
 - **Density:** 24px rows, 28px tool buttons, 32px panel headers, 12px text (11px for secondary), 4px radius. No cards.
-- **Accent:** the active canvas tool, the selected row, the active layer, the open tab, checked boxes and links. Toggles that are on (grid, labels, panels) use `bg-surface-hover`, so the active tool stays the only purple button.
+- **Accent:** Save while there are unsaved edits, the active canvas tool, the selected row, the active layer, the open tab, checked boxes and links. Toggles that are on (grid, labels, panels) use `bg-surface-hover`, so those two stay the only purple buttons.
+- **Fields** have a border only where the value can be changed; what can't be changed is plain text, so nobody has to try. A value is checked when it is entered, and what is wrong with it is said under the field, before it reaches the board.
+- **Notices** that need a decision (another tab, a failed save) are a line under the toolbar with the choices in it, not a dialog: the board stays visible, because the decision is about the board.
 - **On the canvas**, colours come from `lib/pcb/palette.ts`: selection is blue and a highlighted net yellow, because purple is one of the layer colours.
 - **Not built yet** is a dimmed button that stays focusable and says which milestone brings it (`ToolButton planned`). It never opens an empty dialog.

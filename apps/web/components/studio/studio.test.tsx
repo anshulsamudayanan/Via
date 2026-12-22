@@ -262,7 +262,7 @@ describe("editing in Studio", () => {
     await open(editing());
     await userEvent.click(row("Components", /R1/));
     await change("Reference", "R7");
-    await change("Value", "22k");
+    await change("Value", "22k\u2028"); // copied out of a document, with its line separator
     expect(names("Components").join()).toContain("R722k");
     await userEvent.click(field("Do not populate"));
     expect(field("Do not populate").checked).toBe(true);

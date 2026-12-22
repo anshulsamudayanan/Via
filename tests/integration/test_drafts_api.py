@@ -118,10 +118,12 @@ def test_edits_that_could_not_be_written_are_refused_at_once(setup, monkeypatch)
         {**edit(r1, x=1), "before": {"x": 0}},  # what was there before is read from the board, never sent
         {"kind": "set_copper_layer_count", "target": {"kind": "stackup", "id": "stackup"}, "after": {"count": 2}},
         {"kind": "add_component", "target": {"kind": "component", "id": "not-a-uuid"}, "after": {}},
+        edit(r1, value="10k\u2028ohm"),
+        edit({**r1, "reference": "R\x001"}, x=1),  # NUL can't be stored
     ]
-    for change in bad:
-        resp = studio.send(0, ("x", [change]))
-        assert (resp.status_code, resp.json()["error"]["code"]) == (422, "validation_error"), change
+    for step in [("x", [change]) for change in bad] + [("R\x001", [edit(r1, x=1)])]:
+        resp = studio.send(0, step)
+        assert (resp.status_code, resp.json()["error"]["code"]) == (422, "validation_error"), step
     good = ("Move R1", [edit(r1, x=6)])
     for resp in (studio.send(1, good), studio.send(0, good, cursor=2)):  # no such transaction
         assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_draft")
