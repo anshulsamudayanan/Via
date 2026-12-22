@@ -23,6 +23,7 @@ import { StudioContext } from "./context";
 import { Inspector } from "./inspector";
 import { Notices } from "./notices";
 import { Resizer } from "./parts";
+import { RouteOptions } from "./route-options";
 import { StatusBar } from "./status-bar";
 import { Toolbar } from "./toolbar";
 import { useShortcuts } from "./use-shortcuts";
@@ -195,6 +196,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
     <StudioContext.Provider value={value}>
       <main id="main" className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
         <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={leaving} />
+        <RouteOptions />
         <Notices />
         <div className="relative flex min-h-0 flex-1">
           {panels.left ? (
@@ -219,7 +221,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
             </>
           ) : null}
         </div>
-        <StatusBar />
+        <StatusBar onConnections={() => update({ bottom: true, results: "connectivity" })} />
       </main>
     </StudioContext.Provider>
   );

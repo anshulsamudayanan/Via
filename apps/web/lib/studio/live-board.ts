@@ -2,20 +2,23 @@
  * The board as the edits in effect make it.
  *
  * It keeps the scene that is picked from and the model that is drawn up to date, object by object, so an edit costs
- * the same on a large board as on a small one. An object keeps its index for as long as the board is open: new parts
+ * the same on a large board as on a small one. An object keeps its index for as long as the board is open: new ones
  * get indices after everything else, and a removed one keeps its index but is nowhere (`exists`).
  */
 
-import type { Footprint, Point } from "@via/types";
+import type { Footprint, Pad, Point } from "@via/types";
 
 import type { StudioBoard } from "@/lib/pcb/board-loader";
+import { circleThrough } from "@/lib/pcb/geometry";
 import {
   addStroke, type Circle, type KindOf, layerKinds, NO_PARTS, partShapes, type RenderComponent, renderComponent, type RenderModel, type StrokeGroup,
 } from "@/lib/pcb/render-model";
 
-import { applyState, type LayerFlip, layerFlip, newComponent } from "./component-state";
-import type { Edit, EditHistory } from "./edits";
+import { applyState, copperStack, type LayerFlip, layerFlip, newComponent } from "./component-state";
+import { areasOf, Copper } from "./copper";
+import type { Edit, EditHistory, TrackNow, ViaNow } from "./edits";
 import { exists, groupByNet, KIND, KIND_NAMES, type Scene, SceneWriter, SHAPE } from "./scene";
+import { type Area, boundsOf } from "./shapes";
 import { SpatialIndex } from "./spatial-index";
 
 export type Drawable = Pick<RenderModel, "layers" | "vias" | "holes">;
@@ -26,31 +29,44 @@ export class LiveBoard {
   readonly parts: (RenderComponent | null)[];
   readonly flip: LayerFlip;
   readonly kindOf: KindOf;
+  /** Copper layers, front to back. */
+  readonly stack: readonly string[];
+  readonly copper: Copper;
   /** Scene index of each of `parts`. */
   readonly partAt: number[] = [];
-  /** How much longer the tracks are than in the revision, in mm. */
-  stretched = 0;
 
   private readonly writer: SceneWriter;
   private readonly nowhere: number;
+  private readonly everywhere: number;
+  /** Vias as they are drawn, by their place in the design; those added behind the others. */
+  private readonly vias: Circle[];
+  private tracks: number;
   private ids: Map<string, number> | null = null;
   private saved: Scene | null = null;
+  private savedCopper: Copper | null = null;
   private grid: SpatialIndex | null = null;
   private savedGrid: SpatialIndex | null = null;
+  private pours: Area[] | null = null;
   private drawn: RenderModel;
   /** Layers whose component or track drawings have to be collected again before the next frame. */
   private readonly stale = { parts: new Set<string>(), tracks: new Set<string>(), vias: false, holes: false };
   private hidden: ReadonlySet<number> = new Set();
+  private changes = { objects: new Set<number>(), nets: new Set<number>() };
 
   constructor(readonly board: StudioBoard) {
     const { scene, model, info } = board;
     this.scene = scene;
     this.drawn = model;
     this.parts = [...model.components];
+    this.vias = [...model.vias];
+    this.tracks = model.counts.tracks;
     this.flip = layerFlip(info.layers);
     this.kindOf = layerKinds(info.layers);
+    this.stack = copperStack(info.layers);
     this.writer = new SceneWriter(info.layers, this.kindOf, scene.layerSets, scene.nets);
     this.nowhere = this.writer.layerSet([]);
+    this.everywhere = this.writer.layerSet([...this.stack]);
+    this.copper = new Copper(scene, info.layers, this.pad);
     for (let i = 0; i < scene.count; i++) if (scene.kind[i] === KIND.component) this.partAt[scene.source[i]!] = i;
   }
 
@@ -62,6 +78,17 @@ export class LiveBoard {
   /** Finds objects of `original`. */
   get originalIndex(): SpatialIndex {
     return this.saved ? (this.savedGrid ??= new SpatialIndex(this.saved)) : this.index;
+  }
+
+  /** The copper of `original`. */
+  get originalCopper(): Copper {
+    if (!this.saved) return this.copper;
+    return (this.savedCopper ??= new Copper(this.saved, this.board.info.layers, (i) => this.board.model.components[this.scene.source[this.scene.parent[i]!]!]!.source.pads[this.scene.source[i]!]!));
+  }
+
+  /** The areas of `Scene.pours`. They are as the file has them: only KiCad fills a zone. */
+  get areas(): readonly Area[] {
+    return (this.pours ??= areasOf(this.scene));
   }
 
   private get byId(): Map<string, number> {
@@ -83,6 +110,9 @@ export class LiveBoard {
     return this.parts[this.scene.source[i]!]!;
   }
 
+  /** The pad at a scene index. */
+  pad = (i: number): Pad => this.part(this.scene.parent[i]!).source.pads[this.scene.source[i]!]!;
+
   /** A component as the revision has it. */
   revisionPart(id: string): Footprint | undefined {
     const i = this.byId.get(id);
@@ -92,6 +122,37 @@ export class LiveBoard {
   /** The components that exist, in the order of the file. */
   components(): RenderComponent[] {
     return this.parts.filter((c) => c !== null);
+  }
+
+  /** The track at a scene index. */
+  track(i: number, s = this.scene): TrackNow {
+    const [a, z] = [s.geomStart[i]!, s.geomStart[i + 1]!];
+    const straight = s.shape[i] === SHAPE.capsule;
+    const at = (k: number): Point => ({ x: s.geom[k]!, y: s.geom[k + 1]! });
+    return {
+      start: at(straight ? a : a + 1), end: at(straight ? a + 2 : z - 2), width: 2 * s.geom[straight ? a + 4 : a]!,
+      layer: s.layerSets[s.layers[i]!]![0]!, net: s.nets[s.net[i]!]?.name ?? "", locked: Boolean(s.locked[i]),
+    };
+  }
+
+  /** How long a track is, along its arc if it is one. */
+  trackLength(i: number): number {
+    const { shape, geom: g, geomStart } = this.scene;
+    const [a, z] = [geomStart[i]!, geomStart[i + 1]!];
+    if (shape[i] === SHAPE.capsule) return Math.hypot(g[a + 2]! - g[a]!, g[a + 3]! - g[a + 1]!);
+    // An arc is kept as equal pieces with their ends on the circle.
+    const at = (k: number) => [g[a + 1 + 2 * k]!, g[a + 2 + 2 * k]!] as const;
+    const pieces = (z - a - 1) / 2 - 1;
+    const circle = circleThrough(at(0), at(pieces >> 1), at(pieces));
+    const piece = Math.hypot(at(1)[0] - at(0)[0], at(1)[1] - at(0)[1]);
+    return circle ? pieces * 2 * circle.r * Math.asin(Math.min(piece / (2 * circle.r), 1)) : piece * pieces;
+  }
+
+  /** The via at a scene index. */
+  via(i: number, s = this.scene): ViaNow {
+    const a = s.geomStart[i]!;
+    const { width } = (s === this.scene ? this.vias : this.board.model.vias)[s.source[i]!]!;
+    return { x: s.geom[a]!, y: s.geom[a + 1]!, diameter: 2 * s.geom[a + 2]!, drill: 2 * width, net: s.nets[s.net[i]!]?.name ?? "", locked: Boolean(s.locked[i]) };
   }
 
   get index(): SpatialIndex {
@@ -110,33 +171,76 @@ export class LiveBoard {
   update(ids: Iterable<string>, history: EditHistory): void {
     const { scene } = this;
     // Objects are rewritten in place, so the revision's own numbers are put aside first.
-    this.saved ??= { ...scene, bounds: scene.bounds.slice(), geom: scene.geom.slice(), net: scene.net.slice(), layers: scene.layers.slice() };
-    const added: RenderComponent[] = [];
+    this.saved ??= {
+      ...scene, bounds: scene.bounds.slice(), geom: scene.geom.slice(), net: scene.net.slice(), layers: scene.layers.slice(), locked: scene.locked.slice(),
+    };
+    const added: ((w: SceneWriter) => void)[] = [];
     const first = scene.count;
     for (const id of ids) {
       const edit = history.of(id);
       const i = this.byId.get(id);
-      if (i !== undefined && scene.kind[i] === KIND.track) this.putTrack(i, edit);
-      else if (i !== undefined && scene.kind[i] === KIND.via) this.putVia(i, edit);
-      else {
-        const part = this.partAfter(id, edit);
-        if (i !== undefined) this.putPart(i, part);
-        else if (part) added.push(renderComponent(part, this.parts.push(null) - 1, this.kindOf));
+      switch (i === undefined ? edit?.target.kind : KIND_NAMES[scene.kind[i]!]) {
+        case "track": {
+          const t = this.after(i, edit, this.track.bind(this));
+          if (i !== undefined) this.putTrack(i, t);
+          else if (t) {
+            const source = this.tracks++;
+            this.stale.tracks.add(t.layer);
+            added.push((w) => w.track({ ...t, id, kind: "segment", mid: null, net: t.net || null, length: Math.hypot(t.end.x - t.start.x, t.end.y - t.start.y) }, source));
+          }
+          break;
+        }
+        case "via": {
+          const v = this.after(i, edit, this.via.bind(this));
+          if (i !== undefined) this.putVia(i, v);
+          else if (v) {
+            const source = this.vias.push(circleOf(v)) - 1;
+            this.stale.vias = true;
+            added.push((w) => w.via({ ...v, id, position: v, net: v.net || null, layers: [], via_type: "through" }, source));
+          }
+          break;
+        }
+        default: {
+          const part = this.partAfter(id, edit);
+          if (i !== undefined) this.putPart(i, part);
+          else if (part) {
+            const c = renderComponent(part, this.parts.push(null) - 1, this.kindOf);
+            added.push((w) => {
+              this.parts[c.index] = c;
+              this.partAt[c.index] = first + w.items.length;
+              w.component(c);
+              this.touch(c);
+            });
+          }
+        }
       }
     }
     if (added.length) {
       const w = this.writer.restart(first);
-      for (const c of added) {
-        this.parts[c.index] = c;
-        this.partAt[c.index] = first + w.items.length;
-        w.component(c);
-        this.touch(c);
-      }
+      for (const write of added) write(w);
       append(scene, w.finish());
-      w.items.forEach((item, k) => this.byId.set(item.id, first + k));
+      w.items.forEach((item, k) => {
+        this.byId.set(item.id, first + k);
+        this.changed(first + k);
+      });
     }
     Object.assign(scene, groupByNet(scene.net, scene.nets.length));
     this.grid = null;
+  }
+
+  /** What has been edited since the last time this was asked: objects, and nets that they were or are on. */
+  takeChanges(): { objects: ReadonlySet<number>; nets: ReadonlySet<number> } {
+    const { changes } = this;
+    this.changes = { objects: new Set(), nets: new Set() };
+    return changes;
+  }
+
+  /** To be called before and after an object is something else. */
+  private changed(i: number): void {
+    const net = this.scene.net[i]!;
+    this.changes.objects.add(i);
+    if (net >= 0) this.changes.nets.add(net);
+    this.copper.forget(i);
   }
 
   private partAfter(id: string, edit: Edit | null): Footprint | null {
@@ -150,6 +254,22 @@ export class LiveBoard {
     return edit?.kind === "edit_component" ? applyState(base, edit.after, this.flip) : base;
   }
 
+  /** A track or via with its edit in effect. Null: it isn't on the board. */
+  private after<T extends TrackNow | ViaNow>(i: number | undefined, edit: Edit | null, was: (i: number, s: Scene) => T): T | null {
+    if (edit?.kind.startsWith("remove_")) return null;
+    if (edit?.kind.startsWith("add_")) return { net: "", locked: false, ...edit.after } as unknown as T;
+    if (i === undefined || i >= this.original.count) return null; // added earlier, and undone
+    return { ...was(i, this.original), ...edit?.after };
+  }
+
+  /** Takes objects off the board, from `i` up to `end`. */
+  private lose(i: number, end = i + 1): void {
+    const { scene } = this;
+    scene.layers.fill(this.nowhere, i, end);
+    scene.net.fill(-1, i, end);
+    for (let k = i; k < end; k++) scene.bounds.set([Infinity, Infinity, -Infinity, -Infinity], 4 * k);
+  }
+
   private putPart(i: number, part: Footprint | null): void {
     const { scene } = this;
     const source = scene.source[i]!;
@@ -160,13 +280,9 @@ export class LiveBoard {
       this.touch(was);
       for (let k = i + 1; k < end; k++) if (scene.net[k]! >= 0) scene.nets[scene.net[k]!]!.pads--;
     }
+    for (let k = i; k < end; k++) this.changed(k);
     this.parts[source] = part && renderComponent(part, source, this.kindOf);
-    if (!part) {
-      scene.layers.fill(this.nowhere, i, end);
-      scene.net.fill(-1, i, end);
-      for (let k = i; k < end; k++) scene.bounds.set([Infinity, Infinity, -Infinity, -Infinity], 4 * k);
-      return;
-    }
+    if (!part) return this.lose(i, end);
     const w = this.writer.restart(i);
     w.component(this.parts[source]!);
     this.touch(this.parts[source]!);
@@ -178,32 +294,59 @@ export class LiveBoard {
       scene.net[i + k] = item.net;
       scene.locked[i + k] = Number(item.locked);
       scene.labels[i + k] = item.label;
+      this.changed(i + k);
     });
   }
 
-  private putTrack(i: number, edit: Edit | null): void {
-    const { scene: s, original } = this;
-    if (s.shape[i] !== SHAPE.capsule) return; // only straight tracks have ends to move
+  private putTrack(i: number, t: TrackNow | null): void {
+    const { scene: s } = this;
+    const net = () => s.nets[s.net[i]!];
+    if (exists(s, i)) {
+      this.stale.tracks.add(s.layerSets[s.layers[i]!]![0]!);
+      if (net()) {
+        net()!.tracks--;
+        net()!.length -= this.trackLength(i);
+      }
+    }
+    this.changed(i);
+    if (!t) return this.lose(i);
     const a = s.geomStart[i]!;
-    const [x1, y1, x2, y2, r] = original.geom.subarray(a, a + 5) as unknown as [number, number, number, number, number];
-    const { start = { x: x1, y: y1 }, end = { x: x2, y: y2 } } = edit?.kind === "set_track_ends" ? edit.after : {};
-    const length = () => Math.hypot(s.geom[a + 2]! - s.geom[a]!, s.geom[a + 3]! - s.geom[a + 1]!);
-    const was = length();
-    s.geom.set([start.x, start.y, end.x, end.y], a);
-    this.stretched += length() - was;
-    if (s.net[i]! >= 0) s.nets[s.net[i]!]!.length += length() - was;
-    s.bounds.set([Math.min(start.x, end.x) - r, Math.min(start.y, end.y) - r, Math.max(start.x, end.x) + r, Math.max(start.y, end.y) + r], 4 * i);
-    this.stale.tracks.add(s.layerSets[s.layers[i]!]![0]!);
+    const reach = t.width / 2;
+    const straight = s.shape[i] === SHAPE.capsule;
+    if (straight) s.geom.set([t.start.x, t.start.y, t.end.x, t.end.y, reach], a);
+    else s.geom[a] = reach; // an arc stays where it is
+    this.put(i, t, this.writer.layerSet([t.layer]), straight ? s.geom.subarray(a, a + 4) : s.geom.subarray(a + 1, s.geomStart[i + 1]), reach);
+    this.stale.tracks.add(t.layer);
+    if (net()) {
+      net()!.tracks++;
+      net()!.length += this.trackLength(i);
+    }
   }
 
-  private putVia(i: number, edit: Edit | null): void {
-    const { scene: s, original } = this;
-    const a = s.geomStart[i]!;
-    const [x, y, r] = original.geom.subarray(a, a + 3) as unknown as [number, number, number];
-    const at: Point = edit?.kind === "move_via" ? edit.after : { x, y };
-    s.geom.set([at.x, at.y], a);
-    s.bounds.set([at.x - r, at.y - r, at.x + r, at.y + r], 4 * i);
+  private putVia(i: number, v: ViaNow | null): void {
+    const { scene: s } = this;
+    const net = () => s.nets[s.net[i]!];
     this.stale.vias = true;
+    if (exists(s, i) && net()) net()!.vias--;
+    this.changed(i);
+    if (!v) return this.lose(i);
+    const a = s.geomStart[i]!;
+    s.geom.set([v.x, v.y, v.diameter / 2], a);
+    this.vias[s.source[i]!] = circleOf(v);
+    this.put(i, v, i < this.original.count ? this.original.layers[i]! : this.everywhere, [v.x, v.y], v.diameter / 2);
+    if (net()) net()!.vias++;
+  }
+
+  /** What tracks and vias have in common. */
+  private put(i: number, { net, locked }: { net: string; locked: boolean }, layers: number, line: ArrayLike<number>, reach: number): void {
+    const { scene: s } = this;
+    const b = boundsOf({ line, reach });
+    s.bounds.set([b.minX, b.minY, b.maxX, b.maxY], 4 * i);
+    s.layers[i] = layers;
+    s.net[i] = this.writer.net(net);
+    s.locked[i] = Number(locked);
+    s.labels[i] = net;
+    this.changed(i);
   }
 
   // ---------------------------------------------------------------- drawing
@@ -261,21 +404,17 @@ export class LiveBoard {
     }
     if (stale.vias) {
       next.vias = [];
-      for (let i = 0; i < s.count; i++) if (s.kind[i] === KIND.via && !hidden.has(i)) next.vias.push(this.via(i));
+      for (let i = 0; i < s.count; i++) if (s.kind[i] === KIND.via && exists(s, i) && !hidden.has(i)) next.vias.push(this.vias[s.source[i]!]!);
     }
     this.drawn = next;
     stale.parts.clear();
     stale.tracks.clear();
     stale.vias = stale.holes = false;
   }
-
-  /** A via as it is drawn. */
-  via(i: number): Circle {
-    const { scene: s, board } = this;
-    const a = s.geomStart[i]!;
-    return { ...board.model.vias[s.source[i]!]!, x: s.geom[a]!, y: s.geom[a + 1]! };
-  }
 }
+
+/** A via as it is drawn. */
+export const circleOf = ({ x, y, diameter, drill }: Pick<ViaNow, "x" | "y" | "diameter" | "drill">): Circle => ({ x, y, r: diameter / 2, width: drill / 2 });
 
 /** Adds a track of the scene to strokes grouped by width, as the renderer wants them. A straight one may have other ends. */
 export function addTrack(groups: Map<number, StrokeGroup>, s: Scene, i: number, start?: Point, end?: Point): void {

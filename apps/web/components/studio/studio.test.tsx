@@ -28,11 +28,16 @@ const row = (list: string, name: RegExp) => within(screen.getByRole("list", { na
 /** What a property says: the text in its field when it can be edited. */
 const value = (label: string) => {
   const shown = properties().getAllByText(label)[0]!.closest("dt")!.nextElementSibling!;
-  return shown.querySelector("input")?.value ?? shown.textContent;
+  return shown.querySelector<HTMLInputElement | HTMLSelectElement>("input, select")?.value ?? shown.textContent;
 };
 
 // jsdom does no layout; give the canvas a size so there is a viewport.
 const size = { clientWidth: 1000, clientHeight: 600 };
+/** A board position on the screen: 50 x 30 mm with lines of 0.05 fitted in 1000 x 600, with a 6% margin on each side. */
+const onScreen = (x: number, y: number) => {
+  const scale = Math.min(880 / 50.05, 528 / 30.05);
+  return { clientX: 500 + (x - 125) * scale, clientY: 300 + (y - 115) * scale };
+};
 const original = Object.fromEntries(Object.keys(size).map((k) => [k, Object.getOwnPropertyDescriptor(Element.prototype, k)!]));
 beforeAll(() => {
   for (const [k, v] of Object.entries(size)) Object.defineProperty(Element.prototype, k, { configurable: true, get: () => v });
@@ -94,17 +99,12 @@ describe("Studio", () => {
     expect(properties().getAllByText("Track width")[0]!.nextElementSibling!.textContent).toBe("Not set");
   });
 
-  it("fetches a track's properties when it is picked from the context menu", async () => {
+  it("shows a track's properties when it is picked from the context menu", async () => {
     await open();
-    const canvas = screen.getByRole("application");
-    // 50 x 30 mm board fitted in 1000 x 600 with a 6% margin of each side: find the scale from the outline's own width.
-    const scale = Math.min(880 / 50.05, 528 / 30.05);
-    const [x, y] = [500 + (115 - 125) * scale, 300 + (110 - 115) * scale]; // on the SIG track (110.825,110)-(118,110)
-    fireEvent.contextMenu(canvas, { clientX: x, clientY: y });
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(115, 110)); // on the SIG track (110.825,110)-(118,110)
     const menu = await screen.findByRole("menu");
     expect(menu.textContent).toContain("Track on F.Cu, SIG");
-    expect(await properties().findByText("Straight")).toBeTruthy();
-    expect([value("Width"), value("Length"), value("Start")]).toEqual(["0.300 mm", "7.175 mm", "110.825, 110.000"]);
+    expect([value("Type"), value("Net"), value("Width"), value("Length"), value("Start X"), value("Start Y"), value("End X")]).toEqual(["Straight", "SIG", "0.3", "7.175 mm", "110.825", "110", "118"]);
     await userEvent.click(within(menu).getByRole("menuitem", { name: "Highlight net" }));
     expect(screen.getByRole("button", { name: "Highlight the selected net" }).getAttribute("aria-pressed")).toBe("true");
   });
@@ -157,13 +157,29 @@ describe("Studio", () => {
 
   it("says which tools don't exist yet, and doesn't pretend to have results", async () => {
     await open();
-    for (const name of ["Route", "Validate"]) {
-      expect(screen.getByRole("button", { name: `${name} (not available yet)` }).getAttribute("aria-disabled")).toBe("true");
-    }
+    expect(screen.getByRole("button", { name: "Validate (not available yet)" }).getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(screen.getByRole("tab", { name: "Design rules" }));
     expect(screen.getByRole("link", { name: "Analysis" }).getAttribute("href")).toBe("/projects/p1/designs/d1?tab=analysis");
-    await userEvent.click(screen.getByRole("tab", { name: "Connectivity" }));
-    expect(screen.getByText(/Nothing has been edited.*The whole board is checked from Milestone 5.3 on/)).toBeTruthy();
+  });
+
+  it("lists what is wrong with the board's connections, and what can't be told", async () => {
+    const d = structuredClone(normalized);
+    d.tracks.splice(1, 1); // the VCC track from (109.175, 105) to (140, 105)
+    d.zones[0]!.fills = null; // as stored by VIA before it read the copper of zones
+    await open(client({ pcb: { normalized: vi.fn().mockResolvedValue(d) } }));
+    await userEvent.click(screen.getByRole("tab", { name: "Connectivity3" }));
+    const list = within(screen.getByRole("list", { name: "Connections" }));
+    expect(list.getAllByRole("listitem").map((l) => l.textContent)).toEqual([
+      "Short circuitC1.2 (GND) touches a track on B.Cu (SIG)", // the arc and the straight piece after it
+      "Short circuitC1.2 (GND) touches a track on B.Cu (SIG)",
+      "Not routedVCCa track on F.Cu from J1.1 to a track on F.Cu from R1.130.825 mm",
+    ]);
+    expect(screen.getByText(/1 net is left out: this revision was stored without the copper of its zones/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "2 short circuits, 1 not routed" })).toBeTruthy();
+    await userEvent.click(list.getByRole("button", { name: /VCC/ }));
+    expect([value("Tracks"), value("Nets")]).toEqual(["2", "1"]);
+    await userEvent.click(screen.getByRole("tab", { name: "Nets" }));
+    expect(row("Nets", /VCC/).textContent).toContain("1 open");
   });
 
   it("closes panels and remembers it", async () => {
@@ -293,10 +309,126 @@ describe("editing in Studio", () => {
     await change("Net", "GND");
     expect([value("Net"), value("Name")]).toEqual(["GND", "GND"]);
     await userEvent.click(screen.getByRole("tab", { name: /Connectivity/ }));
-    await waitFor(() => expect(names("Connection changes")).toEqual(["Short circuitR1.2 (GND) touches a track on F.Cu (SIG)"]));
-    expect(within(screen.getByRole("region", { name: "Status" })).getByText("1 short circuit")).toBeTruthy();
+    expect(names("Connections")).toEqual([
+      "Short circuitR1.2 (GND) touches a track on F.Cu (SIG)",
+      "Short, as beforeC1.2 (GND) touches a track on B.Cu (SIG)",
+      "Short, as beforeC1.2 (GND) touches a track on B.Cu (SIG)",
+      "Not routedGNDR1.2 to C1.210.101 mm", // from (110.825, 110) to (120, 114.225)
+    ]);
+    expect(within(screen.getByRole("region", { name: "Status" })).getByRole("button", { name: "3 short circuits, 1 not routed" })).toBeTruthy();
     await change("Net", " ");
     expect(value("Net")).toBe("");
+  });
+
+  /** A click on the board, in mm. */
+  const tap = (x: number, y: number, more: object = {}) => {
+    const canvas = screen.getByRole("application");
+    const at = { ...onScreen(x, y), button: 0, pointerId: 1, pointerType: "mouse", ...more };
+    fireEvent.pointerMove(canvas, at);
+    fireEvent.pointerDown(canvas, at);
+    fireEvent.pointerUp(canvas, at);
+  };
+
+  it("draws a track with the keyboard alone, and puts it on the board as one edit", async () => {
+    await open(editing());
+    tap(115, 110); // the SIG track from R1.2 to the via at (118, 110)
+    press("Delete");
+    await userEvent.click(screen.getByRole("tab", { name: /Connectivity/ }));
+    expect(names("Connections")[0]).toBe("Came apartSIGR1.2 to a via from C1.17.175 mm");
+    fireEvent.pointerLeave(screen.getByRole("application"));
+    await userEvent.click(row("Components", /R1/));
+    await userEvent.click(row("Pads", /SIG/));
+    press("x");
+    const options = within(screen.getByRole("toolbar", { name: "Route options" }));
+    expect(options.getByLabelText<HTMLInputElement>("Track width").value).toBe("0.3");
+    expect(options.getAllByText("most used on this net")).toHaveLength(2); // the via's size too
+    const canvas = screen.getByRole("application");
+    await waitFor(() => expect(document.activeElement).toBe(canvas));
+    expect(canvas.textContent).toContain("Routing SIG on F.Cu. Move the end");
+    // Onto the 0.5 mm grid at (111.5, 110), and from there 13 steps to the via.
+    await userEvent.keyboard("{ArrowRight}".repeat(14));
+    expect(options.getByText("7.175")).toBeTruthy();
+    await userEvent.keyboard("{Enter}");
+    expect(button("Undo: Route SIG")).toBeTruthy();
+    expect(canvas.textContent).not.toContain("Routing");
+    expect(names("Connections")).toHaveLength(2); // the two that were short before
+    await settled();
+    expect(server.transactions[1]!.changes).toMatchObject([{ kind: "add_track", after: { start: { x: 110.825, y: 110 }, end: { x: 118, y: 110 }, width: 0.3, layer: "F.Cu", net: "SIG" } }]);
+  });
+
+  it("goes on on the other side through a via, and takes clicks back", async () => {
+    await open(editing());
+    press("x");
+    const options = within(screen.getByRole("toolbar", { name: "Route options" }));
+    tap(149, 122); // not on the board's pour, which ends at x = 148.5
+    expect(await screen.findByText(/^Begin on a pad, a via or a track/)).toBeTruthy();
+    tap(140, 115); // J1.1, VCC: its tracks are 0.25 wide
+    expect(options.getByText("most used on this net")).toBeTruthy();
+    tap(145, 115);
+    press("v");
+    expect(options.getByRole("button", { name: "Place via" }).getAttribute("aria-pressed")).toBe("true");
+    expect(options.getByLabelText<HTMLSelectElement>("Layer").value).toBe("B.Cu");
+    tap(145, 120);
+    expect(screen.getByRole("application").textContent).toContain("Routing VCC on B.Cu. 2 corners placed");
+    tap(145, 125);
+    press("Backspace");
+    press("Escape"); // keeps what was clicked
+    expect(button("Undo: Route VCC")).toBeTruthy();
+    await settled();
+    expect(server.transactions[0]!.changes.map((c) => [c.kind, c.after])).toEqual([
+      ["add_track", { start: { x: 140, y: 115 }, end: { x: 145, y: 115 }, width: 0.25, layer: "F.Cu", net: "VCC" }],
+      ["add_track", { start: { x: 145, y: 115 }, end: { x: 145, y: 120 }, width: 0.25, layer: "F.Cu", net: "VCC" }],
+      ["add_via", { x: 145, y: 120, diameter: 0.6, drill: 0.3, net: "VCC" }], // as the only via of the board
+    ]);
+  });
+
+  it("doesn't place a track or via too close to something else, unless told to", async () => {
+    await open(editing());
+    tap(140, 110); // on a VCC track
+    press("n");
+    press("v");
+    const options = within(screen.getByRole("toolbar", { name: "Via options" }));
+    const warning = "Too close to a track on F.Cu (SIG): 0.050 mm, 0.200 mm needed"; // 0.5 less half of 0.6 and of 0.3
+    tap(114, 110.5);
+    expect(options.getByText(warning)).toBeTruthy();
+    expect(await screen.findByText(`${warning}.`)).toBeTruthy();
+    expect(button("Undo").getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(options.getByLabelText("Keep clearance"));
+    tap(114, 110.5);
+    expect(button("Undo: Add a via to VCC")).toBeTruthy();
+    press("Escape"); // back to selecting
+    tap(114, 110.6);
+    expect(properties().getAllByRole("status")[0]!.textContent).toBe(warning);
+    await change("Diameter", "0.2");
+    expect(properties().getByRole("alert").textContent).toBe("Larger than the drill.");
+    await change("Diameter", "0.4");
+    expect(value("Annular ring")).toBe("0.050 mm");
+    await change("Y", "111");
+    expect(properties().queryAllByRole("status")).toEqual([]);
+    await settled();
+    expect(server.transactions.map((t) => t.label)).toEqual(["Add a via to VCC", "Edit a via: diameter", "Move a via"]);
+  });
+
+  it("edits one track or several at a time", async () => {
+    await open(editing());
+    tap(115, 110);
+    await change("Width", "10mil");
+    expect(value("Width")).toBe("0.254");
+    await change("End X", "117");
+    // The via and the track behind it go along.
+    expect([value("End X"), value("Length")]).toEqual(["117", "6.175 mm"]);
+    await userEvent.selectOptions(field("Layer"), "B.Cu");
+    expect(value("Layer")).toBe("B.Cu");
+    press("z", { ctrlKey: true });
+    press("t"); // on to the via, two more tracks and an arc
+    expect([value("Tracks"), value("Vias"), value("Type"), field("Width").value, field("Width").placeholder]).toEqual(["4", "1", "3 straight, 1 arc", "", "Different"]);
+    await change("Width", "0.2");
+    expect(value("Width")).toBe("0.2");
+    await userEvent.click(field("Locked: can't be moved or deleted"));
+    press("Delete");
+    expect(await screen.findByText("All of these are locked. Unlock them first.")).toBeTruthy();
+    await settled();
+    expect(server.transactions.map((t) => [t.label, t.changes.length])).toEqual([["Edit a track: width", 1], ["Move a track's end", 3], ["Edit 4 tracks: width", 4], ["Edit 5 objects: locked", 5]]);
   });
 
   it("places one more of a footprint with the keyboard alone", async () => {

@@ -13,7 +13,7 @@ import { errorMessage } from "@/lib/errors";
 import { uuid } from "@/lib/uuid";
 
 import type { StudioController } from "./controller";
-import type { Edit, Transaction } from "./edits";
+import { storedEdit, type Transaction } from "./edits";
 
 export interface SyncState {
   /**
@@ -75,7 +75,7 @@ export class DraftSync {
 
   /** Puts the edits that the server has on the board. */
   private take({ version, transactions: made, cursor }: DesignDraft): void {
-    const transactions = made.map(({ label, changes }) => ({ label, changes: changes as unknown as Edit[] }));
+    const transactions = made.map(({ label, changes }) => ({ label, changes: changes.map(storedEdit) }));
     this.stored = { version, transactions, cursor };
     this.c.editor.load(transactions, cursor);
   }
@@ -253,6 +253,7 @@ export class DraftSync {
   /** Makes the next revision of the edits in effect. */
   async save(): Promise<void> {
     if (this.state.saving || !this.c.state.editable) return;
+    this.c.routing.stop(); // what was clicked of a track is saved too
     this.c.setEditable(false);
     this.set({ saving: true, failure: null });
     try {

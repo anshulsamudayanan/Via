@@ -7,17 +7,18 @@ import { errorMessage } from "@/lib/errors";
 import type { SourceObject } from "@/lib/pcb/board-protocol";
 import type { StudioController } from "@/lib/studio/controller";
 import { formatLength } from "@/lib/studio/grid";
-import { KIND, KIND_NAMES, objectBounds, SHAPE } from "@/lib/studio/scene";
+import { exists, KIND, KIND_NAMES, objectBounds } from "@/lib/studio/scene";
 import { useAsync } from "@/lib/use-async";
 
 import { ComponentProperties, PadProperties } from "./component-properties";
+import { CopperProperties } from "./copper-properties";
 import { useBoard, useLength, useStudio } from "./context";
 import { Prop, SectionTitle, words } from "./parts";
 
 const TITLES = { pad: "Pad", via: "Via", track: "Track", graphic: "Drawing", component: "Component", zone: "Zone" } as const;
 const PLURALS = { pad: "Pads", via: "Vias", track: "Tracks", graphic: "Drawings", component: "Components", zone: "Zones" } as const;
 
-/** Properties of what is selected, or of the board when nothing is. Those of components can be edited. */
+/** Properties of what is selected, or of the board when nothing is. Those of components, tracks and vias can be edited. */
 export function Inspector() {
   const { controller, state } = useStudio();
   const { selection } = state;
@@ -42,55 +43,25 @@ function SingleObject({ index }: { index: number }) {
       return <ComponentProperties index={index} />;
     case KIND.pad:
       return <PadProperties index={index} />;
+    case KIND.track:
+    case KIND.via:
+      return <CopperProperties items={[index]} />;
     default:
       return <FetchedObject index={index} />;
   }
 }
 
-/** Tracks, vias, zones and drawings stay in the worker, so one is fetched when it is looked at. */
+/** Zones and drawings can't be edited yet. They stay in the worker, so one is fetched when it is looked at. */
 function FetchedObject({ index }: { index: number }) {
-  const { controller, state } = useStudio();
+  const { controller } = useStudio();
   const { scene } = controller;
   const kind = KIND_NAMES[scene.kind[index]!] as SourceObject["kind"];
   const source = scene.source[index]!;
   const len = useLength();
-  const { units } = state;
   const { data: found, error } = useAsync(() => controller.board.object(kind, source), [controller, kind, source]);
   if (error) return <p className="px-3 py-2 text-xs text-danger">{errorMessage(error)}</p>;
-  if (!found) return null;
-  const point = (p: { x: number; y: number }) => `${formatLength(p.x, units)}, ${formatLength(p.y, units)}`;
-  // Tracks and vias that followed a part are where the scene has them now.
-  const [x1, y1, x2, y2] = scene.geom.subarray(scene.geomStart[index]!) as unknown as [number, number, number, number];
-  let rows: ReactNode;
-  if (found.kind === "track") {
-    const straight = scene.shape[index] === SHAPE.capsule;
-    const t = straight ? { ...found.object, start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, length: Math.hypot(x2 - x1, y2 - y1) } : found.object;
-    rows = (
-      <>
-        <Prop label="Type" value={t.kind === "arc" ? "Arc" : "Straight"} mono={false} />
-        <Prop label="Layer" value={t.layer} />
-        <Prop label="Width" value={len(t.width)} />
-        <Prop label="Length" value={len(t.length)} />
-        <Prop label="Start" value={point(t.start)} />
-        <Prop label="End" value={point(t.end)} />
-        <Prop label="Locked" value={t.locked === undefined ? "Unknown" : t.locked ? "Yes" : "No"} mono={false} />
-      </>
-    );
-  } else if (found.kind === "via") {
-    const v = found.object;
-    rows = (
-      <>
-        <Prop label="Type" value={words(v.via_type)} mono={false} />
-        <Prop label="X" value={len(x1)} />
-        <Prop label="Y" value={len(y1)} />
-        <Prop label="Diameter" value={len(v.diameter)} />
-        <Prop label="Drill" value={len(v.drill)} />
-        <Prop label="Annular ring" value={len((v.diameter - v.drill) / 2)} />
-        <Prop label="Layers" value={v.layers.join(", ")} />
-        <Prop label="Locked" value={v.locked === undefined ? "Unknown" : v.locked ? "Yes" : "No"} mono={false} />
-      </>
-    );
-  } else if (found.kind === "zone") {
+  let rows: ReactNode = null;
+  if (found?.kind === "zone") {
     const z = found.object;
     const rules = z.keepout_rules ? Object.entries(z.keepout_rules).filter(([, allowed]) => allowed === false).map(([k]) => words(k)) : [];
     rows = (
@@ -110,7 +81,7 @@ function FetchedObject({ index }: { index: number }) {
         )}
       </>
     );
-  } else {
+  } else if (found?.kind === "graphic") {
     const g = found.object;
     rows = (
       <>
@@ -135,23 +106,33 @@ function Many() {
     if (scene.net[i]! >= 0) nets.add(scene.net[i]!);
   }
   const b = objectBounds(scene, state.selection);
+  const copper = state.selection.filter((i) => scene.kind[i] === KIND.track || scene.kind[i] === KIND.via);
   return (
-    <dl className="py-1">
-      {KIND_NAMES.map((k, i) => (counts[i] ? <Prop key={k} label={PLURALS[k]} value={counts[i]} /> : null))}
-      {nets.size ? <Prop label="Nets" value={nets.size} /> : null}
-      {b ? (
+    <>
+      <dl className="py-1">
+        {KIND_NAMES.map((k, i) => (counts[i] ? <Prop key={k} label={PLURALS[k]} value={counts[i]} /> : null))}
+        {nets.size ? <Prop label="Nets" value={nets.size} /> : null}
+        {b ? (
+          <>
+            <Prop label="Extent" value={`${formatLength(b.maxX - b.minX, state.units)} × ${len(b.maxY - b.minY)}`} />
+            <Prop label="Centre" value={`${formatLength((b.minX + b.maxX) / 2, state.units)}, ${formatLength((b.minY + b.maxY) / 2, state.units)}`} />
+          </>
+        ) : null}
+      </dl>
+      {copper.length ? (
         <>
-          <Prop label="Extent" value={`${formatLength(b.maxX - b.minX, state.units)} × ${len(b.maxY - b.minY)}`} />
-          <Prop label="Centre" value={`${formatLength((b.minX + b.maxX) / 2, state.units)}, ${formatLength((b.minY + b.maxY) / 2, state.units)}`} />
+          <SectionTitle>{copper.length === state.selection.length ? "All of them" : `The ${copper.length} tracks and vias`}</SectionTitle>
+          <CopperProperties key={copper.join()} items={copper} />
         </>
       ) : null}
-    </dl>
+    </>
   );
 }
 
 function NetFacts({ net }: { net: number }) {
   const { controller, state } = useStudio();
   const len = useLength();
+  const missing = useBoard(missingByNet)[net]!;
   const n = controller.scene.nets[net]!;
   const { constraints } = controller.board.info;
   // KiCad 8 and later can put a net in several classes.
@@ -173,6 +154,7 @@ function NetFacts({ net }: { net: number }) {
         <Prop label="Vias" value={n.vias} />
         {n.zones ? <Prop label="Zones" value={n.zones} /> : null}
         <Prop label="Track length" value={len(n.length)} />
+        <Prop label="Missing" value={missing === null ? "Unknown: this revision was stored without the copper of its pours" : missing ? `${missing} connection${missing === 1 ? "" : "s"}` : "Nothing"} mono={false} />
       </dl>
       <SectionTitle>Constraints</SectionTitle>
       {classes.length ? classes.map((c) => <ClassFacts key={c.name} c={c} />) : <p className="px-3 py-2 text-xs text-muted">This revision has no net class for this net.</p>}
@@ -193,11 +175,31 @@ function ClassFacts({ c }: { c: NetClassInfo }) {
   );
 }
 
+/** How many connections each net misses. Null: that can't be told. */
+export function missingByNet({ scene, editor }: StudioController): (number | null)[] {
+  const counts: (number | null)[] = scene.nets.map(() => 0);
+  for (const { net } of editor.connectivity.missing) counts[net]!++;
+  for (const net of scene.unknownPours) counts[net] = null;
+  return counts;
+}
+
 /** What edits change of the numbers that the parser gives. */
-function counted({ live, board }: StudioController) {
+function counted({ live, scene }: StudioController) {
   const parts = live.components();
   const back = parts.filter((c) => c.side === "bottom").length;
-  return { front: parts.length - back, back, pads: parts.reduce((n, c) => n + c.source.pads.length, 0), length: board.info.stats.total_track_length + live.stretched };
+  let [tracks, vias, length, width, drill] = [0, 0, 0, Infinity, Infinity];
+  for (let i = 0; i < scene.count; i++) {
+    if (!exists(scene, i)) continue;
+    if (scene.kind[i] === KIND.track) {
+      tracks++;
+      length += live.trackLength(i);
+      width = Math.min(width, live.track(i).width);
+    } else if (scene.kind[i] === KIND.via) {
+      vias++;
+      drill = Math.min(drill, live.via(i).drill);
+    }
+  }
+  return { front: parts.length - back, back, pads: parts.reduce((n, c) => n + c.source.pads.length, 0), tracks, vias, length, width, drill };
 }
 
 function BoardFacts() {
@@ -217,13 +219,13 @@ function BoardFacts() {
         <Prop label="Components" value={`${now.front} front, ${now.back} back`} />
         <Prop label="Pads" value={now.pads} />
         <Prop label="Nets" value={stats.net_count} />
-        <Prop label="Tracks, vias" value={`${stats.track_count}, ${stats.via_count}`} />
+        <Prop label="Tracks, vias" value={`${now.tracks}, ${now.vias}`} />
         <Prop label="Track length" value={len(now.length, 1)} />
       </dl>
       <SectionTitle>Smallest on the board</SectionTitle>
       <dl className="py-1">
-        <Prop label="Track width" value={stats.min_track_width === null ? "No tracks" : len(stats.min_track_width)} />
-        <Prop label="Via drill" value={stats.min_via_drill === null ? "No vias" : len(stats.min_via_drill)} />
+        <Prop label="Track width" value={now.tracks ? len(now.width) : "No tracks"} />
+        <Prop label="Via drill" value={now.vias ? len(now.drill) : "No vias"} />
       </dl>
       {constraints.net_classes?.length ? (
         <>

@@ -419,6 +419,8 @@ export interface Graphic {
   width: number;
   points: Point[];
   filled: boolean;
+  /** Schema 1.2+: of a drawing on copper. */
+  net?: string | null;
 }
 
 export interface Pad {
@@ -488,6 +490,15 @@ export interface ViaDef {
   locked?: boolean;
 }
 
+/** One island of a filled zone: copper that is really there. */
+export interface ZoneFill {
+  layer: string;
+  /** Its edge in units of 0.1 µm: x and y of the first corner, then the step to each next one. */
+  path: number[];
+  /** Width in mm of a line drawn along the edge that is copper too (KiCad 5). */
+  stroke: number;
+}
+
 export interface Zone {
   net: string | null;
   layers: string[];
@@ -503,6 +514,8 @@ export interface Zone {
   priority?: number | null;
   clearance?: number | null;
   min_thickness?: number | null;
+  /** Schema 1.2+. Empty: the zone isn't filled. */
+  fills?: ZoneFill[] | null;
 }
 
 export interface StackupLayer {

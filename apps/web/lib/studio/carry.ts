@@ -1,5 +1,5 @@
 /**
- * Parts on their way to another place, with the copper that stays connected to them.
+ * Parts, tracks and vias on their way to another place, with the copper that stays connected to them.
  *
  * They share one motion: mirrored (a flip to the other side), turned, then shifted. A drag across the board and a
  * single key press use the same code, and nothing changes until the caller commits `edits()`.
@@ -11,10 +11,31 @@ import { type Circle, type RenderComponent, renderComponent, type StrokeGroup } 
 import { rotate } from "@/lib/pcb/geometry";
 
 import { angle, applyState, carrier, type NewComponentState, type Placement, placementOf, round6 } from "./component-state";
-import type { Edit } from "./edits";
+import type { Edit, TrackState } from "./edits";
 import { distanceTo } from "./hit-test";
-import { addTrack, type Drawable, type LiveBoard } from "./live-board";
+import { addTrack, circleOf, type Drawable, type LiveBoard } from "./live-board";
 import { KIND, SHAPE } from "./scene";
+
+/** Something that is moved with the pointer: parts and copper as they are (`Carry`), or a track between its neighbours (`TrackDrag`). */
+export interface Motion {
+  /** How far it has been moved. */
+  readonly shift: Point;
+  /** The point that is kept on the grid, where it is now. */
+  readonly lead: Point;
+  /** Moves everything by a distance, then the lead onto the grid. */
+  moveBy(x: number, y: number, snapped?: Snap): void;
+  edits(): Edit[];
+  /** Objects of the scene that are drawn by this meanwhile, not by the board. */
+  taken(): number[];
+  /** What keeps its shape: traced once, and drawn moved by `shift`. */
+  rigid(): { drawing: Drawable; boxes: readonly RenderComponent[] } | null;
+  /** Copper that doesn't, as it is now. */
+  copper(): Drawable | null;
+  /** Tells where places on the moved objects are now: an object of the scene, and the place as it was. */
+  places(): (i: number, p: Point) => Point;
+}
+export type Snap = (x: number, y: number) => readonly [number, number];
+export const NO_SNAP: Snap = (x, y) => [x, y];
 
 export interface Passenger {
   id: string;
@@ -26,32 +47,60 @@ export interface Passenger {
   create?: Omit<NewComponentState, keyof Placement>;
 }
 
-/** Which ends of a straight track are held, each by the passenger with that position in the list. */
+/** What is to be moved. */
+export interface Load {
+  parts?: readonly Passenger[];
+  /** Tracks and vias, as objects of the scene. Of a track that isn't moved as a whole: the one end that is. */
+  copper?: ReadonlyMap<number, "whole" | "start" | "end">;
+}
+
+/** Which ends of a straight track are held: each by the part with that place in the list, or by the motion itself. */
 interface Held {
   start?: number;
   end?: number;
 }
+const MOTION = -1;
 
 const EPS = 1e-6;
+const same = (a: Point, b: Point) => Math.abs(a.x - b.x) <= EPS && Math.abs(a.y - b.y) <= EPS;
 
-export class Carry {
+/** What makes a track end at other points. Nothing when they are where it ends now; its removal when they are one point. */
+export function trackEdit(live: LiveBoard, i: number, to: TrackState): Edit[] {
+  const was = live.track(i);
+  const { start, end } = { ...was, ...to };
+  if (same(start, end)) return [{ kind: "remove_track", target: live.target(i), after: {} }];
+  const after: TrackState = { ...(same(start, was.start) ? {} : { start }), ...(same(end, was.end) ? {} : { end }), ...(to.layer && to.layer !== was.layer ? { layer: to.layer } : {}) };
+  return Object.keys(after).length ? [{ kind: "edit_track", target: live.target(i), after }] : [];
+}
+
+/** Where an end of a track is, once the track is as `to` says. */
+export function endAt(live: LiveBoard, i: number, p: Point, to: TrackState | undefined): Point {
+  return (same(p, live.track(i).start) ? to?.start : to?.end) ?? p;
+}
+
+export class Carry implements Motion {
   shift: Point = { x: 0, y: 0 };
+  readonly passengers: readonly Passenger[];
+  private readonly own: ReadonlyMap<number, "whole" | "start" | "end">;
   private turn = 0;
   private mirrored = false;
-  private ghost: Drawable | null = null;
-  private boxes: RenderComponent[] = [];
+  private ghost: { drawing: Drawable; boxes: readonly RenderComponent[] } | null = null;
   private held: { tracks: Map<number, Held>; vias: Map<number, number> } | null = null;
 
   constructor(
     private readonly live: LiveBoard,
-    /** The first one is kept on the grid. */
-    readonly passengers: readonly Passenger[],
+    { parts = [], copper = new Map() }: Load,
     /** Turns and flips go around this point. */
     private readonly pivot: Point,
     private readonly follow: boolean,
-  ) {}
+    /** Kept on the grid. By default that is the first part. */
+    private readonly anchor: Placement = parts[0] ? placementOf(parts[0].part) : { ...pivot, rotation: 0, side: "top" },
+  ) {
+    this.passengers = parts;
+    this.own = copper;
+  }
 
-  /** Where something goes that is at `p` when the parts are picked up. */
+  /** Where something goes that is at `p` when it is picked up. */
   place(p: Placement): Placement {
     const { pivot, turn, mirrored, shift } = this;
     const [x, y] = rotate([(p.x - pivot.x) * (mirrored ? -1 : 1), p.y - pivot.y], turn);
@@ -63,9 +112,13 @@ export class Carry {
     };
   }
 
-  /** The part that is kept on the grid, where it is now. */
+  private point = ({ x, y }: Point): Point => {
+    const to = this.place({ x, y, rotation: 0, side: "top" });
+    return { x: to.x, y: to.y };
+  };
+
   get lead(): Placement {
-    return this.place(placementOf(this.passengers[0]!.part));
+    return this.place(this.anchor);
   }
 
   /** Counter-clockwise, in degrees. */
@@ -81,8 +134,7 @@ export class Carry {
     this.ghost = this.held = null;
   }
 
-  /** Moves everything by a distance, then the lead part onto the grid. */
-  moveBy(x: number, y: number, snapped: (x: number, y: number) => readonly [number, number] = (a, b) => [a, b]): void {
+  moveBy(x: number, y: number, snapped = NO_SNAP): void {
     this.shift = { x, y };
     const { lead } = this;
     const [gx, gy] = snapped(lead.x, lead.y);
@@ -90,6 +142,7 @@ export class Carry {
   }
 
   edits(): Edit[] {
+    const { live } = this;
     const edits: Edit[] = [];
     for (const { id, at, part, create } of this.passengers) {
       const from = placementOf(part);
@@ -102,55 +155,64 @@ export class Carry {
       if (to.x !== from.x || to.y !== from.y) Object.assign(after, { x: to.x, y: to.y });
       if (to.rotation !== from.rotation) after.rotation = to.rotation;
       if (to.side !== from.side) after.side = to.side;
-      if (Object.keys(after).length) edits.push({ kind: "edit_component", target: this.live.target(at!), after });
+      if (Object.keys(after).length) edits.push({ kind: "edit_component", target: live.target(at!), after });
     }
-    if (!edits.length) return edits;
     const { tracks, vias } = this.followers();
-    for (const [i, p] of vias) edits.push({ kind: "move_via", target: this.live.target(i), after: p });
-    for (const [i, ends] of tracks) edits.push({ kind: "set_track_ends", target: this.live.target(i), after: ends });
+    for (const [i, p] of vias) if (!same(p, live.via(i))) edits.push({ kind: "edit_via", target: live.target(i), after: p });
+    for (const [i, to] of tracks) edits.push(...trackEdit(live, i, to));
     return edits;
   }
 
-  // ---------------------------------------------------------------- copper that follows
+  // ---------------------------------------------------------------- copper
 
-  /** Tracks and vias being carried along: their objects in the scene. */
-  attached(): number[] {
+  taken(): number[] {
     const { tracks, vias } = this.holding();
-    return [...tracks.keys(), ...vias.keys()];
+    return [...this.passengers.flatMap((p) => p.at ?? []), ...tracks.keys(), ...vias.keys()];
   }
 
-  /** Where the held ends and vias are now. */
-  private followers(): { tracks: Map<number, { start?: Point; end?: Point }>; vias: Map<number, Point> } {
-    const { geom, geomStart } = this.live.scene;
-    const move = this.passengers.map(({ part }) => carrier(placementOf(part), this.place(placementOf(part))));
-    const at = (i: number, k: number): Point => ({ x: geom[geomStart[i]! + k]!, y: geom[geomStart[i]! + k + 1]! });
+  /** Where the held tracks and vias are now. */
+  private followers(): { tracks: Map<number, TrackState>; vias: Map<number, Point> } {
+    const { live, own, mirrored } = this;
     const { tracks, vias } = this.holding();
+    const carriers = this.passengers.map(({ part }) => carrier(placementOf(part), this.place(placementOf(part))));
+    const move = (by: number) => carriers[by] ?? this.point;
     return {
-      vias: new Map([...vias].map(([i, by]) => [i, move[by]!(at(i, 0))])),
-      tracks: new Map([...tracks].map(([i, { start, end }]) => [i, {
-        ...(start === undefined ? {} : { start: move[start]!(at(i, 0)) }),
-        ...(end === undefined ? {} : { end: move[end]!(at(i, 2)) }),
-      }])),
+      vias: new Map([...vias].map(([i, by]) => [i, move(by)(live.via(i))])),
+      tracks: new Map([...tracks].map(([i, { start, end }]) => {
+        const t = live.track(i);
+        return [i, {
+          ...(start === undefined ? {} : { start: move(start)(t.start) }),
+          ...(end === undefined ? {} : { end: move(end)(t.end) }),
+          ...(mirrored && own.get(i) === "whole" ? { layer: live.flip(t.layer) } : {}),
+        }];
+      })),
     };
   }
 
   /**
-   * What is attached to the parts' pads: vias centred in one, and straight tracks that end in one or in such a via.
-   * A track stays behind when it is locked, an arc, or on a layer that the pad leaves when it is flipped.
+   * The copper that is moved, and what is attached to it and to the parts' pads: vias centred in a pad, and straight
+   * tracks that end in a pad, a via or another track. A track stays behind when it is locked, an arc, or on a layer that
+   * what holds it leaves when it is flipped.
    */
   private holding(): { tracks: Map<number, Held>; vias: Map<number, number> } {
     if (this.held) return this.held;
-    const { live, passengers, mirrored } = this;
+    const { live, own, passengers, mirrored } = this;
     const { scene: s, index, flip } = live;
     const tracks = new Map<number, Held>();
     const vias = new Map<number, number>();
+    for (const [i, what] of own) {
+      if (s.kind[i] === KIND.via) vias.set(i, MOTION);
+      else tracks.set(i, { ...(what === "end" ? {} : { start: MOTION }), ...(what === "start" ? {} : { end: MOTION }) });
+    }
     const inside = (k: number, i: number, at: number) => distanceTo(s, k, s.geom[s.geomStart[i]! + at]!, s.geom[s.geomStart[i]! + at + 1]!) <= EPS;
-    /** What pad or via `k` holds on to, if it is on the layers `now` and will be on the layers `then`. */
-    const hold = (k: number, now: readonly string[], then: readonly string[], by: number) => {
+    /** What object `k` holds on to. A flip takes it to other layers, unless it goes through the whole board. */
+    const hold = (k: number, by: number) => {
+      const now = s.layerSets[s.layers[k]!]!;
+      const then = mirrored && s.kind[k] !== KIND.via ? now.map(flip) : now;
       const [minX, minY, maxX, maxY] = s.bounds.subarray(4 * k, 4 * k + 4) as unknown as [number, number, number, number];
       index.each({ minX, minY, maxX, maxY }, (i) => {
         const on = s.layerSets[s.layers[i]!]!;
-        if (s.locked[i] || s.net[i] !== s.net[k] || !on.some((l) => now.includes(l)) || !on.some((l) => then.includes(l))) return;
+        if (s.locked[i] || own.has(i) || s.net[i] !== s.net[k] || !on.some((l) => now.includes(l)) || !on.some((l) => then.includes(l))) return;
         if (s.kind[i] === KIND.via && s.kind[k] === KIND.pad && !vias.has(i) && inside(k, i, 0)) vias.set(i, by);
         if (s.kind[i] !== KIND.track || s.shape[i] !== SHAPE.capsule) return;
         const held = { ...tracks.get(i) };
@@ -161,43 +223,50 @@ export class Carry {
     };
     if (this.follow) {
       passengers.forEach(({ at }, by) => {
-        for (let k = (at ?? s.count) + 1; k < s.count && s.parent[k] === at; k++) {
-          const now = s.layerSets[s.layers[k]!]!;
-          hold(k, now, mirrored ? now.map(flip) : now, by);
-        }
+        for (let k = (at ?? s.count) + 1; k < s.count && s.parent[k] === at; k++) hold(k, by);
       });
-      for (const [i, by] of [...vias]) hold(i, s.layerSets[s.layers[i]!]!, s.layerSets[s.layers[i]!]!, by);
+      for (const [i, by] of [...vias]) hold(i, by);
+      for (const [i, what] of own) if (what === "whole" && s.kind[i] === KIND.track) hold(i, MOTION);
     }
     return (this.held = { tracks, vias });
   }
 
   // ---------------------------------------------------------------- drawing
 
-  /** The parts as they are now but for the shift, so they are traced once and then only moved along. */
-  parts(): { drawing: Drawable; boxes: readonly RenderComponent[] } {
-    if (!this.ghost) {
-      const { shift } = this;
-      this.shift = { x: 0, y: 0 };
-      this.boxes = this.passengers.map(({ part }, i) => renderComponent(applyState(part, this.place(placementOf(part)), this.live.flip), i, this.live.kindOf));
-      this.shift = shift;
-      this.ghost = this.live.drawable(this.boxes);
-    }
-    return { drawing: this.ghost, boxes: this.boxes };
+  places(): (i: number, p: Point) => Point {
+    const { live, live: { scene: { kind } } } = this;
+    const { tracks, vias } = this.followers();
+    return (i, p) => (kind[i] === KIND.track ? endAt(live, i, p, tracks.get(i)) : kind[i] === KIND.via ? (vias.get(i) ?? p) : this.point(p));
   }
 
-  /** The tracks and vias that follow, where they are now. Null when there are none. */
-  copper(): Drawable | null {
-    const { live } = this;
-    const { scene: s } = live;
-    const { tracks, vias } = this.followers();
-    if (!tracks.size && !vias.size) return null;
-    const layers = new Map<string, Map<number, StrokeGroup>>();
-    for (const [i, { start, end }] of tracks) {
-      const layer = s.layerSets[s.layers[i]!]![0]!;
-      if (!layers.has(layer)) layers.set(layer, new Map());
-      addTrack(layers.get(layer)!, s, i, start, end);
+  rigid(): { drawing: Drawable; boxes: readonly RenderComponent[] } {
+    if (!this.ghost) {
+      const { shift, live } = this;
+      this.shift = { x: 0, y: 0 };
+      const boxes = this.passengers.map(({ part }, i) => renderComponent(applyState(part, this.place(placementOf(part)), live.flip), i, live.kindOf));
+      this.ghost = { drawing: this.draw(boxes, true) ?? live.drawable(boxes), boxes };
+      this.shift = shift;
     }
-    const circles: Circle[] = [...vias].map(([i, p]) => ({ ...live.via(i), ...p }));
-    return live.drawable([], new Map([...layers].map(([l, groups]) => [l, [...groups.values()]])), circles);
+    return this.ghost;
+  }
+
+  copper(): Drawable | null {
+    return this.draw([], false);
+  }
+
+  /** `whole`: the tracks and vias that are moved as they are, otherwise those that follow. */
+  private draw(parts: RenderComponent[], whole: boolean): Drawable | null {
+    const { live, own } = this;
+    const { tracks, vias } = this.followers();
+    const wanted = (i: number) => (own.get(i) === "whole") === whole;
+    const paths = new Map<string, Map<number, StrokeGroup>>();
+    for (const [i, to] of tracks) {
+      if (!wanted(i)) continue;
+      const layer = to.layer ?? live.track(i).layer;
+      if (!paths.has(layer)) paths.set(layer, new Map());
+      addTrack(paths.get(layer)!, live.scene, i, to.start, to.end);
+    }
+    const circles: Circle[] = [...vias].filter(([i]) => wanted(i)).map(([i, p]) => circleOf({ ...live.via(i), ...p }));
+    return paths.size || circles.length ? live.drawable(parts, new Map([...paths].map(([l, groups]) => [l, [...groups.values()]])), circles) : null;
   }
 }

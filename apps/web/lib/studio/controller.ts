@@ -15,16 +15,20 @@ import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { drawBoard, type LayerOptions, type ObjectToggles } from "@/lib/pcb/renderer";
 import { fitViewport, focusOn, panBy, screenToWorld, type Viewport, zoomAt } from "@/lib/pcb/viewport";
 
+import type { Motion } from "./carry";
+import { chainOf, type End, type Missing, objectsOf } from "./connectivity";
 import { Editor } from "./editor";
 import { GRID_SIZES, snap, type Units, visibleStep } from "./grid";
 import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
 import { LiveBoard } from "./live-board";
-import { drawCarried, drawNet, drawPointer, drawSelection } from "./overlay";
+import { drawCarried, drawHandles, drawMissing, drawNet, drawPointer, drawRoute, drawSelection } from "./overlay";
+import type { Corners, ViaSize } from "./route";
+import { Routing } from "./routing";
 import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Scene } from "./scene";
 import type { SpatialIndex } from "./spatial-index";
 
-export type Tool = "select" | "pan";
+export type Tool = "select" | "pan" | "route" | "via";
 
 export interface StudioPrefs {
   units: Units;
@@ -33,8 +37,14 @@ export interface StudioPrefs {
   snapToGrid: boolean;
   labels: boolean;
   dimInactive: boolean;
-  /** Tracks that end in a part's pads go along when it moves. */
+  /** What is connected goes along when something moves: tracks that end in a part's pads, a track's neighbours. */
   follow: boolean;
+  /** Lines between the places that still have to be connected. */
+  missing: boolean;
+  /** The angles that new tracks turn at. */
+  corners: Corners;
+  /** New tracks and vias aren't placed where they would be too close to something. */
+  keepClear: boolean;
 }
 
 export interface StudioState extends StudioPrefs {
@@ -44,7 +54,12 @@ export interface StudioState extends StudioPrefs {
   version: number;
   /** What is being moved with the pointer, in the history's words. */
   carrying: string | null;
+  /** The track that is being drawn: its net, the layer that a via will take it to next, and how many clicks it has had. */
+  route: { net: string | null; via: string | null; clicks: number } | null;
   tool: Tool;
+  /** Sizes for new tracks and vias that were typed. Null: what the net's class says, or what the board has. */
+  trackWidth: number | null;
+  viaSize: ViaSize | null;
   /** Selected objects, as indices into the scene. */
   selection: readonly number[];
   /** Kinds a click or box may select. */
@@ -79,6 +94,7 @@ const HEAVY_PRIMITIVES = 40_000;
 const HEAVY_SELECTION = 3_000;
 const CLICK_SLOP_PX = 3;
 const PICK_TOLERANCE_PX = 4;
+const HANDLE_REACH_PX = 7;
 const ZOOM_STEP = 1.3;
 const NOTHING: readonly number[] = [];
 /** Kinds with their own on/off switch. The rest are shown and hidden by layer alone. */
@@ -89,6 +105,8 @@ type Gesture =
   | { type: "press"; x: number; y: number; additive: boolean; touch: boolean }
   /** Carried parts are put down when the button comes up. */
   | { type: "carry" }
+  /** A track or via that is being drawn is placed when the button comes up. */
+  | { type: "draw" }
   | { type: "marquee"; from: [number, number]; to: [number, number]; startX: number; endX: number; additive: boolean }
   | { type: "pinch"; distance: number; x: number; y: number };
 
@@ -107,6 +125,7 @@ export interface PointerInput {
 export class StudioController {
   readonly live: LiveBoard;
   readonly editor: Editor;
+  readonly routing: Routing;
   state: StudioState;
   cursor: CursorInfo | null = null;
   /** Zoom relative to the fitted board. */
@@ -151,6 +170,7 @@ export class StudioController {
   ) {
     this.live = new LiveBoard(board);
     this.editor = new Editor(this, this.live);
+    this.routing = new Routing(this, this.live);
     this.heavyBoard = board.model.counts.tracks + board.model.counts.pads > HEAVY_PRIMITIVES;
     const front = board.model.layers.find((l) => l.kind === "copper" && l.side === "top") ?? board.model.layers.find((l) => l.kind === "copper");
     this.state = {
@@ -165,6 +185,9 @@ export class StudioController {
       editable: false,
       version: 0,
       carrying: null,
+      route: null,
+      trackWidth: null,
+      viaSize: null,
     };
     if (from) {
       const { tool, filter, visibleLayers, show, activeLayer } = from;
@@ -211,7 +234,7 @@ export class StudioController {
     this.listeners.forEach((l) => l());
   }
 
-  /** Puts the crosshair somewhere without the pointer: the arrow keys have moved what is being carried. */
+  /** Puts the crosshair somewhere without the pointer: the arrow keys have moved what is being carried or drawn. */
   pointAt(x: number, y: number): void {
     this.setCursor({ x, y, hover: null });
   }
@@ -310,6 +333,8 @@ export class StudioController {
       dimActive: s.net !== null,
     });
     drawNet(ctx, this.scene, this.netItems, vp, dpr, this.theme);
+    const { live } = this;
+    if (s.missing) drawMissing(ctx, this.editor.connectivity.missing.filter((m) => !live.isHidden(m.from.piece) && !live.isHidden(m.to.piece)), s.net, { viewport: vp, dpr, theme: this.theme });
     if (s.labels) drawLabels(ctx, { scene: this.scene, index: this.index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: this.inPlace });
     if (this.heavy) {
       const snap = this.snapshot?.canvas ?? document.createElement("canvas");
@@ -342,7 +367,10 @@ export class StudioController {
     if (!ctx || !this.vp) return;
     const { selection } = this.state;
     const items = this.editor.carrying || (moving && selection.length > HEAVY_SELECTION) ? NOTHING : selection;
-    drawSelection(ctx, this.scene, items, this.selectionPads, { viewport: this.vp, dpr: this.dpr, theme: this.theme });
+    const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
+    drawSelection(ctx, this.scene, items, this.selectionPads, frame);
+    const { handles } = this.editor;
+    if (handles !== null) drawHandles(ctx, [this.live.track(handles).start, this.live.track(handles).end], frame);
   }
 
   private paintOverlay(): void {
@@ -351,14 +379,28 @@ export class StudioController {
     const g = this.gesture;
     const c = this.cursor;
     const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
-    const move = this.editor.carrying?.move;
-    if (move) drawCarried(ctx, move, frame, this.layerOptions(this.vp));
+    const { editor, routing, live } = this;
+    const move = editor.carrying?.move;
+    const drawing = routing.route ?? routing.spot;
+    if (move) {
+      drawCarried(ctx, move, frame, this.layerOptions(this.vp));
+      if (this.state.missing) drawMissing(ctx, this.carriedMissing(move), this.state.net, frame);
+    } else if (drawing) drawRoute(ctx, live, routing, (net) => editor.clearance.between(net, net), frame, this.layerOptions(this.vp));
+    const at = move?.lead ?? routing.route?.end ?? routing.spot;
     drawPointer(ctx, this.scene, {
       ...frame,
       hover: g || move ? null : (c?.hover ?? null),
       marquee: g?.type === "marquee" ? { box: boxOf(g.from, g.to), enclosed: g.endX >= g.startX } : null,
-      crosshair: move ? [move.lead.x, move.lead.y] : c && this.state.tool === "select" ? this.snapped(c.x, c.y) : null,
-    }, move !== undefined);
+      crosshair: at ? [at.x, at.y] : c && this.state.tool !== "pan" ? this.snapped(c.x, c.y) : null,
+    }, Boolean(move ?? drawing));
+  }
+
+  /** The missing connections of what is being carried, where they are now. */
+  private carriedMissing(move: Motion) {
+    const { live } = this;
+    const now = move.places();
+    const place = ({ piece, x, y }: End) => (live.isHidden(piece) ? now(piece, { x, y }) : { x, y });
+    return this.editor.connectivity.missing.filter((m) => live.isHidden(m.from.piece) || live.isHidden(m.to.piece)).map((m) => ({ ...m, from: place(m.from), to: place(m.to) }));
   }
 
   private drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport): void {
@@ -449,7 +491,7 @@ export class StudioController {
   // ---------------------------------------------------------------- what can be seen and picked
 
   /** Drawn right now: its layer is on and its kind isn't hidden. */
-  private drawn = (i: number): boolean => {
+  drawn = (i: number): boolean => {
     const key = SWITCH[this.scene.kind[i]!];
     return this.layerSetVisible[this.scene.layers[i]!]! && (!key || this.state.show[key]);
   };
@@ -496,17 +538,41 @@ export class StudioController {
     this.set({ carrying: carrying?.label ?? null, tool: carrying ? "select" : this.state.tool }, "base");
   }
 
+  /** A route was begun, has come further, or is over. */
+  routed(): void {
+    const { route } = this.routing;
+    const net = route && (this.scene.nets[route.net]?.name ?? null);
+    this.set({ route: route && { net, via: route.via, clicks: route.clicks } }, "overlay");
+    if (route && route.layer !== this.state.activeLayer) this.showLayer(route.layer);
+  }
+
   /** Whether the person may change this board. Anything half done is put back when they no longer may. */
   setEditable(editable: boolean): void {
-    if (!editable) this.editor.cancel();
-    this.set({ editable }, null);
+    if (!editable) {
+      this.editor.cancel();
+      this.routing.cancel();
+    }
+    this.set({ editable, tool: editable || this.state.tool === "pan" ? this.state.tool : "select" }, null);
+  }
+
+  /** How close the pointer has to be to something, in mm. */
+  get tolerance(): number {
+    return PICK_TOLERANCE_PX / (this.vp?.scale ?? Infinity);
   }
 
   /** Everything selectable at a screen point, best first. */
   at(x: number, y: number): number[] {
     if (!this.vp) return [];
     const [wx, wy] = screenToWorld(this.vp, x, y);
-    return objectsAt(this.scene, this.index, wx, wy, PICK_TOLERANCE_PX / this.vp.scale, this.pickable, this.onActiveLayer);
+    return objectsAt(this.scene, this.index, wx, wy, this.tolerance, this.pickable, this.onActiveLayer);
+  }
+
+  /** Pads, vias and tracks that can be seen at a point of the board: those on the active layer first. */
+  copperAt(x: number, y: number): number[] {
+    const { scene: { kind }, live: { copper } } = this;
+    const connects = (i: number) => (kind[i] === KIND.pad || kind[i] === KIND.via || kind[i] === KIND.track) && copper.on(i) !== 0 && this.drawn(i);
+    const found = objectsAt(this.scene, this.index, x, y, this.tolerance, connects);
+    return [...found.filter(this.onActiveLayer), ...found.filter((i) => !this.onActiveLayer(i))];
   }
 
   /** The middle of what can be seen, in board coordinates. */
@@ -554,12 +620,20 @@ export class StudioController {
       return;
     }
     if (g?.type === "press" && Math.hypot(p.x - g.x, p.y - g.y) >= CLICK_SLOP_PX) {
-      // One finger pans (there is no other way to pan on touch). A mouse moves the parts that are selected, and
-      // drags out a selection box from anywhere else.
+      // One finger pans (there is no other way to pan on touch). A mouse draws with the tools for that. With the
+      // selection tool it moves what is selected, and drags out a selection box from anywhere else.
       const from = screenToWorld(this.vp, g.x, g.y);
       const under = g.touch || g.additive ? NOTHING : this.at(g.x, g.y);
+      const handle = this.handleAt(g.x, g.y);
       if (g.touch) this.gesture = { type: "pan", x: g.x, y: g.y };
-      else if (this.editor.grabs(under)) {
+      else if (this.draws) {
+        if (this.state.tool === "route" && !this.routing.route) this.routing.click(...from, p.free);
+        // It didn't begin on anything, and has said so.
+        this.gesture = this.state.tool === "route" && !this.routing.route ? null : { type: "draw" };
+      } else if (handle && !g.additive) {
+        this.gesture = { type: "carry" };
+        this.editor.pickUpEnd(handle, { x: from[0], y: from[1] });
+      } else if (this.editor.grabs(under)) {
         this.gesture = { type: "carry" };
         this.editor.pickUp({ x: from[0], y: from[1] }, under);
       } else this.gesture = { type: "marquee", from, to: screenToWorld(this.vp, p.x, p.y), startX: g.x, endX: p.x, additive: g.additive };
@@ -573,16 +647,30 @@ export class StudioController {
     }
     const [x, y] = screenToWorld(this.vp, p.x, p.y);
     if (!p.touch || this.gesture?.type === "carry") this.editor.carryTo(x, y, p.free);
-    const under = this.gesture || p.touch || this.state.tool === "pan" || this.editor.carrying ? NOTHING : this.at(p.x, p.y);
-    this.overMovable = this.editor.grabs(under);
-    this.setCursor({ x, y, hover: under[0] ?? null });
+    if (!p.touch) this.routing.aim(x, y, p.free);
+    const under = this.gesture || p.touch || this.state.tool === "pan" || this.editor.carrying ? NOTHING : this.draws ? this.copperAt(x, y) : this.at(p.x, p.y);
+    this.overMovable = !this.draws && !this.gesture && (this.handleAt(p.x, p.y) !== null || this.editor.grabs(under));
+    const { route } = this.routing;
+    this.setCursor({ x, y, hover: (route ? route.target : under[0]) ?? null });
+  }
+
+  /** The tool draws copper, so clicks and drags aren't about what is there already. */
+  private get draws(): boolean {
+    return this.state.tool === "route" || this.state.tool === "via";
+  }
+
+  /** The end of the selected track that is at a screen point. */
+  private handleAt(x: number, y: number) {
+    return this.vp && !this.draws ? this.editor.handleAt(...screenToWorld(this.vp, x, y), HANDLE_REACH_PX / this.vp.scale) : null;
   }
 
   pointerUp(p: PointerInput): void {
     this.touches.delete(p.id);
     const g = this.gesture;
     this.gesture = null;
-    if (g?.type === "press") this.click(g.x, g.y, g.additive);
+    if (g?.type === "press" && this.draws) this.draw(g.x, g.y, p.free);
+    else if (g?.type === "press") this.click(g.x, g.y, g.additive);
+    else if (g?.type === "draw") this.draw(p.x, p.y, p.free);
     else if (g?.type === "carry") this.editor.drop();
     else if (g?.type === "marquee") {
       const found = objectsIn(this.scene, this.index, boxOf(g.from, g.to), g.endX >= g.startX, this.pickable);
@@ -607,19 +695,27 @@ export class StudioController {
   }
 
   /**
-   * Whether the object menu may open. While parts are being carried a right click puts them back instead, and a
-   * long press is a finger that is about to move them.
+   * Whether the object menu may open. While something is being carried a right click puts it back instead, and it ends
+   * a route; a long press is a finger that is about to do something.
    */
   opensMenu(): boolean {
-    if (!this.editor.carrying) return true;
-    if (!this.gesture) this.editor.cancel();
+    if (!this.editor.carrying && !this.routing.route) return true;
+    if (!this.gesture) {
+      this.editor.cancel();
+      this.routing.stop();
+    }
     return false;
   }
 
   pointerLeave(): void {
     if (this.gesture) return;
     this.overMovable = false;
+    this.routing.leave();
     this.setCursor(null);
+  }
+
+  private draw(x: number, y: number, free?: boolean): void {
+    if (this.vp) this.routing.click(...screenToWorld(this.vp, x, y), free);
   }
 
   holdSpace(held: boolean): void {
@@ -682,6 +778,13 @@ export class StudioController {
     if (!stay) this.zoomTo(items);
   }
 
+  /** Selects the two ends of a missing connection, and moves the view to it. */
+  showMissing({ from, to }: Missing): void {
+    const { width, height } = this.size;
+    this.reveal(objectsOf(this.scene, [from.piece, to.piece]), true);
+    if (width && height) this.setViewport(focusOn(boxOf([from.x, from.y], [to.x, to.y]), width, height, 0.5, this.fitScale * 40));
+  }
+
   highlightNet(net: number | null, zoom = false): void {
     this.netItems = this.visibleNet(net);
     this.set({ net }, "base");
@@ -690,6 +793,12 @@ export class StudioController {
 
   selectNet(net: number): void {
     this.select(netObjects(this.scene, net).filter(this.pickable));
+  }
+
+  /** A track or via with everything that it leads to, up to the pads. */
+  selectChain(from: number): void {
+    const { scene, index, live: { copper, areas } } = this;
+    this.select(chainOf({ scene, index, copper, areas }, from).filter(this.drawn));
   }
 
   /** Everything that can be picked. Pads are part of their component. */
@@ -704,15 +813,19 @@ export class StudioController {
     return i !== undefined && more === undefined && this.scene.net[i]! >= 0 ? this.scene.net[i]! : null;
   }
 
-  /** Escape: puts back what is being carried, then cancels the gesture, the selection and the net highlight. */
+  /** Escape: puts back what is being carried or ends the route, then the gesture, the Route or Via tool, the selection, the net highlight and the Pan tool. */
   escape(): void {
     if (this.editor.carrying) {
       this.gesture = null;
       this.editor.cancel();
+    } else if (this.routing.route) {
+      this.gesture = null;
+      this.routing.stop();
     } else if (this.gesture) {
       this.gesture = null;
       this.invalidate("overlay");
-    } else if (this.state.selection.length) this.select([]);
+    } else if (this.draws) this.setTool("select");
+    else if (this.state.selection.length) this.select([]);
     else if (this.state.net !== null) this.highlightNet(null);
     else if (this.state.tool !== "select") this.setTool("select");
   }
@@ -724,7 +837,17 @@ export class StudioController {
   }
 
   setTool(tool: Tool): void {
+    if (!this.state.editable && (tool === "route" || tool === "via")) return;
+    if (tool === "via" && this.live.stack.length < 2) return this.editor.notify("This board has a single copper layer, so a via would lead nowhere.");
+    if (tool === "route" || tool === "via") this.editor.cancel();
+    if (tool === "select" || tool === "via") this.routing.stop();
     this.set({ tool }, "overlay");
+  }
+
+  /** Sizes for new tracks and vias. Null: what the net's class says. */
+  setSizes(sizes: Partial<Pick<StudioState, "trackWidth" | "viaSize">>): void {
+    this.set(sizes, "overlay");
+    this.routing.restyle();
   }
 
   setFilter(kind: KindName, on: boolean): void {
@@ -765,8 +888,13 @@ export class StudioController {
     if (preset === "back") this.activateSide("bottom");
   }
 
-  /** The layer drawn on top and preferred when picking. Made visible if it was off. */
+  /** The layer drawn on top and preferred when picking. A track that is being drawn goes on there. */
   setActiveLayer(name: string): void {
+    if (!this.routing.setLayer(name)) this.showLayer(name);
+  }
+
+  /** Brings a layer to the top, and shows it if it was off. */
+  private showLayer(name: string): void {
     if (!this.state.visibleLayers.has(name)) this.setVisibility({ visibleLayers: new Set([...this.state.visibleLayers, name]) });
     this.set({ activeLayer: name }, "base");
   }
@@ -791,10 +919,11 @@ export class StudioController {
   // ---------------------------------------------------------------- preferences
 
   setPrefs(p: Partial<StudioPrefs>): void {
-    // Units and snapping only change what is written next to the pointer.
-    this.set(p, Object.keys(p).every((k) => k === "units" || k === "snapToGrid" || k === "follow") ? "overlay" : "base");
-    const { units, grid, gridVisible, snapToGrid, labels, dimInactive, follow } = this.state;
-    this.onPrefs({ units, grid, gridVisible, snapToGrid, labels, dimInactive, follow });
+    // The others only change what is written next to the pointer, or what is done next.
+    this.set(p, Object.keys(p).some((k) => ["grid", "gridVisible", "labels", "dimInactive", "missing"].includes(k)) ? "base" : "overlay");
+    const { units, grid, gridVisible, snapToGrid, labels, dimInactive, follow, missing, corners, keepClear } = this.state;
+    this.onPrefs({ units, grid, gridVisible, snapToGrid, labels, dimInactive, follow, missing, corners, keepClear });
+    if (p.corners !== undefined) this.routing.restyle();
   }
 
   stepGrid(direction: 1 | -1): void {

@@ -19,10 +19,10 @@ function keyName(e: KeyboardEvent): string {
 /** Keyboard shortcuts for the whole workspace, except while typing or inside a menu or dialog. */
 export function useShortcuts(c: StudioController, sync: DraftSync | null, setHelp: (open: boolean) => void) {
   useEffect(() => {
-    const { editor } = c;
-    /** Moves the selected parts by a grid step, or the view when there are none. */
+    const { editor, routing } = c;
+    /** Moves the end of the route or what is selected by a grid step, or the view when there is neither. */
     const arrow = (dx: number, dy: number) => () => {
-      if (!editor.nudge(dx, dy)) c.pan(-dx * PAN_PX, -dy * PAN_PX);
+      if (!routing.nudge(dx, dy) && !editor.nudge(dx, dy)) c.pan(-dx * PAN_PX, -dy * PAN_PX);
     };
     const actions: Record<string, () => void> = {
       s: () => c.setTool("select"),
@@ -39,6 +39,7 @@ export function useShortcuts(c: StudioController, sync: DraftSync | null, setHel
       ArrowUp: arrow(0, -1),
       ArrowDown: arrow(0, 1),
       n: () => c.highlightNet(c.state.net === null ? c.selectedNet() : null),
+      "/": () => routing.swap(),
       g: () => c.setPrefs({ gridVisible: !c.state.gridVisible }),
       "[": () => c.stepGrid(-1),
       "]": () => c.stepGrid(1),
@@ -59,9 +60,21 @@ export function useShortcuts(c: StudioController, sync: DraftSync | null, setHel
       r: () => editor.rotate(90),
       "Shift+R": () => editor.rotate(-90),
       "Shift+F": () => editor.flip(),
-      Enter: () => editor.drop(),
+      x: () => {
+        c.setTool("route");
+        routing.beginHere();
+      },
+      v: () => (routing.route ? routing.toggleVia() : c.setTool("via")),
+      t: () => {
+        const [from] = editor.selected();
+        if (from !== undefined && editor.selected().length === 1) c.selectChain(from);
+      },
+      w: () => document.querySelector<HTMLInputElement>("[data-track-width]")?.select(),
+      Enter: () => (routing.route ? routing.fix() : editor.drop()),
       Delete: () => editor.remove(),
-      Backspace: () => editor.remove(),
+      Backspace: () => {
+        if (!routing.back()) editor.remove();
+      },
       "Ctrl+D": () => editor.duplicate(),
       "Ctrl+S": () => void sync?.save(),
     };

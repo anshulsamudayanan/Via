@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  ArrowLeft, Cable, CopyPlus, Crosshair, Download, FlipHorizontal2, Grid3x3, Hand, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move, PanelBottom,
-  PanelLeft, PanelRight, Plus, Redo2, RotateCcw, Route, Save, ScanSearch, Spline, SunDim, Tag, Trash2, Undo2,
+  ArrowLeft, Cable, CircleDot, CopyPlus, Crosshair, Download, FlipHorizontal2, Grid3x3, Hand, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move,
+  PanelBottom, PanelLeft, PanelRight, Plus, Redo2, RotateCcw, Route, Save, ScanSearch, Spline, SunDim, Tag, Trash2, Undo2, Unplug,
 } from "lucide-react";
 import { Badge, cn, Dialog, DialogContent, Kbd, Spinner, Tooltip } from "@via/ui";
 import Link from "next/link";
@@ -17,13 +17,18 @@ import { ToolButton, ToolSeparator } from "./parts";
 
 const SHORTCUTS: [string, [string, string][]][] = [
   ["Edit", [
-    ["Move the selected parts", "Drag them, or M"], ["Put them down", "Click or Enter"], ["Put them back", "Esc or right click"], ["Off the grid while moving", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
-    ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"], ["Duplicate", "Ctrl + D"], ["Delete", "Del"],
+    ["Move what is selected", "Drag it, or M"], ["Put it down", "Click or Enter"], ["Put it back", "Esc or right click"], ["Off the grid", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
+    ["Move an end of a track", "Drag its handle"], ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"], ["Duplicate parts", "Ctrl + D"], ["Delete", "Del"],
     ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Save as the next revision", "Ctrl + S"],
+  ]],
+  ["Route", [
+    ["Route tool, from the copper under the pointer", "X"], ["Place a corner", "Click or Enter"], ["Finish", "Click twice, or on the net's copper"], ["Stop, and keep what was placed", "Esc or right click"],
+    ["Take back the last corner", "Backspace"], ["Go the other way round", "/"], ["Via at the next click", "V"], ["Go on on another layer", "L, Page Up, Page Down"], ["Set the track width", "W"],
+    ["Move the end by one grid step", "Arrow keys"], ["Via tool, when no track is being drawn", "V"],
   ]],
   ["Select", [
     ["Select tool", "S"], ["Add or remove from selection", "Shift or Ctrl + click"], ["Next object under the pointer", "Click again"], ["Select what is inside", "Drag left to right"],
-    ["Select what is touched", "Drag right to left"], ["Everything", "Ctrl + A"], ["Highlight the selected net", "N"], ["Object menu", "Right click"], ["Clear selection, then highlight", "Esc"],
+    ["Select what is touched", "Drag right to left"], ["The whole track, up to its pads", "T"], ["Everything", "Ctrl + A"], ["Highlight the selected net", "N"], ["Object menu", "Right click"], ["Clear selection, then highlight", "Esc"],
   ]],
   ["View", [
     ["Pan tool", "H"], ["Pan with any tool", "Space + drag, middle drag"], ["Move the view", "Arrow keys, nothing selected"], ["Zoom", "Wheel, + and -"], ["Fit board", "F or 0"], ["Fit everything, inside and outside the outline", "Home"],
@@ -68,7 +73,7 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       </div>
       <ToolSeparator />
       {readOnly ? null : <SaveButton />}
-      <ToolButton label={cursor ? `Undo: ${transactions[cursor - 1]!.label}` : "Undo"} keys="Ctrl+Z" icon={<Undo2 />} disabled={!state.editable || (!cursor && !moving)} onClick={editor.undo} />
+      <ToolButton label={state.route ? "Take back the last corner" : cursor ? `Undo: ${transactions[cursor - 1]!.label}` : "Undo"} keys="Ctrl+Z" icon={<Undo2 />} disabled={!state.editable || (!cursor && !moving && !state.route)} onClick={editor.undo} />
       <ToolButton label={cursor < transactions.length ? `Redo: ${transactions[cursor]!.label}` : "Redo"} keys="Ctrl+Shift+Z" icon={<Redo2 />} disabled={!state.editable || cursor === transactions.length} onClick={editor.redo} />
       <ToolSeparator />
       <ToolButton label="Select" keys="S" icon={<MousePointer2 />} tool pressed={state.tool === "select" && !moving} onClick={() => controller.setTool("select")} />
@@ -78,8 +83,10 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       <ToolButton label="Flip to the other side" keys="Shift+F" icon={<FlipHorizontal2 />} disabled={idle} onClick={() => editor.flip()} />
       <ToolButton label="Duplicate" keys="Ctrl+D" icon={<CopyPlus />} disabled={idle || moving} onClick={() => editor.duplicate()} />
       <ToolButton label="Delete" keys="Del" icon={<Trash2 />} disabled={idle || moving} onClick={() => editor.remove()} />
-      <ToolButton label="Tracks follow moved parts" icon={<Cable />} pressed={state.follow} disabled={!state.editable} onClick={() => controller.setPrefs({ follow: !state.follow })} />
-      <ToolButton label="Route" icon={<Route />} planned="arrives with the routing engine (Milestone 5.3)" />
+      <ToolButton label="Connected tracks follow what is moved" icon={<Cable />} pressed={state.follow} disabled={!state.editable} onClick={() => controller.setPrefs({ follow: !state.follow })} />
+      <ToolSeparator />
+      <ToolButton label="Route" keys="X" icon={<Route />} tool pressed={state.tool === "route"} disabled={!state.editable} onClick={() => controller.setTool("route")} />
+      <ToolButton label="Via" keys="V" icon={<CircleDot />} tool pressed={state.tool === "via"} disabled={!state.editable} onClick={() => controller.setTool("via")} />
       <ToolSeparator />
       <ToolButton label="Zoom out" keys="-" icon={<Minus />} onClick={() => controller.zoom(-1)} />
       <ZoomLevel />
@@ -108,6 +115,7 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       <ToolSeparator />
       <ToolButton label="References and pad names" icon={<Tag />} pressed={state.labels} onClick={() => controller.setPrefs({ labels: !state.labels })} />
       <ToolButton label="Dim inactive layers" icon={<SunDim />} pressed={state.dimInactive} onClick={() => controller.setPrefs({ dimInactive: !state.dimInactive })} />
+      <ToolButton label="Missing connections" icon={<Unplug />} pressed={state.missing} onClick={() => controller.setPrefs({ missing: !state.missing })} />
       <ToolButton
         label="Highlight the selected net"
         keys="N"

@@ -1,5 +1,5 @@
 {
- "schema_version": "1.1.0",
+ "schema_version": "1.2.0",
  "engine_version": "0.2.0",
  "source": {
   "format": "kicad",
@@ -267,7 +267,8 @@
        "y": 109.4775
       }
      ],
-     "filled": false
+     "filled": false,
+     "net": null
     },
     {
      "kind": "rect",
@@ -283,7 +284,8 @@
        "y": 110.73
       }
      ],
-     "filled": false
+     "filled": false,
+     "net": null
     }
    ],
    "uuid": "a1f0b6a4-0000-4000-8000-000000000001",
@@ -388,7 +390,8 @@
        "y": 116.48
       }
      ],
-     "filled": false
+     "filled": false,
+     "net": null
     }
    ],
    "uuid": "a1f0b6a4-0000-4000-8000-000000000002",
@@ -495,7 +498,8 @@
        "y": 115.0
       }
      ],
-     "filled": false
+     "filled": false,
+     "net": null
     }
    ],
    "uuid": "a1f0b6a4-0000-4000-8000-000000000003",
@@ -769,7 +773,23 @@
    "keepout_rules": null,
    "priority": null,
    "clearance": 0.5,
-   "min_thickness": 0.25
+   "min_thickness": 0.25,
+   "fills": [
+    {
+     "layer": "B.Cu",
+     "path": [
+      1015000,
+      1015000,
+      470000,
+      0,
+      0,
+      270000,
+      -470000,
+      0
+     ],
+     "stroke": 0.0
+    }
+   ]
   }
  ],
  "graphics": [
@@ -787,7 +807,8 @@
      "y": 125.0
     }
    ],
-   "filled": false
+   "filled": false,
+   "net": null
   }
  ],
  "outline": {
@@ -806,7 +827,8 @@
       "y": 100.0
      }
     ],
-    "filled": false
+    "filled": false,
+    "net": null
    },
    {
     "kind": "line",
@@ -822,7 +844,8 @@
       "y": 130.0
      }
     ],
-    "filled": false
+    "filled": false,
+    "net": null
    },
    {
     "kind": "line",
@@ -838,7 +861,8 @@
       "y": 130.0
      }
     ],
-    "filled": false
+    "filled": false,
+    "net": null
    },
    {
     "kind": "line",
@@ -854,7 +878,8 @@
       "y": 100.0
      }
     ],
-    "filled": false
+    "filled": false,
+    "net": null
    }
   ],
   "closed": true,

@@ -6,11 +6,12 @@ import { openBoard } from "@/test/studio-board";
 
 import { Carry } from "./carry";
 import { type Placement, placementOf } from "./component-state";
-import { connectionChanges } from "./connections";
+import { Connectivity, missingText, shortText } from "./connectivity";
 import { type Edit, EditHistory, mergeEdits } from "./edits";
 import { LiveBoard } from "./live-board";
 import { anotherOf, duplicates, nextReference } from "./new-parts";
 import { exists, KIND_NAMES } from "./scene";
+import { TrackDrag } from "./track-drag";
 
 /*
  * Expected values are worked out by hand from tests/engineering/fixtures/via_reference_v8.kicad_pcb:
@@ -33,8 +34,15 @@ function open(change: (d: PCBDesign) => void = () => undefined) {
   const commit = (changes: Edit[]) => live.update(history.set([...history.transactions, { label: "", changes }], history.cursor + 1), history);
   const at = (i: string) => live.find(i)!;
   const carry = (ids: string[], pivot = placementOf(live.part(at(ids[0]!)).source), follow = true) =>
-    new Carry(live, ids.map((i) => ({ id: i, at: at(i), part: live.part(at(i)).source })), pivot, follow);
-  return { live, history, commit, at, carry, issues: () => connectionChanges(live, history).map((c) => c.text) };
+    new Carry(live, { parts: ids.map((i) => ({ id: i, at: at(i), part: live.part(at(i)).source })) }, pivot, follow);
+  const connectivity = new Connectivity(live);
+  /** What the edits took apart or brought together. */
+  const issues = () => {
+    const { missing, shorts } = connectivity;
+    const { scene } = live;
+    return [...missing.filter((m) => m.apart).map((m) => `${scene.nets[m.net]!.name}: ${missingText(scene, m, connectivity.groups(m.net))}`), ...shorts.filter((s) => s.made).map((s) => shortText(scene, s)).sort()];
+  };
+  return { live, history, commit, at, carry, connectivity, issues };
 }
 type Opened = ReturnType<typeof open>;
 const moved = (b: Opened, ids: string[], x: number, y: number, follow = true) => {
@@ -112,7 +120,91 @@ describe("moving parts", () => {
     };
     expect(flipped(R1)).toEqual({ "01": { rotation: 180, side: "bottom" } });
     // J1.1 is the anchor and stays; J1.2, 2.54 below it, does too: the part is mirrored left to right.
-    expect(flipped(J1)).toEqual({ "03": { rotation: 180, side: "bottom" }, c3: { end: { x: 140, y: 115 } }, c8: { start: { x: 140, y: 117.54 } } });
+    expect(flipped(J1)).toEqual({ "03": { rotation: 180, side: "bottom" } });
+  });
+});
+
+describe("sliding a track", () => {
+  /** What moving it does to the tracks that are there, and the new pieces that lead back to what stays. */
+  const slide = (b: Opened, track: string, x: number, y: number) => {
+    const drag = new TrackDrag(b.live, b.at(id(track)));
+    drag.moveBy(x, y);
+    const edits = drag.edits();
+    const added = edits.filter((e) => e.kind === "add_track").map((e) => e.after);
+    return { edits: by(edits.filter((e) => e.kind !== "add_track")), added: added.map((t) => [t.start!.x, t.start!.y, t.end!.x, t.end!.y]), first: added[0] };
+  };
+
+  it("makes its neighbours longer or shorter, so that they stay straight", () => {
+    const b = open();
+    // c2 along y = 105, between c1 down to R1.1 and c3 down to J1.1. Along itself it can't be moved.
+    expect(slide(b, "c2", 3, -1)).toEqual({ edits: { c1: { end: { x: 109.175, y: 104 } }, c2: { start: { x: 109.175, y: 104 }, end: { x: 140, y: 104 } }, c3: { start: { x: 140, y: 104 } } }, added: [] });
+    expect(slide(b, "c2", 3, 0)).toEqual({ edits: {}, added: [] });
+    // Down to R1.1 at y = 110 and no farther. Nothing is left of c1 then.
+    const { edits } = slide(b, "c2", 0, 20);
+    expect(edits).toEqual({ c1: {}, c2: { start: { x: 109.175, y: 110 }, end: { x: 140, y: 110 } }, c3: { start: { x: 140, y: 110 } } });
+  });
+
+  it("leads back to a pad or via at 45 degrees", () => {
+    const b = open(); // c4 along y = 110, from R1.2 at x = 110.825 to the via at 118
+    const { edits, added, first } = slide(b, "c4", 0, 1);
+    expect(edits).toEqual({ c4: { start: { x: 111.825, y: 111 }, end: { x: 117, y: 111 } } });
+    expect(added).toEqual([[110.825, 110, 111.825, 111], [118, 110, 117, 111]]);
+    expect(first).toMatchObject({ width: 0.3, layer: "F.Cu", net: "SIG" });
+    // The slants take no more than a quarter of its 7.175 mm each: 1.79375. Before them it goes straight.
+    expect(slide(b, "c4", 0, 3)).toMatchObject({
+      edits: { c4: { start: { x: 112.61875, y: 113 }, end: { x: 116.20625, y: 113 } } },
+      added: [[110.825, 110, 110.825, 111.20625], [110.825, 111.20625, 112.61875, 113], [118, 110, 118, 111.20625], [118, 111.20625, 116.20625, 113]],
+    });
+  });
+
+  it("lets an end that nothing is attached to go along", () => {
+    // c8 from J1.2 (140, 117.54) to (125, 117.54)
+    expect(slide(open(), "c8", 0, 1)).toMatchObject({ edits: { c8: { start: { x: 139, y: 118.54 }, end: { x: 125, y: 118.54 } } }, added: [[140, 117.54, 139, 118.54]] });
+  });
+
+  it("takes tracks along that branch off, each in its own direction", () => {
+    const branch = (end: { x: number; y: number }, locked = false) => open((d) => d.tracks.push({ ...d.tracks[1]!, id: id("c9"), start: { x: 120, y: 105 }, end, locked }));
+    expect(slide(branch({ x: 120, y: 108 }), "c2", 0, -1).edits.c9).toEqual({ start: { x: 120, y: 104 } });
+    expect(slide(branch({ x: 123, y: 108 }), "c2", 0, -1).edits.c9).toEqual({ start: { x: 119, y: 104 } }); // at 45 degrees
+    expect(slide(branch({ x: 120, y: 108 }, true), "c2", 0, -1).edits.c9).toBeUndefined();
+  });
+
+  it("leaves a locked neighbour, an arc and a junction where they are", () => {
+    const locked = open((d) => (d.tracks[0]!.locked = true));
+    expect(slide(locked, "c2", 0, -1)).toEqual({ edits: { c2: { start: { x: 110.175, y: 104 }, end: { x: 140, y: 104 } }, c3: { start: { x: 140, y: 104 } } }, added: [[109.175, 105, 110.175, 104]], first: expect.anything() });
+    // c7 from the arc's end (120, 114) into C1.1
+    expect(slide(open(), "c7", 0.2, 0)).toMatchObject({ edits: { c7: { start: { x: 120.2, y: 114.2 }, end: { x: 120.2, y: 115.575 } } }, added: [[120, 114, 120.2, 114.2], [120, 115.775, 120.2, 115.575]] });
+    const junction = open((d) => d.tracks.push({ ...d.tracks[1]!, id: id("c9"), start: { x: 140, y: 105 }, end: { x: 143, y: 105 } }));
+    expect(slide(junction, "c2", 0, -1).added).toEqual([[140, 105, 139, 104]]);
+  });
+
+  it("ends where its neighbours meet", () => {
+    const b = open((d) => {
+      d.tracks[0] = { ...d.tracks[0]!, start: { x: 120, y: 120 }, end: { x: 122, y: 118 } };
+      d.tracks[1] = { ...d.tracks[1]!, start: { x: 122, y: 118 }, end: { x: 124, y: 118 } };
+      d.tracks[2] = { ...d.tracks[2]!, start: { x: 124, y: 118 }, end: { x: 126, y: 120 } };
+    });
+    // Both slants lead to (123, 117).
+    expect(slide(b, "c2", 0, -5)).toMatchObject({ edits: { c1: { end: { x: 123, y: 117 } }, c2: {}, c3: { start: { x: 123, y: 117 } } }, added: [] });
+  });
+
+  it("keeps the place where it was taken hold of on the grid", () => {
+    const b = open();
+    const drag = new TrackDrag(b.live, b.at(id("c2")), { x: 120.1, y: 105.05 });
+    drag.moveBy(0, -0.9, (x, y) => [Math.round(x * 2) / 2, Math.round(y * 2) / 2]);
+    expect(drag.lead).toEqual({ x: 120.1, y: 104 });
+  });
+
+  it("changes no connection", () => {
+    for (const track of ["c1", "c2", "c3", "c4", "c5", "c7", "c8"]) {
+      for (const [x, y] of [[0.3, 0.3], [-0.3, 0.2], [2, -2]] as const) {
+        const b = open((d) => d.tracks.push({ ...d.tracks[1]!, id: id("c9"), start: { x: 120, y: 105 }, end: { x: 123, y: 108 } }));
+        const drag = new TrackDrag(b.live, b.at(id(track)));
+        drag.moveBy(x, y);
+        b.commit(drag.edits());
+        expect(b.connectivity.missing).toEqual([]);
+      }
+    }
   });
 });
 
@@ -127,7 +219,8 @@ describe("connections", () => {
   it("names the pads that came apart, until the move is undone", () => {
     const b = open();
     b.commit(moved(b, [R1], 0, 3, false));
-    expect(b.issues()).toEqual(["VCC: R1.1 no longer connected to J1.1", "SIG: R1.2 no longer connected to C1.1"]);
+    expect(b.issues()).toEqual(["VCC: R1.1 to a track on F.Cu from J1.1", "SIG: R1.2 to a track on F.Cu from C1.1"]);
+    expect(b.connectivity.missing.filter((m) => m.apart).map((m) => m.length)).toEqual([3, 3]);
     b.live.update(b.history.set(b.history.transactions, 0), b.history);
     expect(b.issues()).toEqual([]);
   });
@@ -139,7 +232,7 @@ describe("connections", () => {
     b.commit(c.edits());
     // c1 now runs from R1.1 below to (109.175, 105), across R1.2 above: at y = 109.175 it is at x = 109.766.
     // c4 starts at R1.2's centre, 0.23 from the middle of c1: less than their half widths, 0.15 + 0.125.
-    expect(b.issues()).toEqual(["R1.2 (SIG) touches a track on F.Cu (VCC)", "A track on F.Cu (VCC) touches a track on F.Cu (SIG)"]);
+    expect(b.issues()).toEqual(["A track on F.Cu (VCC) touches a track on F.Cu (SIG)", "R1.2 (SIG) touches a track on F.Cu (VCC)"]);
   });
 
   it("sees a pad given another net as touching its old track", () => {
@@ -152,7 +245,7 @@ describe("connections", () => {
   it("finds tracks that only a removed part held together", () => {
     const b = open((d) => (d.tracks[3]!.start = { x: 110.825, y: 110.3 }, d.tracks.push({ ...d.tracks[3]!, id: id("c9"), start: { x: 110.825, y: 109.7 }, end: { x: 110.825, y: 107 } })));
     b.commit([{ kind: "remove_component", target: { kind: "component", id: R1 }, after: {} }]);
-    expect(b.issues()).toEqual(["SIG: a track on F.Cu no longer connected to C1.1"]);
+    expect(b.issues()).toEqual(["SIG: a track on F.Cu to a track on F.Cu from C1.1"]);
     expect(exists(b.live.scene, b.at(R1))).toBe(false);
   });
 
@@ -175,7 +268,7 @@ describe("new parts", () => {
     b.commit([{ kind: "edit_component", target: { kind: "component", id: R1 }, after: { x: 105, y: 120, value: "4k7", locked: true, pad_nets: { "0": null } } }]);
     const [first] = duplicates(b.live, b.history, [b.at(R1)]);
     expect(first!.create).toEqual({ copy_of: R1, reference: "R2", value: "4k7", pad_nets: { "0": null } });
-    const c = new Carry(b.live, [first!], placementOf(first!.part), true);
+    const c = new Carry(b.live, { parts: [first!] }, placementOf(first!.part), true);
     c.moveBy(3, 0);
     b.commit(c.edits());
     expect(b.history.of(first!.id)).toMatchObject({ kind: "add_component", after: { x: 108, y: 120, rotation: 0, side: "top" } });
@@ -224,5 +317,11 @@ describe("history", () => {
       ["edit_component", { x: 2, y: 2, properties: { MPN: null, Maker: "x" }, pad_nets: { "0": "VCC", "1": null } }],
       ["remove_component", {}],
     ]);
+  });
+
+  it("adds up edits of tracks and vias, also of new ones", () => {
+    const track = (kind: "add_track" | "edit_track" | "remove_track", i: string, after = {}) => ({ kind, target: { kind: "track", id: i }, after }) as Edit;
+    const net = mergeEdits([track("add_track", "new", { width: 1, net: "A" }), track("add_track", "gone", { width: 1 }), track("edit_track", "old", { width: 2 }), track("edit_track", "new", { width: 3 }), track("remove_track", "gone"), track("remove_track", "old")]);
+    expect(net.map((e) => [e.kind, e.target.id, e.after])).toEqual([["add_track", "new", { width: 3, net: "A" }], ["remove_track", "old", {}]]);
   });
 });

@@ -54,7 +54,7 @@ describe("storing edits", () => {
     to(113);
     await pass(600);
     expect(server.requests.map((r) => [r.keep, r.append.length, r.cursor])).toEqual([[0, 2, 2], [2, 1, 3]]);
-    expect(server.transactions[2]).toMatchObject({ label: "Move R1", changes: [{ kind: "edit_component", target: { kind: "component", id: R1, label: "R1" }, after: { x: 113, y: 110 } }, { kind: "set_track_ends" }, { kind: "set_track_ends" }] });
+    expect(server.transactions[2]).toMatchObject({ label: "Move R1", changes: [{ kind: "edit_component", target: { kind: "component", id: R1, label: "R1" }, after: { x: 113, y: 110 } }, { kind: "edit_track" }, { kind: "edit_track" }] });
   });
 
   it("moves the cursor for undo and redo, and replaces what was undone", async () => {

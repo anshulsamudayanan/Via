@@ -9,12 +9,13 @@
  * must be used for anything that outlives the scene (operations, findings, links).
  */
 
-import type { Graphic, PCBDesign, PcbLayerDef, Side } from "@via/types";
+import type { Graphic, PCBDesign, PcbLayerDef, Side, Track, ViaDef, ZoneFill } from "@via/types";
 
 import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat } from "@/lib/pcb/geometry";
 import { buildRenderModel, type KindOf, layerKinds, ownOutline, type RenderComponent, type RenderModel } from "@/lib/pcb/render-model";
 
 import { copperStack, layerFlip } from "./component-state";
+import { boundsOf, padShape } from "./shapes";
 
 /** Object kinds. The number is also the pick priority: lower wins where objects overlap. */
 export const KIND = { pad: 0, via: 1, track: 2, graphic: 3, component: 4, zone: 5 } as const;
@@ -35,6 +36,8 @@ export const SHAPE = {
   polygon: 4,
   /** minX, minY, maxX, maxY: a component's selection box. */
   box: 5,
+  /** half-width, then points, the first one again at the end: a closed stroke and what is inside it. */
+  area: 6,
 } as const;
 
 export interface NetInfo {
@@ -45,6 +48,27 @@ export interface NetInfo {
   zones: number;
   /** Total track length in mm. */
   length: number;
+}
+
+/** The islands of copper that zones are filled with. */
+export interface Pours {
+  /** x and y of every corner. Those of island k are corners[start[k] .. start[k + 1]], the first one again at the end. */
+  corners: Float64Array;
+  start: Uint32Array;
+  /** The zone it belongs to, as an index into the scene. */
+  zone: Int32Array;
+  /** Index into `layerSets`. */
+  layers: Uint16Array;
+  /** How far copper reaches beyond the corners. */
+  reach: Float64Array;
+}
+
+/** A zone that forbids something. */
+export interface Keepout {
+  /** Its index in the scene. */
+  object: number;
+  tracks: boolean;
+  vias: boolean;
 }
 
 export interface Scene {
@@ -76,11 +100,16 @@ export interface Scene {
   netItems: Uint32Array;
   /** False when the design predates object ids (schema 1.0): ids are then positions in the file. */
   stableIds: boolean;
+  pours: Pours;
+  keepouts: Keepout[];
+  /** Nets with a filled zone whose copper this revision was stored without (schema before 1.2). */
+  unknownPours: number[];
 }
 
 /** Buffers to hand over without copying when posting a scene from the worker. */
 export function sceneTransfer(s: Scene): Transferable[] {
-  return [s.kind, s.shape, s.source, s.parent, s.net, s.layers, s.locked, s.bounds, s.geom, s.geomStart, s.netStart, s.netItems].map((a) => a.buffer as ArrayBuffer);
+  const { corners, start, zone, layers, reach } = s.pours;
+  return [s.kind, s.shape, s.source, s.parent, s.net, s.layers, s.locked, s.bounds, s.geom, s.geomStart, s.netStart, s.netItems, corners, start, zone, layers, reach].map((a) => a.buffer as ArrayBuffer);
 }
 
 interface Item {
@@ -101,7 +130,11 @@ export class SceneWriter {
   readonly bounds: number[] = [];
   readonly geom: number[] = [];
   readonly geomStart: number[] = [0];
+  readonly keepouts: Keepout[] = [];
+  readonly unknownPours = new Set<number>();
   stableIds = true;
+  private readonly pours: { corners: Float64Array; zone: number; layers: number; reach: number }[] = [];
+  private readonly copper: readonly string[];
   /** Index that the first item has in the scene. */
   private first = 0;
   private readonly layerSetIndex: Map<string, number>;
@@ -116,6 +149,7 @@ export class SceneWriter {
   ) {
     this.layerSetIndex = new Map(layerSets.map((names, i) => [names.join("\0"), i]));
     this.netIndex = new Map(nets.map((n, i) => [n.name, i]));
+    this.copper = copperStack(layers);
     const side = (s: Side) => this.layerSet(layers.filter((l) => l.side === s).map((l) => l.name));
     this.sides = { top: side("top"), bottom: side("bottom") };
   }
@@ -174,22 +208,57 @@ export class SceneWriter {
     );
     part.pads.forEach((p, k) => {
       const { polygon, circle } = c.pads[k]!;
-      const b = emptyBounds();
+      const b = boundsOf(padShape(p)); // exact, where the outline cuts its round corners a little short
       let shape: number = SHAPE.polygon;
       if (circle) {
         shape = SHAPE.disc;
         this.geom.push(circle.x, circle.y, circle.r);
-        extend(b, circle.x, circle.y, circle.r);
-      } else if (polygon) {
-        this.put(polygon);
-        extendFlat(b, polygon);
-      }
+      } else if (polygon) this.put(polygon);
       const net = this.net(p.net);
       if (net >= 0) this.nets[net]!.pads++;
       // Only the pad's copper is drawn, so only its copper layers make it pickable.
       const layers = this.layerSet(p.layers.filter((l) => this.kindOf(l) === "copper"));
       this.add({ kind: KIND.pad, shape, source: k, parent, net, layers, label: `${c.reference}.${p.number}`, id: p.id, fallback: `${fallback}/pad:${k}` }, b);
     });
+  }
+
+  /** A through via has copper on every layer. The file names the two that another one ends on. */
+  via(v: Pick<ViaDef, "position" | "diameter" | "net" | "layers" | "via_type" | "locked" | "id">, source: number): void {
+    const { x, y } = v.position;
+    this.geom.push(x, y, v.diameter / 2);
+    const net = this.net(v.net);
+    if (net >= 0) this.nets[net]!.vias++;
+    const ends = v.layers.map((l) => this.copper.indexOf(l)).filter((k) => k >= 0);
+    const span = v.via_type === "through" || ends.length < 2 ? this.copper : this.copper.slice(Math.min(...ends), Math.max(...ends) + 1);
+    this.add({ kind: KIND.via, shape: SHAPE.disc, source, parent: -1, net, layers: this.layerSet([...span]), label: v.net ?? "", locked: v.locked, id: v.id, fallback: `via:${source}` }, boundsOf({ line: [x, y], reach: v.diameter / 2 }));
+  }
+
+  track(t: Pick<Track, "kind" | "start" | "mid" | "end" | "width" | "layer" | "net" | "length" | "locked" | "id">, source: number): void {
+    const [start, end, reach] = [t.start, t.end, t.width / 2];
+    const arc = t.kind === "arc" && t.mid;
+    const line = arc ? arcPolyline([start.x, start.y], [arc.x, arc.y], [end.x, end.y]) : [start.x, start.y, end.x, end.y];
+    if (arc) this.geom.push(reach);
+    this.put(line);
+    if (!arc) this.geom.push(reach);
+    const net = this.net(t.net);
+    if (net >= 0) {
+      this.nets[net]!.tracks++;
+      this.nets[net]!.length += t.length;
+    }
+    this.add({ kind: KIND.track, shape: arc ? SHAPE.polyline : SHAPE.capsule, source, parent: -1, net, layers: this.layerSet([t.layer]), label: t.net ?? "", locked: t.locked, id: t.id, fallback: `track:${source}` }, boundsOf({ line, reach }));
+  }
+
+  pour(zone: number, fill: ZoneFill): void {
+    if (this.copper.includes(fill.layer)) this.pours.push({ corners: fillCorners(fill), zone, layers: this.layerSet([fill.layer]), reach: fill.stroke / 2 });
+  }
+
+  private allPours(): Pours {
+    const { pours } = this;
+    const start = new Uint32Array(pours.length + 1);
+    pours.forEach((p, k) => (start[k + 1] = start[k]! + p.corners.length));
+    const corners = new Float64Array(start[pours.length]!);
+    pours.forEach((p, k) => corners.set(p.corners, start[k]));
+    return { corners, start, zone: Int32Array.from(pours, (p) => p.zone), layers: Uint16Array.from(pours, (p) => p.layers), reach: Float64Array.from(pours, (p) => p.reach) };
   }
 
   finish(): Scene {
@@ -213,12 +282,15 @@ export class SceneWriter {
       layerSets: this.layerSets,
       ...groupByNet(net, this.nets.length),
       stableIds: this.stableIds,
+      pours: this.allPours(),
+      keepouts: this.keepouts,
+      unknownPours: [...this.unknownPours],
     };
   }
 }
 
-/** The render model Studio works on: with the other side of every layer in use, so that parts can be flipped to it. */
-export const studioModel = (design: PCBDesign): RenderModel => buildRenderModel(design, (used) => used.map(layerFlip(design.layers)));
+/** The render model Studio works on: with the other side of every layer in use, so that parts can be flipped to it, and all copper layers, to route on. */
+export const studioModel = (design: PCBDesign): RenderModel => buildRenderModel(design, (used) => [...used.map(layerFlip(design.layers)), ...copperStack(design.layers)]);
 
 export function buildScene(design: PCBDesign, model: RenderModel): Scene {
   const w = new SceneWriter(design.layers, layerKinds(design.layers));
@@ -226,45 +298,12 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
 
   for (const c of model.components) w.component(c);
 
-  const stack = copperStack(design.layers);
-  design.vias.forEach((v, i) => {
-    const b = emptyBounds();
-    extend(b, v.position.x, v.position.y, v.diameter / 2);
-    w.geom.push(v.position.x, v.position.y, v.diameter / 2);
-    const net = w.net(v.net);
-    if (net >= 0) w.nets[net]!.vias++;
-    // The file names the two layers a via ends on; it has copper on every layer between them too.
-    const ends = v.layers.map((l) => stack.indexOf(l)).filter((k) => k >= 0);
-    const span = v.via_type === "through" || ends.length < 2 ? stack : stack.slice(Math.min(...ends), Math.max(...ends) + 1);
-    w.add({ kind: KIND.via, shape: SHAPE.disc, source: i, parent: -1, net, layers: w.layerSet(span), label: v.net ?? "", locked: v.locked, id: v.id, fallback: `via:${i}` }, b);
-  });
-
-  design.tracks.forEach((t, i) => {
-    const b = emptyBounds();
-    const r = t.width / 2;
-    let shape: number = SHAPE.capsule;
-    if (t.kind === "arc" && t.mid) {
-      const poly = arcPolyline([t.start.x, t.start.y], [t.mid.x, t.mid.y], [t.end.x, t.end.y]);
-      shape = SHAPE.polyline;
-      w.geom.push(r);
-      w.put(poly);
-      extendFlat(b, poly, r);
-    } else {
-      w.geom.push(t.start.x, t.start.y, t.end.x, t.end.y, r);
-      extend(b, t.start.x, t.start.y, r);
-      extend(b, t.end.x, t.end.y, r);
-    }
-    const net = w.net(t.net);
-    if (net >= 0) {
-      w.nets[net]!.tracks++;
-      w.nets[net]!.length += t.length;
-    }
-    w.add({ kind: KIND.track, shape, source: i, parent: -1, net, layers: w.layerSet([t.layer]), label: t.net ?? "", locked: t.locked, id: t.id, fallback: `track:${i}` }, b);
-  });
+  design.vias.forEach((v, i) => w.via(v, i));
+  design.tracks.forEach((t, i) => w.track(t, i));
 
   design.zones.forEach((z, i) => {
     if (z.outline.length < 3) return;
-    // Picked by its border. VIA doesn't store the filled copper, so "inside the outline" is not "on the copper".
+    // Picked by its border: what is inside belongs to the tracks and pads there.
     const flat = z.outline.flatMap((p) => [p.x, p.y]);
     flat.push(flat[0]!, flat[1]!);
     const b = emptyBounds();
@@ -273,7 +312,13 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
     w.put(flat);
     const net = w.net(z.net);
     if (net >= 0) w.nets[net]!.zones++;
-    w.add({ kind: KIND.zone, shape: SHAPE.polyline, source: i, parent: -1, net, layers: w.layerSet(z.layers), label: z.name ?? z.net ?? (z.keepout ? "Keep-out" : "Zone"), id: z.id, fallback: `zone:${i}` }, b);
+    const at = w.add({ kind: KIND.zone, shape: SHAPE.polyline, source: i, parent: -1, net, layers: w.layerSet(z.layers), label: z.name ?? z.net ?? (z.keepout ? "Keep-out" : "Zone"), id: z.id, fallback: `zone:${i}` }, b);
+    const { tracks, vias } = z.keepout_rules ?? {};
+    if (z.keepout) w.keepouts.push({ object: at, tracks: tracks === false, vias: vias === false });
+    else if (net >= 0) {
+      for (const fill of z.fills ?? []) w.pour(at, fill);
+      if (z.filled && !z.fills) w.unknownPours.add(net);
+    }
   });
 
   // Board-level drawings and the outline. They have no id in the source model yet: position in the file.
@@ -284,9 +329,21 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
     const shape = graphicShape(g, w.geom, b);
     if (shape === null) return;
     const id = `graphic:${i}`;
-    w.add({ kind: KIND.graphic, shape, source: i, parent: -1, net: -1, layers: w.layerSet([g.layer]), label: g.layer, id, fallback: id }, b);
+    w.add({ kind: KIND.graphic, shape, source: i, parent: -1, net: w.net(g.net ?? null), layers: w.layerSet([g.layer]), label: g.layer, id, fallback: id }, b);
   });
   return w.finish();
+}
+
+/** The corners of an island in mm, the first one again at the end. */
+function fillCorners({ path }: ZoneFill): Float64Array {
+  const out = new Float64Array(path.length + 2);
+  let [x, y] = [0, 0];
+  for (let k = 0; k + 1 < path.length; k += 2) {
+    out[k] = (x += path[k]!) / 10_000;
+    out[k + 1] = (y += path[k + 1]!) / 10_000;
+  }
+  out.set(out.subarray(0, 2), path.length);
+  return out;
 }
 
 /** Outline first, then other drawings: the order `graphic` objects index into. */
@@ -294,19 +351,15 @@ export function boardGraphics(design: PCBDesign): Graphic[] {
   return [...design.outline.graphics, ...design.graphics];
 }
 
-function graphicShape(g: Graphic, geom: number[], b: Bounds): number | null {
+/** KiCad draws the edge of a drawing with a pen, whether it is filled or not. */
+export function graphicShape(g: Graphic, geom: number[], b: Bounds): number | null {
   const pts = g.points;
   const r = Math.max(g.width, 0) / 2;
   const stroke = (flat: number[]): number => {
     geom.push(r);
     for (const v of flat) geom.push(v);
     extendFlat(b, flat, r);
-    return SHAPE.polyline;
-  };
-  const fill = (flat: number[]): number => {
-    for (const v of flat) geom.push(v);
-    extendFlat(b, flat);
-    return SHAPE.polygon;
+    return g.filled ? SHAPE.area : SHAPE.polyline;
   };
   if (pts.length < 2) return null;
   const [p, q] = [pts[0]!, pts[1]!];
@@ -320,20 +373,14 @@ function graphicShape(g: Graphic, geom: number[], b: Bounds): number | null {
       return pts[2] ? stroke(arcPolyline([p.x, p.y], [q.x, q.y], [pts[2].x, pts[2].y])) : null;
     case "circle": {
       const radius = Math.hypot(q.x - p.x, q.y - p.y);
-      geom.push(p.x, p.y, radius);
-      extend(b, p.x, p.y, radius + (g.filled ? 0 : r));
-      if (g.filled) return SHAPE.disc;
-      geom.push(r);
-      return SHAPE.ring;
+      extend(b, p.x, p.y, radius + r);
+      geom.push(p.x, p.y, ...(g.filled ? [radius + r] : [radius, r]));
+      return g.filled ? SHAPE.disc : SHAPE.ring;
     }
-    case "rect": {
-      const flat = [p.x, p.y, q.x, p.y, q.x, q.y, p.x, q.y];
-      return g.filled ? fill(flat) : stroke([...flat, p.x, p.y]);
-    }
-    case "polygon": {
-      const flat = pts.flatMap((v) => [v.x, v.y]);
-      return g.filled ? fill(flat) : stroke([...flat, p.x, p.y]);
-    }
+    case "rect":
+      return stroke([p.x, p.y, q.x, p.y, q.x, q.y, p.x, q.y, p.x, p.y]);
+    case "polygon":
+      return stroke([...pts.flatMap((v) => [v.x, v.y]), p.x, p.y]);
     default:
       return null;
   }

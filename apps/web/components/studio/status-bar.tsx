@@ -2,18 +2,22 @@
 
 import { type ReactNode, useSyncExternalStore } from "react";
 
+import { Carry } from "@/lib/studio/carry";
 import { formatLength, gridLabel } from "@/lib/studio/grid";
 
 import { useConnections } from "./bottom-panel";
 import { describe } from "./canvas";
 import { useStudio, useSync } from "./context";
 
-/** Position under the pointer and what is there, or where the carried parts are. */
-export function StatusBar() {
+/** Position under the pointer and what is there, or where what is carried or drawn is. */
+export function StatusBar({ onConnections }: { onConnections: () => void }) {
   const { controller, state } = useStudio();
   const cursor = useSyncExternalStore(controller.subscribeView, controller.getCursor, () => null);
-  const move = controller.editor.carrying?.move;
-  const at = move ? [move.lead.x, move.lead.y] as const : cursor && controller.snapped(cursor.x, cursor.y);
+  const { editor, routing } = controller;
+  const move = editor.carrying?.move;
+  const lead = move?.lead ?? routing.route?.end ?? routing.spot;
+  const turned = move instanceof Carry ? move.lead : null;
+  const at = lead ? [lead.x, lead.y] as const : cursor && controller.snapped(cursor.x, cursor.y);
   const length = (v: number) => formatLength(v, state.units);
   const signed = (v: number) => `${v < 0 ? "" : "+"}${length(v)}`;
   return (
@@ -26,8 +30,13 @@ export function StatusBar() {
       {move ? (
         <>
           <span>By <span className="font-mono tabular-nums">{signed(move.shift.x)}, {signed(move.shift.y)}</span></span>
-          <span>Rotation <span className="font-mono tabular-nums">{Number(move.lead.rotation.toFixed(3))}°</span>, {move.lead.side === "top" ? "front" : "back"}</span>
-          <span className="min-w-0 flex-1 truncate text-right">Click to put down, R to rotate, Shift+F to flip, Esc to put back</span>
+          {turned ? <span>Rotation <span className="font-mono tabular-nums">{Number(turned.rotation.toFixed(3))}°</span>, {turned.side === "top" ? "front" : "back"}</span> : null}
+          <span className="min-w-0 flex-1 truncate text-right">Click to put down, {turned ? "R to rotate, Shift+F to flip, " : ""}Esc to put back</span>
+        </>
+      ) : state.route ? (
+        <>
+          <span>Layer <span className="font-mono">{state.activeLayer}{state.route.via ? ` to ${state.route.via}` : ""}</span></span>
+          <span className="min-w-0 flex-1 truncate text-right">Click for a corner, twice to finish, V for a via, / to go the other way round, Esc to stop</span>
         </>
       ) : (
         <>
@@ -38,19 +47,24 @@ export function StatusBar() {
           </span>
         </>
       )}
-      <ConnectionCount />
+      <ConnectionCount onOpen={onConnections} />
       <DraftStatus />
     </section>
   );
 }
 
 /** Seen also when the panel that lists them is closed. */
-function ConnectionCount(): ReactNode {
-  const changes = useConnections();
-  const apart = changes.filter((c) => c.kind === "apart").length;
-  const shorts = changes.length - apart;
-  if (!changes.length) return null;
-  return <span className="text-warning" title="Listed under Connectivity in the bottom panel">{[apart && `${apart} came apart`, shorts && `${shorts} short circuit${shorts === 1 ? "" : "s"}`].filter(Boolean).join(", ")}</span>;
+function ConnectionCount({ onOpen }: { onOpen: () => void }): ReactNode {
+  const { apart, shorts, open } = useConnections();
+  const wrong = [apart.length && `${apart.length} came apart`, shorts.length && `${shorts.length} short circuit${shorts.length === 1 ? "" : "s"}`].filter(Boolean).join(", ");
+  if (!wrong && !open.length) return null;
+  return (
+    <button type="button" onClick={onOpen} title="Show them under Connectivity" className="hover:text-foreground">
+      {wrong ? <span className="text-warning">{wrong}</span> : null}
+      {wrong && open.length ? ", " : null}
+      {open.length ? `${open.length} not routed` : null}
+    </button>
+  );
 }
 
 /** Whether VIA has the edits: a closed tab loses nothing then. */

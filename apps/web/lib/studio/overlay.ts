@@ -1,15 +1,23 @@
 /**
  * What Studio draws on top of the board: the selection on one canvas, and what follows the pointer (hover,
- * marquee, crosshair) on another, so moving the pointer never repaints the board or a large selection.
+ * marquee, crosshair, what is carried or routed) on another, so moving the pointer never repaints the board or a
+ * large selection.
  */
 
+import type { Point } from "@via/types";
+
 import type { Bounds } from "@/lib/pcb/geometry";
-import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
+import { type Theme, VIEWER_COLORS, type ViewerColors } from "@/lib/pcb/palette";
+import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
 import { drawLayers, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
 
-import type { Carry } from "./carry";
+import type { Motion } from "./carry";
+import type { Missing } from "./connectivity";
 import { drawText } from "./labels";
+import { circleOf, type LiveBoard } from "./live-board";
+import type { Leg } from "./route";
+import type { Routing } from "./routing";
 import { KIND, SHAPE, type Scene } from "./scene";
 
 /** Shapes of a group of objects, traced once and replayed every frame. */
@@ -54,12 +62,13 @@ export function traceObjects(s: Scene, items: readonly number[]): GroupPaths {
         p.arc(g[a]!, g[a + 1]!, g[a + 2]!, 0, Math.PI * 2);
         break;
       }
-      case SHAPE.polyline: {
-        const p = stroke(2 * g[a]!);
-        p.moveTo(g[a + 1]!, g[a + 2]!);
-        for (let k = a + 3; k < z; k += 2) p.lineTo(g[k]!, g[k + 1]!);
+      case SHAPE.area:
+      case SHAPE.polyline:
+        for (const p of s.shape[i] === SHAPE.area ? [fills, stroke(2 * g[a]!)] : [stroke(2 * g[a]!)]) {
+          p.moveTo(g[a + 1]!, g[a + 2]!);
+          for (let k = a + 3; k < z; k += 2) p.lineTo(g[k]!, g[k + 1]!);
+        }
         break;
-      }
       case SHAPE.box:
         boxes.moveTo(g[a]!, g[a + 1]!);
         boxes.lineTo(g[a + 2]!, g[a + 1]!);
@@ -130,6 +139,52 @@ export function drawNet(ctx: CanvasRenderingContext2D, s: Scene, items: readonly
   solid(ctx, pathsOf(s, items), VIEWER_COLORS[theme].highlight, 0.85, 1 / vp.scale);
 }
 
+/** A missing connection that is shorter than this on screen is marked with a cross. */
+const MIN_LINE_PX = 5;
+
+/** Lines between places that have to be connected. `net`: the highlighted one, whose lines stand out. */
+export function drawMissing(ctx: CanvasRenderingContext2D, missing: Iterable<Pick<Missing, "net" | "apart"> & { from: Point; to: Point }>, net: number | null, { viewport: vp, dpr, theme }: Frame): void {
+  ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty);
+  const px = 1 / vp.scale;
+  const paths = { apart: new Path2D(), net: new Path2D(), other: new Path2D() };
+  for (const { from, to, net: of, apart } of missing) {
+    const path = paths[apart ? "apart" : of === net ? "net" : "other"];
+    path.moveTo(from.x, from.y);
+    path.lineTo(to.x, to.y);
+    if (Math.hypot(to.x - from.x, to.y - from.y) >= MIN_LINE_PX * px) continue;
+    for (const d of [MIN_LINE_PX * px, -MIN_LINE_PX * px]) {
+      path.moveTo(from.x - d, from.y - MIN_LINE_PX * px);
+      path.lineTo(from.x + d, from.y + MIN_LINE_PX * px);
+    }
+  }
+  const colors = VIEWER_COLORS[theme];
+  const line = (path: Path2D, color: string, alpha: number, width: number) => {
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = width * px;
+    ctx.stroke(path);
+  };
+  line(paths.other, colors.missing, net === null ? 0.75 : 0.2, 1);
+  line(paths.net, colors.highlight, 1, 1.5);
+  line(paths.apart, colors.severity.high, 1, 1.75);
+  ctx.globalAlpha = 1;
+}
+
+const HANDLE_PX = 4;
+
+/** The places where a track can be taken hold of. Drawn over the selection. */
+export function drawHandles(ctx: CanvasRenderingContext2D, at: readonly Point[], frame: Frame): void {
+  const px = begin(ctx, frame, true);
+  const colors = VIEWER_COLORS[frame.theme];
+  ctx.fillStyle = colors.background;
+  ctx.strokeStyle = colors.selection;
+  ctx.lineWidth = 1.5 * px;
+  for (const { x, y } of at) {
+    ctx.fillRect(x - HANDLE_PX * px, y - HANDLE_PX * px, 2 * HANDLE_PX * px, 2 * HANDLE_PX * px);
+    ctx.strokeRect(x - HANDLE_PX * px, y - HANDLE_PX * px, 2 * HANDLE_PX * px, 2 * HANDLE_PX * px);
+  }
+}
+
 /** Pads narrower than this on screen would vanish under an outline. */
 const MIN_OUTLINED_PX = 6;
 
@@ -156,13 +211,15 @@ export function drawSelection(ctx: CanvasRenderingContext2D, s: Scene, items: re
   }
 }
 
-/** Parts being carried, as they will look on the board, with the tracks that follow them. */
-export function drawCarried(ctx: CanvasRenderingContext2D, move: Carry, frame: Frame, options: LayerOptions): void {
+/** What is being carried, as it will look on the board, with the copper that follows it. */
+export function drawCarried(ctx: CanvasRenderingContext2D, move: Motion, frame: Frame, options: LayerOptions): void {
   const px = begin(ctx, frame);
   const colors = VIEWER_COLORS[frame.theme];
   const copper = move.copper();
   if (copper) drawLayers(ctx, copper, options);
-  const { drawing, boxes } = move.parts();
+  const rigid = move.rigid();
+  if (!rigid) return;
+  const { drawing, boxes } = rigid;
   ctx.translate(move.shift.x, move.shift.y);
   drawLayers(ctx, drawing, options);
   ctx.strokeStyle = colors.selection;
@@ -179,6 +236,56 @@ export function drawCarried(ctx: CanvasRenderingContext2D, move: Carry, frame: F
       text(source.reference, ((b.minX + b.maxX) / 2 + move.shift.x) * scale + tx, ((b.minY + b.maxY) / 2 + move.shift.y) * scale + ty, Math.round(Math.min(Math.max(size * 0.18, 10), 16)));
     }
   });
+}
+
+/** The track or via that is being drawn, as it will look on the board, and what is wrong with it. */
+export function drawRoute(ctx: CanvasRenderingContext2D, live: LiveBoard, { route, spot }: Routing, clearance: (net: number) => number, frame: Frame, options: LayerOptions): void {
+  const px = begin(ctx, frame);
+  const colors = VIEWER_COLORS[frame.theme];
+  ctx.lineCap = "round";
+  const vias = route ? [...route.vias, ...(route.via === null ? [] : [{ ...route.end, ...route.style.via }])] : spot ? [{ ...spot, ...spot.size }] : [];
+  const pending = route ? route.via !== null : spot !== null;
+  const line = ({ start, end }: Pick<Leg, "start" | "end">, width: number) => {
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.moveTo(start.x, start.y);
+    ctx.lineTo(end.x, end.y);
+    ctx.stroke();
+  };
+  const dot = (p: Point, diameter: number) => line({ start: p, end: p }, diameter);
+
+  // How far other copper has to keep away.
+  const space = 2 * clearance(route?.net ?? spot?.net ?? -1);
+  ctx.strokeStyle = colors.gridMajor;
+  for (const leg of route?.path ?? []) line(leg, leg.width + space);
+  if (pending) dot(vias.at(-1)!, vias.at(-1)!.diameter + space);
+
+  const strokes = new Map<string, Map<number, StrokeGroup>>();
+  for (const { layer, width, start, end } of route ? [...route.legs, ...route.path] : []) {
+    if (!strokes.has(layer)) strokes.set(layer, new Map());
+    addStroke(strokes.get(layer)!, width, [start.x, start.y, end.x, end.y]);
+  }
+  drawLayers(ctx, live.drawable([], new Map([...strokes].map(([layer, groups]) => [layer, [...groups.values()]])), vias.map(circleOf)), options);
+
+  const conflicts = route ? [...route.conflicts, route.viaConflict] : [spot?.conflict];
+  drawConflicts(ctx, live.scene, conflicts.flatMap((c) => c?.object ?? []), colors, px);
+  ctx.strokeStyle = colors.severity.critical;
+  ctx.globalAlpha = 0.9;
+  route?.path.forEach((leg, k) => route.conflicts[k] && line(leg, Math.max(leg.width, 2 * px)));
+  if (pending && (route ? route.viaConflict : spot!.conflict)) dot(vias.at(-1)!, vias.at(-1)!.diameter);
+  ctx.globalAlpha = 1;
+
+  const guide = route?.guide;
+  if (!route || !guide) return;
+  ctx.strokeStyle = colors.highlight;
+  ctx.setLineDash([4 * px, 4 * px]);
+  line({ start: route.end, end: guide }, px);
+  ctx.setLineDash([]);
+}
+
+/** What is in the way. */
+function drawConflicts(ctx: CanvasRenderingContext2D, s: Scene, objects: readonly number[], colors: ViewerColors, px: number): void {
+  if (objects.length) solid(ctx, traceObjects(s, objects), colors.severity.critical, 0.45, px);
 }
 
 /** `keep`: draws over what is on the canvas already. */

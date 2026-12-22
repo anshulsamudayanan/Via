@@ -10,7 +10,7 @@ import { type PointerInput, StudioController } from "./controller";
 import { boardMessages } from "./messages";
 import { drawSelection } from "./overlay";
 import { DEFAULT_PANELS, DEFAULT_PREFS, loadPanels, loadPrefs, savePanels, savePrefs } from "./preferences";
-import { KIND_NAMES } from "./scene";
+import { exists, KIND_NAMES } from "./scene";
 
 // Positions by hand from via_reference_v8.kicad_pcb: see the note in studio-core.test.ts.
 const design = fixture as unknown as PCBDesign;
@@ -462,7 +462,7 @@ describe("editing", () => {
     expect(["R1", "J1", "C1"].map((r) => c.scene.locked[find(`component:${r}`)])).toEqual([1, 1, 0]);
     c.editor.lock(true); // nothing left to lock
     c.editor.lock(false);
-    expect(steps()).toEqual(["Lock 2 parts", "Unlock 2 parts"]);
+    expect(steps()).toEqual(["Lock 3 objects", "Unlock 3 objects"]);
     expect(c.scene.locked[find("component:R1")]).toBe(0);
   });
 
@@ -483,9 +483,10 @@ describe("editing", () => {
   it("deletes parts, and brings them back as they were", () => {
     const r1 = find("component:R1");
     c.highlightNet(c.scene.nets.findIndex((n) => n.name === "SIG"));
-    c.select([r1, find("pad:R1.2"), find("via:SIG")]);
+    c.select([r1, find("pad:R1.2"), find("pad:C1.1")]);
+    c.live.scene.locked[find("component:C1")] = 1;
     c.editor.remove();
-    expect([names(), steps()]).toEqual([["via:SIG"], ["Delete R1"]]);
+    expect([names(), steps()]).toEqual([["pad:C1.1"], ["Delete R1"]]); // a locked one stays, and stays selected
     click(110, 110);
     expect(names()).toEqual([]);
     c.selectAll();
@@ -546,6 +547,121 @@ describe("editing", () => {
     c.editor.connect(find("component:R1") + 2, "GND");
     expect(c.live.part(find("component:R1")).source.pads.map((p) => p.net)).toEqual([null, "GND"]);
     expect(steps()).toEqual(["Edit R1: net of pad without a number"]);
+  });
+
+  describe("tracks and vias", () => {
+    const copper = (n: string) => c.live.find(`a1f0b6a4-0000-4000-8000-0000000000${n}`)!;
+    /** Where a track runs, or a via is. */
+    const run = (n: string) => {
+      const i = copper(n);
+      if (KIND_NAMES[c.scene.kind[i]!] === "via") return [c.live.via(i).x, c.live.via(i).y];
+      const { start, end } = c.live.track(i);
+      return [start.x, start.y, end.x, end.y];
+    };
+
+    it("moves a via with the tracks that end in it", () => {
+      c.select([copper("d1")]);
+      drag([118, 110], [119.1, 111.2]);
+      expect([run("d1"), run("c4"), run("c5"), steps()]).toEqual([[119, 111], [110.825, 110, 119, 111], [119, 111, 120, 112], ["Move a via"]]);
+      expect(c.editor.connectivity.missing).toEqual([]);
+      c.editor.undo();
+      c.setPrefs({ follow: false });
+      c.select([copper("d1")]);
+      drag([118, 110], [119, 111]);
+      expect([run("d1"), run("c4")]).toEqual([[119, 111], [110.825, 110, 118, 110]]);
+      expect(c.editor.connectivity.missing.map((m) => [m.apart, m.length])).toEqual([[true, 0]]); // c4 and c5 end at one place, on different sides
+    });
+
+    it("slides a track between its neighbours, or moves it alone when nothing follows", () => {
+      c.select([copper("c2")]);
+      drag([125, 105], [125.3, 104.1]); // 0.9 up: nearest 0.5 grid line 104
+      expect([run("c1"), run("c2"), run("c3"), steps()]).toEqual([[109.175, 110, 109.175, 104], [109.175, 104, 140, 104], [140, 104, 140, 115], ["Move a track"]]);
+      c.editor.undo();
+      c.setPrefs({ follow: false, snapToGrid: false });
+      drag([125, 105], [126, 104]);
+      expect([run("c1"), run("c2")].map((r) => r.map((v) => Math.round(v * 1000) / 1000))).toEqual([[109.175, 110, 109.175, 105], [110.175, 104, 141, 104]]);
+    });
+
+    it("moves an end of the selected track by its handle, with the via or the tracks that meet there", () => {
+      c.select([copper("c5")]); // on the back, from the via
+      drag([118.1, 110.1], [118.1, 108.1]);
+      expect([run("d1"), run("c4"), run("c5"), steps()]).toEqual([[118, 108], [110.825, 110, 118, 108], [118, 108, 120, 112], ["Move a track's end"]]);
+      expect(names()).toEqual(["track:SIG"]);
+      c.select([copper("c2")]);
+      drag([109.175, 105], [108.2, 104.1]);
+      expect([run("c1"), run("c2")]).toEqual([[109.175, 110, 108, 104], [108, 104, 140, 105]]);
+      c.setPrefs({ follow: false });
+      drag([140, 105], [142, 105]);
+      expect([run("c2"), run("c3")]).toEqual([[108, 104, 142, 105], [140, 105, 140, 115]]);
+      // Dropped on its other end nothing is left of it.
+      drag([142, 105], [108, 104]);
+      expect([exists(c.scene, copper("c2")), names()]).toEqual([false, []]);
+    });
+
+    it("moves several as they are, and what they hold follows", () => {
+      c.select([copper("c1"), copper("c2")]);
+      drag([125, 105], [126, 104]);
+      expect([run("c1"), run("c2"), run("c3"), steps()]).toEqual([[110.175, 109, 110.175, 104], [110.175, 104, 141, 104], [141, 104, 140, 115], ["Move 2 tracks"]]);
+      c.editor.undo();
+      // With their part, nothing between them changes.
+      c.select([find("component:R1"), copper("c1"), copper("c4")]);
+      drag([110, 110], [111, 111]);
+      expect([part("R1"), run("c1"), run("c4"), run("d1"), run("c2"), run("c5")]).toEqual([
+        [111, 111, 0, "top"], [110.175, 111, 110.175, 106], [111.825, 111, 119, 111], [118, 110], [110.175, 106, 140, 105], [118, 110, 120, 112],
+      ]);
+    });
+
+    it("nudges a track or via by grid steps", () => {
+      c.select([copper("c2")]);
+      c.editor.nudge(0, -1);
+      c.editor.nudge(0, -1);
+      expect([run("c1"), run("c2"), steps()]).toEqual([[109.175, 110, 109.175, 104], [109.175, 104, 140, 104], ["Move a track"]]);
+      c.editor.nudge(1, 0); // along itself: nothing to do, and the view stays too
+      expect(steps()).toHaveLength(1);
+    });
+
+    it("puts a track on the other side, where it is", () => {
+      c.select([copper("c4")]);
+      c.editor.flip();
+      expect([run("c4"), c.live.track(copper("c4")).layer, steps()]).toEqual([[118, 110, 110.825, 110], "B.Cu", ["Flip a track"]]);
+      c.select([copper("d1")]);
+      c.editor.flip(); // it goes through the whole board, so nothing changes
+      expect(steps()).toHaveLength(1);
+    });
+
+    it("deletes them, shows what came apart, and brings them back", () => {
+      c.select([copper("c4"), copper("d1")]);
+      c.editor.remove();
+      expect([steps(), names()]).toEqual([["Delete 2 objects"], []]);
+      const { missing } = c.editor.connectivity;
+      expect(missing.map((m) => [c.scene.nets[m.net]!.name, m.apart, m.length])).toEqual([["SIG", true, expect.closeTo(7.175, 9)]]); // R1.2 to where c5 began
+      c.showMissing(missing[0]!);
+      expect(names()).toEqual(expect.arrayContaining(["pad:R1.2", "track:SIG"]));
+      c.editor.undo();
+      expect([c.editor.connectivity.missing, exists(c.scene, copper("d1"))]).toEqual([[], true]);
+    });
+
+    it("says what can't be done, and why", () => {
+      const refuses = (items: number[], act: () => void) => {
+        says.mockReset();
+        c.select(items);
+        act();
+        return says.mock.lastCall?.[0];
+      };
+      const [arc, track] = [copper("c6"), copper("c4")];
+      expect(refuses([arc], () => c.editor.pickUp())).toBe("Arcs can't be moved yet. Their width, layer and net can be changed, and they can be deleted.");
+      expect(refuses([track], () => c.editor.duplicate())).toBe("Tracks and vias can't be duplicated. Route new ones with X.");
+      expect(refuses([find("zone:GND")], () => c.editor.remove())).toBe("Zones and drawings can't be edited yet.");
+      c.select([track]);
+      c.editor.lock(true);
+      expect(refuses([track], () => c.editor.remove())).toBe("This track is locked. Unlock it in its properties first.");
+      drag([118, 110], [118, 112]); // its handles are gone
+      expect([steps(), run("c4")]).toEqual([["Lock a track"], [110.825, 110, 118, 110]]);
+      // An unlocked one that ends there leaves it behind.
+      c.select([copper("d1")]);
+      drag([118, 110], [118, 111]);
+      expect([run("c4"), run("c5")]).toEqual([[110.825, 110, 118, 110], [118, 111, 120, 112]]);
+    });
   });
 
   it("draws what is being carried on top, and leaves it out of the board", () => {

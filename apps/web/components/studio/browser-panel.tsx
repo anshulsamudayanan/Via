@@ -17,6 +17,7 @@ import { useAsync } from "@/lib/use-async";
 import { useTheme } from "@/lib/use-theme";
 
 import { useBoard, useStudio } from "./context";
+import { missingByNet } from "./inspector";
 import { PanelTabs, Row, VirtualList } from "./parts";
 
 const LABELS = { project: "Project", parts: "Components", footprints: "Footprints", nets: "Nets" };
@@ -133,7 +134,10 @@ function Footprints() {
   );
 }
 
-const nets = (c: StudioController) => c.scene.nets.map((n, index) => ({ ...n, index })).sort((a, b) => byName(a.name, b.name));
+function nets(c: StudioController) {
+  const missing = missingByNet(c);
+  return c.scene.nets.map((n, index) => ({ ...n, index, missing: missing[index]! })).sort((a, b) => byName(a.name, b.name));
+}
 
 function Nets() {
   const { controller, state } = useStudio();
@@ -151,6 +155,7 @@ function Nets() {
         render={(n) => (
           <Row selected={state.net === n.index} onClick={() => controller.highlightNet(state.net === n.index ? null : n.index, true)}>
             <span className="min-w-0 flex-1 truncate font-mono" title={n.name}>{n.name}</span>
+            {n.missing ? <span className="text-[11px] text-warning tabular-nums" title={`${n.missing} connection${n.missing === 1 ? "" : "s"} not routed`}>{n.missing} open</span> : null}
             <span className="text-[11px] text-subtle tabular-nums" title={`${n.pads} pads, ${n.tracks} tracks, ${n.vias} vias`}>
               {n.pads} pads{n.length ? ` · ${formatLength(n.length, state.units, state.units === "mm" ? 1 : 0)} ${state.units}` : ""}
             </span>

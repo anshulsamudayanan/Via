@@ -1,40 +1,43 @@
 "use client";
 
-/** Rows of the properties panel that can be edited. Without `editable` they read like the others. */
+/** Fields for values of the board: rows of the properties panel, and the short ones in the row under the toolbar. */
 
 import { cn } from "@via/ui";
-import { useId, useState } from "react";
+import { type KeyboardEvent, useId, useState } from "react";
 
 import { Prop } from "./parts";
 
 const LABEL = "w-24 shrink-0 text-muted";
 const INPUT = "h-6 w-full min-w-0 rounded-[4px] border bg-background px-1.5 text-xs text-foreground";
 
-interface TextFieldProps {
-  label: string;
+interface Typed {
   value: string;
-  editable: boolean;
-  /** How it reads when it can't be edited, if that is different. */
-  shown?: string;
   /** What is wrong with a text, or null. */
   check?: (text: string) => string | null;
   onCommit: (text: string) => void;
+}
+
+interface TextFieldProps extends Typed {
+  label: string;
+  editable: boolean;
+  /** How it reads when it can't be edited, if that is different. */
+  shown?: string;
   unit?: string;
   /** Texts to choose from. */
   options?: readonly string[];
   mono?: boolean;
+  /** Says why the field is empty, for instance because several objects have different values. */
+  placeholder?: string;
 }
 
 /** On one line and without what can't be seen, which KiCad's files have no place for. `_one_line` in via_opt/changes.py refuses it. */
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim();
 
 /** Takes the text over on Enter or when the field is left. Escape puts the old one back. */
-export function TextField({ label, value, editable, shown, check, onCommit, unit, options, mono = true }: TextFieldProps) {
-  const id = useId();
+function useTyped({ value, check, onCommit }: Typed) {
   /** What is being typed. Null: nothing, the field shows the board's value. */
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!editable) return <Prop label={label} value={shown ?? value} mono={mono} />;
   const wrong = () => {
     const typed = text === null ? value : clean(text);
     return typed === value ? null : (check?.(typed) ?? null);
@@ -47,36 +50,50 @@ export function TextField({ label, value, editable, shown, check, onCommit, unit
     setText(null);
     if (clean(text) !== value) onCommit(clean(text));
   };
+  return {
+    error,
+    input: {
+      value: text ?? value,
+      autoComplete: "off",
+      spellCheck: false,
+      "aria-invalid": error ? true : undefined,
+      onChange: (e: { target: { value: string } }) => {
+        setText(e.target.value);
+        setError(null);
+      },
+      onBlur: take,
+      onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === "Enter") {
+          const problem = wrong();
+          if (problem) setError(problem);
+          else e.currentTarget.blur(); // which takes it over
+        } else if (e.key === "Escape") {
+          if (text === null) e.currentTarget.blur();
+          setText(null);
+          setError(null);
+        }
+      },
+    },
+  };
+}
+
+/** A row of the properties panel. Without `editable` it reads like the others. */
+export function TextField({ label, value, editable, shown, check, onCommit, unit, options, mono = true, placeholder }: TextFieldProps) {
+  const id = useId();
+  const { error, input } = useTyped({ value, check, onCommit });
+  if (!editable) return <Prop label={label} value={shown ?? value} mono={mono} />;
   return (
     <div className="px-3 py-0.5 text-xs">
       <div className="flex min-h-6 items-center gap-3">
         <dt className={cn(LABEL, "truncate")} title={label}><label htmlFor={id}>{label}</label></dt>
         <dd className="relative min-w-0 flex-1">
           <input
+            {...input}
             id={id}
-            value={text ?? value}
+            placeholder={placeholder}
             list={options ? `${id}-options` : undefined}
-            autoComplete="off"
-            spellCheck={false}
-            aria-invalid={error ? true : undefined}
             aria-describedby={error ? `${id}-error` : undefined}
-            onChange={(e) => {
-              setText(e.target.value);
-              setError(null);
-            }}
-            onBlur={take}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") {
-                const problem = wrong();
-                if (problem) setError(problem);
-                else e.currentTarget.blur(); // which takes it over
-              } else if (e.key === "Escape") {
-                if (text === null) e.currentTarget.blur();
-                setText(null);
-                setError(null);
-              }
-            }}
-            className={cn(INPUT, error ? "border-danger" : "border-border hover:border-border-strong", mono && "font-mono tabular-nums", unit && "pr-8")}
+            className={cn(INPUT, "placeholder:text-subtle", error ? "border-danger" : "border-border hover:border-border-strong", mono && "font-mono tabular-nums", unit && "pr-8")}
           />
           {unit ? <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-1.5 flex items-center text-[11px] text-subtle">{unit}</span> : null}
           {options ? <datalist id={`${id}-options`}>{options.map((o) => <option key={o} value={o} />)}</datalist> : null}
@@ -87,23 +104,54 @@ export function TextField({ label, value, editable, shown, check, onCommit, unit
   );
 }
 
-/** `cant`: why it can't be changed, for a setting that only some boards have. */
-export function CheckField({ label, checked, onChange, cant }: { label: string; checked: boolean; onChange: (on: boolean) => void; cant?: string }) {
+/** A short field with its label in front, for the row under the toolbar. What is wrong is in its tooltip and read out. */
+export function SmallField({ label, unit, value, check, onCommit, ...rest }: Typed & { label: string; unit: string; "data-track-width"?: string }) {
+  const id = useId();
+  const { error, input } = useTyped({ value, check, onCommit });
+  return (
+    <span className="relative flex shrink-0 items-center" title={error ?? undefined}>
+      <input
+        {...rest}
+        {...input}
+        aria-label={label}
+        aria-describedby={error ? `${id}-error` : undefined}
+        inputMode="decimal"
+        className={cn("h-6 w-19 rounded-[4px] border bg-background pr-7 pl-1.5 font-mono text-xs text-foreground tabular-nums", error ? "border-danger" : "border-border hover:border-border-strong")}
+      />
+      <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-1.5 flex items-center text-[11px] text-subtle">{unit}</span>
+      {error ? <span id={`${id}-error`} role="alert" className="ml-1.5 text-danger">{error}</span> : null}
+    </span>
+  );
+}
+
+/** `cant`: why it can't be changed, for a setting that only some boards have. `checked` null: some are and some aren't. */
+export function CheckField({ label, checked, onChange, cant }: { label: string; checked: boolean | null; onChange: (on: boolean) => void; cant?: string }) {
   return (
     <label title={cant} className={cn("flex min-h-6 items-center gap-2 px-3 text-xs", cant && "text-subtle")}>
-      <input type="checkbox" checked={checked} disabled={Boolean(cant)} onChange={(e) => onChange(e.target.checked)} className="accent-[var(--color-accent)]" />
+      <input
+        type="checkbox"
+        ref={(el) => {
+          if (el) el.indeterminate = checked === null;
+        }}
+        checked={checked ?? false}
+        disabled={Boolean(cant)}
+        onChange={(e) => onChange(e.target.checked)}
+        className="accent-[var(--color-accent)]"
+      />
       {label}
     </label>
   );
 }
 
-export function SelectField<T extends string>({ label, value, options, onChange }: { label: string; value: T; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
+/** `value` null: several objects have different ones. */
+export function SelectField<T extends string>({ label, value, options, onChange }: { label: string; value: T | null; options: readonly (readonly [T, string])[]; onChange: (value: T) => void }) {
   const id = useId();
   return (
     <div className="flex min-h-6 items-center gap-3 px-3 py-0.5 text-xs">
       <dt className={LABEL}><label htmlFor={id}>{label}</label></dt>
       <dd className="min-w-0 flex-1">
-        <select id={id} value={value} onChange={(e) => onChange(e.target.value as T)} className={cn(INPUT, "cursor-pointer border-border hover:border-border-strong")}>
+        <select id={id} value={value ?? ""} onChange={(e) => onChange(e.target.value as T)} className={cn(INPUT, "cursor-pointer border-border hover:border-border-strong")}>
+          {value === null ? <option value="" disabled>Different</option> : null}
           {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
         </select>
       </dd>

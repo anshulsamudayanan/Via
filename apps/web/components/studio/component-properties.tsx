@@ -3,9 +3,9 @@
 import type { Pad } from "@via/types";
 
 import { type ComponentState, copperStack, type Flag, isEditableField, type Placement, takesNet } from "@/lib/studio/component-state";
-import type { StudioController } from "@/lib/studio/controller";
 import { exactLength, formatLength, parseAngle, parseLength } from "@/lib/studio/grid";
 
+import { netNames, positionProblem } from "./copper-properties";
 import { useBoard, useLength, useStudio } from "./context";
 import { AddField, CheckField, SelectField, TextField } from "./fields";
 import { Prop, Row, SectionTitle, words } from "./parts";
@@ -15,8 +15,6 @@ const FLAG_LABELS: [Flag, string][] = [["exclude_from_bom", "Leave out of the BO
 /** Board file versions from which fields and settings exist: KiCad 6 and 8. As in via_pcb/footprint_edit.py. */
 const FIELDS_SINCE = 20211014;
 const DNP_SINCE = 20230410;
-/** Farther out than any board is a typing mistake. The server draws the same line. */
-const MAX_COORDINATE = 2000;
 
 const isText = (what: string, max: number) => (text: string) => (text.length > max ? `${what} can have up to ${max} characters.` : null);
 const degrees = (v: number) => String(Number(v.toFixed(6)));
@@ -39,10 +37,6 @@ export function ComponentProperties({ index }: { index: number }) {
 
   const checkReference = (r: string) =>
     !r ? "A component needs a reference." : live.components().some((p) => p.source.id !== c.id && p.reference === r) ? `${r} is already used.` : isText("A reference", 128)(r);
-  const checkLength = (text: string) => {
-    const v = parseLength(text, units);
-    return v === null ? "Type a length, like 12.5 or 100 mil." : Math.abs(v) > MAX_COORDINATE ? `Between -${MAX_COORDINATE} and ${MAX_COORDINATE} mm.` : null;
-  };
   const checkAngle = (text: string) => {
     const v = parseAngle(text);
     return v === null || Math.abs(v) > 360 ? "Type an angle between -360 and 360." : null;
@@ -52,7 +46,7 @@ export function ComponentProperties({ index }: { index: number }) {
   const position = (label: string, axis: "x" | "y") => (
     <TextField
       label={label} value={exactLength(c.position[axis], units)} shown={`${formatLength(c.position[axis], units)} ${units}`} unit={units}
-      editable={loose} check={checkLength} onCommit={(t) => place({ [axis]: parseLength(t, units)! })}
+      editable={loose} check={(t) => positionProblem(parseLength(t, units))} onCommit={(t) => place({ [axis]: parseLength(t, units)! })}
     />
   );
   // KiCad repeats the footprint's name in a field.
@@ -121,8 +115,6 @@ export function ComponentProperties({ index }: { index: number }) {
     </fieldset>
   );
 }
-
-const netNames = (c: StudioController) => c.scene.nets.map((n) => n.name).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
 export function PadProperties({ index }: { index: number }) {
   const { controller, state, readOnly } = useStudio();

@@ -3,7 +3,7 @@
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, useToast } from "@via/ui";
 import { type PointerEvent, useEffect, useRef, useState } from "react";
 
-import type { PointerInput, StudioController } from "@/lib/studio/controller";
+import type { PointerInput, StudioController, StudioState } from "@/lib/studio/controller";
 import { formatLength } from "@/lib/studio/grid";
 import { KIND, KIND_NAMES } from "@/lib/studio/scene";
 import { screenToWorld } from "@/lib/pcb/viewport";
@@ -34,6 +34,12 @@ export function describe({ scene }: StudioController, i: number): string {
     default:
       return `Drawing on ${label}`;
   }
+}
+
+/** For screen readers: what is being drawn, and at first how. */
+function routeText({ net, via, clicks }: NonNullable<StudioState["route"]>, layer: string | null): string {
+  const what = `Routing ${net ?? "a track without a net"} on ${layer}${via ? `, a via to ${via} next` : ""}.`;
+  return clicks ? `${what} ${clicks} ${clicks === 1 ? "corner" : "corners"} placed` : `${what} Move the end with the pointer or the arrow keys. Enter places a corner, twice at one place it finishes. V for a via, Escape to stop`;
 }
 
 export function StudioCanvas({ designName }: { designName: string }) {
@@ -79,10 +85,11 @@ export function StudioCanvas({ designName }: { designName: string }) {
   }, [controller]);
 
   const carrying = state.carrying !== null;
-  // Enter and Escape are for what is being carried now, not for the button that was pressed to pick it up.
+  const routing = state.route !== null;
+  // Enter and Escape are for what is being carried or drawn now, not for the button that was pressed before.
   useEffect(() => {
-    if (carrying) wrap.current?.focus({ preventScroll: true });
-  }, [carrying]);
+    if (carrying || routing) wrap.current?.focus({ preventScroll: true });
+  }, [carrying, routing]);
 
   const input = (e: PointerEvent): PointerInput => {
     const r = wrap.current!.getBoundingClientRect();
@@ -90,7 +97,7 @@ export function StudioCanvas({ designName }: { designName: string }) {
   };
 
   const { selection } = state;
-  const announced = carrying ? `${state.carrying}. Move with the pointer or the arrow keys, Enter to put down, Escape to put back` : selection.length === 1 ? `Selected ${describe(controller, selection[0]!)}` : selection.length ? `${selection.length} objects selected` : "Nothing selected";
+  const announced = carrying ? `${state.carrying}. Move with the pointer or the arrow keys, Enter to put down, Escape to put back` : state.route ? routeText(state.route, state.activeLayer) : selection.length === 1 ? `Selected ${describe(controller, selection[0]!)}` : selection.length ? `${selection.length} objects selected` : "Nothing selected";
   return (
     <div className="relative h-full w-full">
       <div
@@ -141,9 +148,10 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
   const { push } = useToast();
   const { scene, editor } = controller;
   const { selection } = state;
-  const parts = state.editable ? editor.selected() : [];
-  const locked = parts.length > 0 && parts.every((i) => scene.locked[i]);
+  const items = state.editable ? editor.selected() : [];
+  const locked = items.length > 0 && items.every((i) => scene.locked[i]);
   const single = selection.length === 1 ? selection[0]! : null;
+  const isCopper = single !== null && (scene.kind[single] === KIND.track || scene.kind[single] === KIND.via);
   const net = controller.selectedNet();
   const parent = single !== null && scene.kind[single] === KIND.pad ? scene.parent[single]! : null;
   const others = at.found.filter((i) => !selection.includes(i)).slice(0, 6);
@@ -184,7 +192,20 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
         <DropdownMenuLabel className="truncate px-2 py-1">
           {single !== null ? describe(controller, single) : selection.length ? `${selection.length} objects` : "Board"}
         </DropdownMenuLabel>
-        {parts.length ? (
+        {state.editable && single !== null && (isCopper || (scene.kind[single] === KIND.pad && controller.live.copper.on(single))) ? (
+          <DropdownMenuItem
+            className={item}
+            onSelect={() => {
+              controller.setTool("route");
+              controller.routing.beginHere();
+            }}
+          >
+            Route from here<Keys>X</Keys>
+          </DropdownMenuItem>
+        ) : null}
+        {isCopper ? <DropdownMenuItem className={item} onSelect={() => controller.selectChain(single!)}>Select all of it, up to its pads<Keys>T</Keys></DropdownMenuItem> : null}
+        {isCopper ? <DropdownMenuSeparator /> : null}
+        {items.length ? (
           <>
             {locked ? null : (
               <>
@@ -193,7 +214,7 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
                 <DropdownMenuItem className={item} onSelect={() => editor.flip()}>Flip to the other side<Keys>Shift+F</Keys></DropdownMenuItem>
               </>
             )}
-            <DropdownMenuItem className={item} onSelect={() => editor.duplicate()}>Duplicate<Keys>Ctrl+D</Keys></DropdownMenuItem>
+            {items.some((i) => scene.kind[i] === KIND.component) ? <DropdownMenuItem className={item} onSelect={() => editor.duplicate()}>Duplicate<Keys>Ctrl+D</Keys></DropdownMenuItem> : null}
             <DropdownMenuItem className={item} onSelect={() => editor.lock(!locked)}>{locked ? "Unlock" : "Lock"}</DropdownMenuItem>
             {locked ? null : <DropdownMenuItem className={item} onSelect={() => editor.remove()}>Delete<Keys>Del</Keys></DropdownMenuItem>}
             <DropdownMenuSeparator />

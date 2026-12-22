@@ -1,25 +1,34 @@
 "use client";
 
-import { AlertTriangle, Info } from "lucide-react";
+import { AlertTriangle, Info, Unplug } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useDeferredValue, useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 
 import { errorMessage } from "@/lib/errors";
+import { type Missing, missingText, type Short, shortText } from "@/lib/studio/connectivity";
 import type { StudioController } from "@/lib/studio/controller";
+import { formatLength } from "@/lib/studio/grid";
 import { boardMessages } from "@/lib/studio/messages";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 
 import { useBoard, useStudio } from "./context";
 import { PanelTabs, Row, VirtualList } from "./parts";
 
-const connections = (c: StudioController) => c.editor.connections;
-/** What the edits did to connections. After the edit is on screen: on a large board this takes a moment. */
-export const useConnections = () => useBoard(connections, useDeferredValue(useStudio().state.version));
+/** What is wrong with the board's connections: what the edits did first, then what was there before. */
+function connections({ scene: { nets }, editor: { connectivity: { missing, shorts } } }: StudioController): { apart: Missing[]; shorts: Short[]; open: Missing[] } {
+  const name = (m: Missing) => nets[m.net]!.name;
+  return {
+    apart: missing.filter((m) => m.apart),
+    shorts: [...shorts].sort((a, b) => Number(b.made) - Number(a.made)),
+    open: missing.filter((m) => !m.apart).sort((a, b) => name(a).localeCompare(name(b), undefined, { numeric: true })),
+  };
+}
+export const useConnections = () => useBoard(connections);
 
 export function BottomPanel({ designHref, tab, onTab }: { designHref: string; tab: PanelPrefs["results"]; onTab: (tab: PanelPrefs["results"]) => void }) {
   const { controller } = useStudio();
   const messages = useMemo(() => boardMessages(controller.board), [controller]);
-  const changes = useConnections();
+  const { apart, shorts, open } = useConnections();
   const join = designHref.includes("?") ? "&" : "?";
   const link = (to: string, label: string) => <Link href={`${designHref}${join}tab=${to}`} className="text-accent hover:underline">{label}</Link>;
   return (
@@ -29,7 +38,7 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
         tabs={[
           { id: "messages", label: "Messages", count: messages.length },
           { id: "drc", label: "Design rules" },
-          { id: "connectivity", label: "Connectivity", count: changes.length || undefined },
+          { id: "connectivity", label: "Connectivity", count: apart.length + shorts.length + open.length || undefined },
           { id: "history", label: "History", count: controller.editor.history.cursor || undefined },
         ]}
         value={tab}
@@ -60,26 +69,38 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
 const Note = ({ children }: { children: ReactNode }) => <p className="max-w-3xl shrink-0 overflow-y-auto px-3 py-2 text-xs leading-relaxed text-muted">{children}</p>;
 
 function Connectivity() {
-  const { controller } = useStudio();
-  const { counts } = controller.board.model;
-  const changes = useConnections();
-  const limits = `Only what your edits changed is compared, pad by pad and track by track. The whole board is checked from Milestone 5.3 on.${counts.zones ? " Copper pours aren't looked at: fill them again in KiCad (B) after saving, then run its design rule check." : ""}`;
-  if (!changes.length) return <Note>{controller.editor.history.cursor ? "Your edits took no connection apart and joined no two nets. " : "Nothing has been edited. "}{limits}</Note>;
+  const { controller, state: { units } } = useStudio();
+  const { board, scene, editor: { connectivity, history } } = controller;
+  const { apart, shorts, open } = useConnections();
+  const items = [...apart, ...shorts, ...open];
+  const unknown = scene.unknownPours.length;
+  const limits = [
+    unknown ? `${unknown} net${unknown === 1 ? " is" : "s are"} left out: this revision was stored without the copper of its zones. Analyse it once, and VIA reads it again.` : null,
+    board.model.counts.zones ? "Zones are filled as in the file: after routing, fill them again in KiCad (B)." : null,
+  ].filter(Boolean).join(" ");
+  if (!items.length) return <Note>{unknown ? "All other nets are connected, and no two nets touch." : "Everything is connected, and no two nets touch."} {limits}</Note>;
   return (
     <>
       <VirtualList
-        items={changes}
-        label="Connection changes"
+        items={items}
+        label="Connections"
         empty=""
-        render={(c) => (
-          <Row onClick={() => controller.reveal(c.objects)}>
-            <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" />
-            <span className="w-28 shrink-0 text-muted">{c.kind === "apart" ? "Came apart" : "Short circuit"}</span>
-            <span className="min-w-0 flex-1 truncate" title={c.text}>{c.text}</span>
-          </Row>
-        )}
+        render={(c) => {
+          const short = "a" in c;
+          const [icon, what] = short ? ["warning", c.made || !history.cursor ? "Short circuit" : "Short, as before"] : c.apart ? ["warning", "Came apart"] : ["open", "Not routed"];
+          const text = short ? shortText(scene, c) : missingText(scene, c, connectivity.groups(c.net));
+          return (
+            <Row onClick={() => (short ? controller.reveal([c.a, c.b]) : controller.showMissing(c))}>
+              {icon === "warning" ? <AlertTriangle className="size-3.5 shrink-0 text-warning" aria-hidden="true" /> : <Unplug className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />}
+              <span className="w-28 shrink-0 text-muted">{what}</span>
+              {short ? null : <span className="w-28 shrink-0 truncate font-mono" title={scene.nets[c.net]!.name}>{scene.nets[c.net]!.name}</span>}
+              <span className="min-w-0 flex-1 truncate" title={text}>{text}</span>
+              {short ? null : <span className="shrink-0 font-mono text-subtle tabular-nums">{formatLength(c.length, units)} {units}</span>}
+            </Row>
+          );
+        }}
       />
-      <Note>{limits}</Note>
+      {limits ? <Note>{limits}</Note> : null}
     </>
   );
 }

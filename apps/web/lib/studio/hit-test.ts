@@ -3,15 +3,8 @@
 import type { Bounds } from "@/lib/pcb/geometry";
 
 import { KIND, SHAPE, type Scene } from "./scene";
+import { pointSegmentDistance } from "./shapes";
 import type { SpatialIndex } from "./spatial-index";
-
-export function pointSegmentDistance(px: number, py: number, x1: number, y1: number, x2: number, y2: number): number {
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const len2 = dx * dx + dy * dy;
-  const t = len2 ? Math.min(Math.max(((px - x1) * dx + (py - y1) * dy) / len2, 0), 1) : 0;
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-}
 
 /** Even-odd test against the flat polygon g[from .. to). */
 function insidePolygon(g: Float64Array, from: number, to: number, x: number, y: number): boolean {
@@ -38,7 +31,9 @@ export function distanceTo(s: Scene, i: number, x: number, y: number): number {
       return Math.max(0, Math.abs(Math.hypot(x - g[a]!, y - g[a + 1]!) - g[a + 2]!) - g[a + 3]!);
     case SHAPE.box:
       return Math.hypot(Math.max(g[a]! - x, 0, x - g[a + 2]!), Math.max(g[a + 1]! - y, 0, y - g[a + 3]!));
+    case SHAPE.area:
     case SHAPE.polyline: {
+      if (s.shape[i] === SHAPE.area && insidePolygon(g, a + 1, z, x, y)) return 0;
       let d = Infinity;
       for (let k = a + 1; k + 3 < z; k += 2) d = Math.min(d, pointSegmentDistance(x, y, g[k]!, g[k + 1]!, g[k + 2]!, g[k + 3]!));
       return Math.max(0, d - g[a]!);
@@ -94,9 +89,10 @@ export function touchesRect(s: Scene, i: number, r: Bounds): boolean {
     }
     case SHAPE.box:
       return g[a]! <= r.maxX && g[a + 2]! >= r.minX && g[a + 1]! <= r.maxY && g[a + 3]! >= r.minY;
+    case SHAPE.area:
     case SHAPE.polyline:
       for (let k = a + 1; k + 3 < z; k += 2) if (segmentRectDistance(g[k]!, g[k + 1]!, g[k + 2]!, g[k + 3]!, r) <= g[a]!) return true;
-      return false;
+      return s.shape[i] === SHAPE.area && insidePolygon(g, a + 1, z, r.minX, r.minY);
     default:
       for (let k = a, j = z - 2; k < z; j = k, k += 2) if (segmentRectDistance(g[j]!, g[j + 1]!, g[k]!, g[k + 1]!, r) === 0) return true;
       return insidePolygon(g, a, z, r.minX, r.minY); // the rectangle may sit entirely inside
