@@ -41,4 +41,16 @@ describe("finding helpers", () => {
     expect(describeChange("add_component", {}, { copy_of: "u1", x: 8, y: 12, side: "bottom" })).toBe("at (8, 12) mm, back");
     expect(describeChange("remove_component", { x: 8, y: 12 }, {})).toBe("was at (8, 12) mm");
   });
+
+  it("describes routing", () => {
+    const track = { start: { x: 1, y: 2 }, end: { x: 5.5, y: 2 }, width: 0.25, layer: "F.Cu", net: "GND", locked: false };
+    expect(describeChange("add_track", {}, track)).toBe("(1, 2) to (5.5, 2), 0.25 mm wide on F.Cu, GND");
+    expect(describeChange("remove_track", { ...track, net: "" }, {})).toBe("was (1, 2) to (5.5, 2) mm on F.Cu");
+    expect(describeChange("edit_track", { end: { x: 1, y: 2 }, layer: "F.Cu", net: "GND" }, { end: { x: 3, y: 2 }, layer: "B.Cu", net: "" })).toBe(
+      "end (1, 2) → (3, 2) · layer F.Cu → B.Cu · net GND → none",
+    );
+    expect(describeChange("add_via", {}, { x: 5.5, y: 2, diameter: 0.6, drill: 0.3, net: "GND" })).toBe("at (5.5, 2), ⌀0.6/0.3 mm, GND");
+    expect(describeChange("remove_via", { x: 5.5, y: 2, diameter: 0.6, drill: 0.3, net: "GND" }, {})).toBe("was at (5.5, 2) mm, GND");
+    expect(describeChange("edit_via", { x: 5.5, diameter: 0.6 }, { x: 6, diameter: 0.8 })).toBe("x 5.5 → 6 · diameter 0.6 → 0.8");
+  });
 });

@@ -1,10 +1,10 @@
-"""Check VIA's footprint edits against KiCad itself.
+"""Check VIA's edits of footprints, tracks and vias against KiCad itself.
 
-For every board, VIA patches the original file (three passes of turns, flips and moves, then one of
-property changes, copies and removals, a different operation per footprint), and KiCad performs the
-same operations on the original with its own code. KiCad then opens VIA's file, and both results must
-agree: footprint, pads and their copper shape, texts with their justification, drawings, keep-out
-zones, layers and nets, to within 3 nanometres.
+For every board, VIA patches the original file (three passes of turns, flips and moves, one of property
+changes, copies and removals, a different operation per footprint, and one that changes or removes every
+track and via and adds as many), and KiCad performs the same operations on the original with its own code.
+KiCad then opens VIA's file, and both results must agree: footprint, pads and their copper shape, texts with
+their justification, drawings, keep-out zones, layers and nets, to within 3 nanometres; tracks and vias exactly.
 
 Needs Docker and a KiCad 9 image::
 
@@ -13,7 +13,7 @@ Needs Docker and a KiCad 9 image::
 Without boards it uses the committed fixture and the real boards, when those have been fetched.
 
 ``--open`` checks something simpler that works with any KiCad since 5.1: that it opens VIA's files and
-reads the same parts, pads and nets as VIA does. Use the version that wrote the board, or a newer one.
+reads the same parts, pads, tracks, vias and nets as VIA does. Use the version that wrote the board, or a newer one.
 """
 
 from __future__ import annotations
@@ -133,8 +133,60 @@ def geometry_pass(design: PCBDesign, shift: int) -> tuple[list[dict[str, Any]], 
     return changes, ops
 
 
+def nm(p: Point) -> list[int]:
+    return [round(p.x * 1e6), round(p.y * 1e6)]
+
+
+def track_pass(design: PCBDesign) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Every track and via is changed or removed, and a new one is made for each."""
+    changes, ops = [], []
+    nets = [n.name for n in design.nets if n.name]
+    copper = [la.name for la in design.layers if la.kind == LayerKind.COPPER]
+
+    def do(kind: str, tid: str | None, after: dict[str, Any], op: dict[str, Any]) -> None:
+        changes.append({"kind": kind, "target": {"id": tid}, "after": after})
+        sizes = {"diameter": "width"}
+        for k, v in after.items():
+            if k in {"start", "end"}:
+                op[k] = nm(Point(**v))
+            elif k in {"width", "diameter", "drill"}:
+                op[sizes.get(k, k)] = round(v * 1e6)
+            elif k not in {"x", "y"}:
+                op[k] = v
+        if "x" in after:
+            op["at"] = nm(Point(x=after["x"], y=after["y"]))
+        ops.append(op)
+
+    def new(i: int, what: str) -> str:
+        return str(uuid.uuid5(uuid.NAMESPACE_OID, f"{what} {i}"))
+
+    for i, t in enumerate(design.tracks):
+        x, y = round(t.end.x + 0.113, 6), round(t.end.y - 1.13, 6)
+        after: dict[str, Any] = [
+            {"end": {"x": x, "y": y}}, {"width": 0.333}, {"layer": copper[i % len(copper)]},
+            {"net": nets[i % len(nets)]}, {"net": ""}, {"locked": not t.locked}, {},
+        ][i % 7]  # fmt: skip
+        if t.kind == "arc" and "end" in after:
+            after = {"width": 0.2}
+        do("edit_track" if after else "remove_track", t.id, after, {"track": i, "remove": not after})
+        x, y = i % 400, -50 - i // 400 * 0.5
+        start, end = {"x": x, "y": y}, {"x": x + 0.623456, "y": y + 0.125}
+        after = {"start": start, "end": end, "width": 0.15, "layer": copper[-1], "net": nets[i % len(nets)]}
+        do("add_track", new(i, "track"), after | ({"locked": True} if i % 3 == 0 else {}), {"new": True})
+    for i, v in enumerate(design.vias):
+        after = [
+            {"x": v.position.x + 0.5, "y": v.position.y}, {"diameter": 1.1, "drill": 0.55},
+            {"net": nets[i % len(nets)]}, {"locked": not v.locked}, {},
+        ][i % 5]  # fmt: skip
+        do("edit_via" if after else "remove_via", v.id, after, {"via": i, "remove": not after})
+        x, y = i % 400, -20 - i // 400
+        after = {"x": x, "y": y + 0.125, "diameter": 0.61, "drill": 0.305, "net": nets[i % len(nets)]}
+        do("add_via", new(i, "via"), after | ({"locked": True} if i % 3 == 0 else {}), {"new": True})
+    return changes, ops
+
+
 def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, int]:
-    """(report, footprint edits compared, differences) for one board."""
+    """(report, edits compared, differences) for one board."""
     data = board.read_bytes()
     text, root, design = parse_with_spans(data)
     version = int(design.source.format_version or 0)
@@ -142,7 +194,8 @@ def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, i
     placed = {"Reference", "Value"}
     if version >= V8_FIELDS:
         placed |= {k for c in design.components for k in c.properties} | {"Datasheet", "Description"}
-    passes = [geometry_pass(design, shift) for shift in range(3)] + [property_pass(design, version)]
+    passes = [geometry_pass(design, shift) for shift in range(3)]
+    passes += [property_pass(design, version), track_pass(design)]
     lines, job, expected, failures = [], [], [], 0
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -151,14 +204,14 @@ def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, i
         for n, (changes, ops) in enumerate(passes):
             result = patch_board(data, changes, design=design, parsed=(text, root))
             failures += len(result.refused)
-            lines += [f"    refused {design.components[i].reference}: {why}" for i, why in result.refused]
+            lines += [f"    refused {changes[i]['kind']} {changes[i]['target']}: {why}" for i, why in result.refused]
             (work / f"{n}.kicad_pcb").write_bytes(result.data)
             if only_open:
                 expected.append(as_via_reads_it(result.data))
             else:
                 job.append({"board": "/w/original.kicad_pcb", "ops": ops})
             job.append({"board": f"/w/{n}.kicad_pcb", "brief": only_open})
-        out = run_kicad(image, work, job)
+        kicad5, out = run_kicad(image, work, job)
     pairs = zip(expected, out, strict=True) if only_open else zip(out[::2], out[1::2], strict=True)
     for n, (theirs, ours) in enumerate(pairs):
         for f in () if only_open else (*theirs["footprints"], *ours["footprints"]):
@@ -167,6 +220,9 @@ def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, i
             texts = {k: v for k, v in f["fields"].items() if k in placed}
             f["fields"] = {k: v["text"] for k, v in f["fields"].items() if v["text"]} | {"placed": texts}
             del f["ids"]  # KiCad invents new ones on every load for objects a KiCad 5 file has none for
+        if version < V6 and not kicad5:  # newer versions don't read where KiCad 5 keeps the lock of a track
+            for lines_of in (theirs, ours):
+                lines_of["tracks"] = sorted(t.rsplit(" ", 1)[0] for t in lines_of["tracks"])
         for board_parts in () if only_open else (theirs["footprints"], ours["footprints"]):
             board_parts.sort(key=lambda f: (f["reference"], f["at"]))  # KiCad puts a new part first, VIA last
         problems = differences(theirs, ours)
@@ -176,23 +232,33 @@ def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, i
     return "\n".join(lines), sum(len(changes) for changes, _ in passes), failures
 
 
-def as_via_reads_it(data: bytes) -> list[dict[str, Any]]:
+def as_via_reads_it(data: bytes) -> dict[str, Any]:
     """VIA's own parse of a file it wrote, in the form ``kicad_dump.brief`` has for KiCad's."""
-
-    def nm(p: Point) -> list[int]:
-        return [round(p.x * 1e6), round(p.y * 1e6)]
-
-    return [
+    d = parse_with_spans(data)[2]
+    shown = {la.name: la.user_name or la.name for la in d.layers}
+    copper = [
+        ["track", *nm(t.start), *(nm(t.mid) if t.mid else []), *nm(t.end), round(t.width * 1e6), shown[t.layer]]
+        for t in d.tracks
+    ] + [
+        ["via", *nm(v.position), round(v.drill * 1e6), round(v.diameter * 1e6), *(shown[la] for la in v.layers)]
+        for v in d.vias
+    ]  # fmt: skip
+    lines = sorted(
+        " ".join(map(str, [*c, repr(o.net or ""), o.locked])) for c, o in zip(copper, [*d.tracks, *d.vias], strict=True)
+    )
+    footprints = [
         {
             "reference": c.reference, "value": c.value or "", "bottom": str(c.side == Side.BOTTOM),
             "locked": str(c.locked), "at": nm(c.position), "angle": c.rotation,
             "pads": [{"at": nm(p.position), "angle": p.rotation, "net": p.net or ""} for p in c.pads],
         }
-        for c in parse_with_spans(data)[2].components
+        for c in d.components
     ]  # fmt: skip
+    return {"footprints": footprints, "tracks": lines}
 
 
-def run_kicad(image: str, work: Path, job: list[dict[str, Any]]) -> list[Any]:
+def run_kicad(image: str, work: Path, job: list[dict[str, Any]]) -> tuple[bool, list[Any]]:
+    """(whether it is KiCad 5, what it found)."""
     (work / "job.json").write_text(json.dumps(job))
     (work / "kicad_dump.py").write_text((ROOT / "scripts/kicad_dump.py").read_text())
     cmd = ["docker", "run", "--rm", "--network", "none", "-v", f"{work}:/w", image, "python3", "/w/kicad_dump.py"]
@@ -217,7 +283,7 @@ def main() -> int:
     for text, _, _ in results:
         print(text)
     edits, failures = sum(r[1] for r in results), sum(r[2] for r in results)
-    print(f"{edits} footprint edits compared with KiCad, {failures} differences")
+    print(f"{edits} edits compared with KiCad, {failures} differences")
     return 1 if failures else 0
 
 

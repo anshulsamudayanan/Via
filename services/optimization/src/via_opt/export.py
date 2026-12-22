@@ -11,6 +11,7 @@ from __future__ import annotations
 import gc
 import math
 from array import array
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -67,7 +68,7 @@ class PartDigest(NamedTuple):
     drawing: array[float]
 
 
-def _part(c: Component, layer_sets: dict[tuple[str, ...], frozenset[str]]) -> PartDigest:
+def _part(c: Component, shared: Callable[[list[str]], frozenset[str]]) -> PartDigest:
     drawing = array("d")
     for g in c.graphics:
         pts = g.points
@@ -82,8 +83,7 @@ def _part(c: Component, layer_sets: dict[tuple[str, ...], frozenset[str]]) -> Pa
         "drawing layers": [g.layer for g in c.graphics],
     }  # fmt: skip
     pads = tuple(
-        PadDigest(p.number, p.position.x, p.position.y, p.rotation, p.net,
-                  layer_sets.setdefault(tuple(p.layers), frozenset(p.layers)))
+        PadDigest(p.number, p.position.x, p.position.y, p.rotation, p.net, shared(p.layers))
         for p in c.pads
     )  # fmt: skip
     return PartDigest(facts, c.position.x, c.position.y, c.rotation, pads, drawing)
@@ -95,19 +95,28 @@ class Digest:
 
     counts: tuple[int, ...]
     components: list[PartDigest]
-    tracks: list[tuple[str, float, float, float, float, float, str, str | None]]
-    vias: list[tuple[str, float, float, float, float, str | None]]
+    tracks: list[tuple[str, float, float, float, float, float, str, str | None, bool]]
+    vias: list[tuple[str, float, float, float, float, str | None, frozenset[str], bool]]
     outline: tuple[tuple[float, float, float, float] | None, bool]
 
 
 def digest(d: PCBDesign) -> Digest:
     bb = d.outline.bbox
-    layer_sets: dict[tuple[str, ...], frozenset[str]] = {}  # boards have few distinct ones: share them
+    layer_sets: dict[tuple[str, ...], frozenset[str]] = {}
+
+    def shared(names: list[str]) -> frozenset[str]:  # boards have few distinct ones
+        return layer_sets.setdefault(tuple(names), frozenset(names))
+
     return Digest(
         counts=(len(d.components), len(d.tracks), len(d.vias), len(d.zones), len(d.nets)),
-        components=[_part(c, layer_sets) for c in d.components],
-        tracks=[(t.id or "", t.width, t.start.x, t.start.y, t.end.x, t.end.y, t.layer, t.net) for t in d.tracks],
-        vias=[(v.id or "", v.position.x, v.position.y, v.diameter, v.drill, v.net) for v in d.vias],
+        components=[_part(c, shared) for c in d.components],
+        tracks=[
+            (t.id or "", t.width, t.start.x, t.start.y, t.end.x, t.end.y, t.layer, t.net, t.locked) for t in d.tracks
+        ],
+        vias=[
+            (v.id or "", v.position.x, v.position.y, v.diameter, v.drill, v.net, shared(v.layers), v.locked)
+            for v in d.vias
+        ],
         outline=((bb.min_x, bb.min_y, bb.max_x, bb.max_y) if bb else None, d.outline.closed),
     )  # fmt: skip
 
@@ -144,7 +153,7 @@ def compare(expected: PCBDesign | Digest, actual: PCBDesign | Digest) -> list[st
         if not all(_near(x, y) for x, y in zip(et[1:6], at[1:6], strict=True)) or et[6:] != at[6:]:
             problems.append(f"track {et[0]} differs")
     for ev, av in zip(e.vias, a.vias, strict=True):
-        if not all(_near(x, y) for x, y in zip(ev[1:5], av[1:5], strict=True)) or ev[5] != av[5]:
+        if not all(_near(x, y) for x, y in zip(ev[1:5], av[1:5], strict=True)) or ev[5:] != av[5:]:
             problems.append(f"via {ev[0]} differs")
     (eb, eclosed), (ab, aclosed) = e.outline, a.outline
     if (eb is None) != (ab is None) or (

@@ -4,8 +4,9 @@ A change names its target by stable id (and source UUID when known), records the
 after, why, and where it came from. ``apply`` produces a *new* design; the original is never mutated.
 ``via_opt.export`` writes supported changes into the original file (see docs/CHANGE_MANAGEMENT.md).
 
-Studio edits are absolute: ``edit_component`` says what a component's state *is* afterwards, not by
-how much it moved. A draft can therefore be replayed, undone and merged (``collapse``) without drift.
+Studio edits are absolute: ``edit_component``, ``edit_track`` and ``edit_via`` say what an object's state
+*is* afterwards, not by how much it moved. A draft can therefore be replayed, undone and merged
+(``collapse``) without drift. New objects bring their own identifier, so later edits can name them.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import unicodedata
 import uuid
 from collections import Counter
 from enum import StrEnum
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -29,8 +30,9 @@ from pydantic import (
 
 from via_pcb import geometry as geo
 from via_pcb.footprint_edit import V6, V8_DNP, LayerFlip, is_editable_field
-from via_pcb.models import Component, Graphic, Pad, PadType, PCBDesign, Point, Side
+from via_pcb.models import Component, Graphic, Pad, PadType, PCBDesign, Point, Side, Track, Via
 from via_pcb.outline import board_outline
+from via_pcb.stats import design_stats
 
 
 class ChangeKind(StrEnum):
@@ -39,6 +41,12 @@ class ChangeKind(StrEnum):
     EDIT_COMPONENT = "edit_component"  # after: ComponentState
     ADD_COMPONENT = "add_component"  # after: NewComponent; target.id is the new part's UUID
     REMOVE_COMPONENT = "remove_component"  # after: {}
+    EDIT_TRACK = "edit_track"  # after: TrackState
+    ADD_TRACK = "add_track"  # after: NewTrack; target.id is the new track's UUID
+    REMOVE_TRACK = "remove_track"  # after: {}
+    EDIT_VIA = "edit_via"  # after: ViaState
+    ADD_VIA = "add_via"  # after: NewVia; target.id is the new via's UUID
+    REMOVE_VIA = "remove_via"  # after: {}
     SET_TRACK_WIDTH = "set_track_width"  # after: {width}
     SET_TRACK_ENDS = "set_track_ends"  # after: TrackEnds
     MOVE_VIA = "move_via"  # after: {x, y}
@@ -50,8 +58,17 @@ class ChangeKind(StrEnum):
 #: Kinds ``via_pcb.patch`` can write back into a KiCad file. Others need manual work in the EDA tool.
 EXPORTABLE = set(ChangeKind) - {ChangeKind.SET_COPPER_LAYER_COUNT}
 
-#: Kinds that set part of a component's state.
-_STATE_KINDS = {ChangeKind.MOVE_COMPONENT, ChangeKind.ROTATE_COMPONENT, ChangeKind.EDIT_COMPONENT}
+#: Kinds that set part of an object's state, and the kind that can set all of it.
+_STATE_KINDS = {
+    ChangeKind.MOVE_COMPONENT: ChangeKind.EDIT_COMPONENT, ChangeKind.ROTATE_COMPONENT: ChangeKind.EDIT_COMPONENT,
+    ChangeKind.EDIT_COMPONENT: ChangeKind.EDIT_COMPONENT,
+    ChangeKind.SET_TRACK_WIDTH: ChangeKind.EDIT_TRACK, ChangeKind.SET_TRACK_ENDS: ChangeKind.EDIT_TRACK,
+    ChangeKind.EDIT_TRACK: ChangeKind.EDIT_TRACK,
+    ChangeKind.MOVE_VIA: ChangeKind.EDIT_VIA, ChangeKind.SET_VIA_SIZE: ChangeKind.EDIT_VIA,
+    ChangeKind.EDIT_VIA: ChangeKind.EDIT_VIA,
+}  # fmt: skip
+_ADDS = {ChangeKind.ADD_COMPONENT, ChangeKind.ADD_TRACK, ChangeKind.ADD_VIA}
+_REMOVES = {ChangeKind.REMOVE_COMPONENT, ChangeKind.REMOVE_TRACK, ChangeKind.REMOVE_VIA}
 _MAPS = {"properties", "flags", "pad_nets"}
 
 
@@ -69,6 +86,8 @@ def _one_line(s: str) -> str:
 
 
 Coord = Annotated[float, Field(strict=True, ge=-2000, le=2000, allow_inf_nan=False)]
+#: Track widths, via diameters and drills.
+Size = Annotated[float, Field(strict=True, ge=0.001, le=100, allow_inf_nan=False)]
 Angle = Annotated[float, Field(strict=True, ge=-360, le=360, allow_inf_nan=False), AfterValidator(_angle)]
 Line = Annotated[str, StringConstraints(max_length=2000), AfterValidator(_one_line)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128), AfterValidator(_one_line)]
@@ -80,11 +99,17 @@ class _After(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    #: What a new object can't do without.
+    needs: ClassVar[set[str]] = set()
+
     @model_validator(mode="after")
     def _given_values(self) -> Self:
         for name in self.model_fields_set:
             if getattr(self, name) is None:
                 raise ValueError(f"{name} can't be null")
+        missing = self.needs - self.model_fields_set
+        if missing:
+            raise ValueError(f"a new object needs {', '.join(sorted(missing))}")
         return self
 
 
@@ -113,14 +138,9 @@ class ComponentState(_After):
 class NewComponent(ComponentState):
     """A copy of a footprint that is on the board in the base revision, in a state of its own."""
 
-    copy_of: Annotated[str, StringConstraints(max_length=300)]
+    needs = {"x", "y", "rotation", "side", "reference"}
 
-    @model_validator(mode="after")
-    def _placed(self) -> Self:
-        missing = {"x", "y", "rotation", "side", "reference"} - self.model_fields_set
-        if missing:
-            raise ValueError(f"a new component needs {', '.join(sorted(missing))}")
-        return self
+    copy_of: Annotated[str, StringConstraints(max_length=300)]
 
 
 class TrackEnds(_After):
@@ -128,9 +148,41 @@ class TrackEnds(_After):
     end: XY | None = None
 
 
+class TrackState(TrackEnds):
+    width: Size | None = None
+    layer: Name | None = None
+    #: Net name; empty for none.
+    net: Line | None = None
+    locked: StrictBool | None = None
+
+
+class NewTrack(TrackState):
+    """A straight track."""
+
+    needs = {"start", "end", "width", "layer"}
+
+
+class ViaState(_After):
+    x: Coord | None = None
+    y: Coord | None = None
+    diameter: Size | None = None
+    drill: Size | None = None
+    #: Net name; empty for none.
+    net: Line | None = None
+    locked: StrictBool | None = None
+
+
+class NewVia(ViaState):
+    """A through via."""
+
+    needs = {"x", "y", "diameter", "drill"}
+
+
 _AFTER: dict[ChangeKind, type[BaseModel]] = {
-    ChangeKind.EDIT_COMPONENT: ComponentState, ChangeKind.ADD_COMPONENT: NewComponent, ChangeKind.MOVE_VIA: XY,
-    ChangeKind.REMOVE_COMPONENT: _After, ChangeKind.SET_TRACK_ENDS: TrackEnds,
+    ChangeKind.EDIT_COMPONENT: ComponentState, ChangeKind.ADD_COMPONENT: NewComponent,
+    ChangeKind.EDIT_TRACK: TrackState, ChangeKind.ADD_TRACK: NewTrack, ChangeKind.SET_TRACK_ENDS: TrackEnds,
+    ChangeKind.EDIT_VIA: ViaState, ChangeKind.ADD_VIA: NewVia, ChangeKind.MOVE_VIA: XY,
+    **dict.fromkeys(_REMOVES, _After),
 }  # fmt: skip
 
 
@@ -172,16 +224,21 @@ class Change(BaseModel):
         except ValidationError as exc:
             errors = (f"{'.'.join(map(str, e['loc'])) or self.kind.value}: {e['msg']}" for e in exc.errors())
             raise ValueError("; ".join(errors)) from None
-        if self.kind == ChangeKind.ADD_COMPONENT:
+        if self.kind in _ADDS:
             try:
                 self.target.id = str(uuid.UUID(self.target.id))
             except ValueError:
-                raise ValueError("a new component needs a UUID as its target id") from None
+                raise ValueError("a new object needs a UUID as its target id") from None
         return self
 
     @property
     def exportable(self) -> bool:
         return self.kind in EXPORTABLE
+
+
+_COMPONENT_KINDS = {k for k in ChangeKind if k.value.endswith("_component")}
+_TRACK_KINDS = {k for k in ChangeKind if "track" in k.value}
+_VIA_KINDS = {k for k in ChangeKind if "via" in k.value}
 
 
 class UnsupportedChange(ValueError):
@@ -203,16 +260,15 @@ def collapse(changes: list[Change]) -> list[Change]:
         key = (ch.target.kind, ch.target.id)
         old = net.get(key)
         if old is None:
-            kind = ChangeKind.EDIT_COMPONENT if ch.kind in _STATE_KINDS else ch.kind
-            net[key] = ch.model_copy(update={"kind": kind})
-        elif old.kind == ChangeKind.REMOVE_COMPONENT:
+            net[key] = ch.model_copy(update={"kind": _STATE_KINDS.get(ch.kind, ch.kind)})
+        elif old.kind in _REMOVES:
             raise ValueError(f"{ch.target.name} was deleted earlier and can't be changed")
-        elif ch.kind == ChangeKind.REMOVE_COMPONENT:
-            if old.kind == ChangeKind.ADD_COMPONENT:
+        elif ch.kind in _REMOVES:
+            if old.kind in _ADDS:
                 del net[key]
             else:
                 net[key] = ch
-        elif ch.kind == old.kind != ChangeKind.ADD_COMPONENT or ch.kind in _STATE_KINDS:
+        elif ch.kind in _STATE_KINDS or (ch.kind == old.kind and ch.kind not in _ADDS):
             net[key] = old.model_copy(update={"after": _merge(old.after, ch.after)})
         else:
             raise ValueError(f"{ch.target.name} is changed in two ways that can't be combined")
@@ -234,7 +290,7 @@ def without_noops(changes: list[Change]) -> list[Change]:
     """Drop what a change sets to the value it already has (``before`` has to be filled in)."""
     out = []
     for ch in changes:
-        if ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.REMOVE_COMPONENT):
+        if ch.kind in _ADDS or ch.kind in _REMOVES:
             out.append(ch)
             continue
         before: dict[str, Any] = {}
@@ -262,11 +318,17 @@ def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
     vias = {v.id: v for v in design.vias}
     version = int(design.source.format_version or 0) if (design.source.format_version or "").isdigit() else 0
     nets = {n.name for n in design.nets}
+    copper = list(LayerFlip(design.layers).copper)
+    taken = {*comps, *tracks, *vias, *(z.id for z in design.zones)}
     out = []
     for ch in changes:
         a, tid, name = ch.after, ch.target.id, ch.target.name
         before: dict[str, Any]
-        if ch.kind in _STATE_KINDS or ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.REMOVE_COMPONENT):
+        if ch.kind in _ADDS:
+            if tid in taken:
+                raise ValueError(f"{name} is already on the board")
+            taken.add(tid)
+        if ch.kind in _COMPONENT_KINDS:
             c = comps.get(a["copy_of"] if ch.kind == ChangeKind.ADD_COMPONENT else tid)
             if c is None:
                 raise LookupError(f"component {name} isn't in this revision")
@@ -275,24 +337,19 @@ def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
             else:
                 _check_state(design, c, a, version, nets, name)
                 before = {} if ch.kind == ChangeKind.ADD_COMPONENT else _state(c, set(a), a)
-            if ch.kind == ChangeKind.ADD_COMPONENT and tid in comps:
-                raise ValueError(f"{name} is already on the board")
-        elif ch.kind in (ChangeKind.SET_TRACK_WIDTH, ChangeKind.SET_TRACK_ENDS):
-            t = tracks.get(tid)
-            if t is None:
-                raise LookupError(f"track {name} isn't in this revision")
-            if ch.kind == ChangeKind.SET_TRACK_WIDTH:
-                before = {"width": t.width}
+        elif ch.kind in _TRACK_KINDS or ch.kind in _VIA_KINDS:
+            t, v = (tracks.get(tid), None) if ch.kind in _TRACK_KINDS else (None, vias.get(tid))
+            now = _track_state(t) if t is not None else _via_state(v) if v is not None else {}
+            if not now and ch.kind not in _ADDS:
+                what = "track" if ch.kind in _TRACK_KINDS else "via"
+                raise LookupError(f"{what} {ch.target.label or tid} isn't in this revision")
+            if ch.kind in _REMOVES:
+                before = now
             else:
-                if t.kind != "segment":
+                if t is not None and t.kind != "segment" and not {"start", "end"}.isdisjoint(a):
                     raise ValueError("only straight tracks can have their ends moved")
-                before = {k: {"x": p.x, "y": p.y} for k, p in (("start", t.start), ("end", t.end)) if k in a}
-        elif ch.kind in (ChangeKind.MOVE_VIA, ChangeKind.SET_VIA_SIZE):
-            v = vias.get(tid)
-            if v is None:
-                raise LookupError(f"via {name} isn't in this revision")
-            moved = ch.kind == ChangeKind.MOVE_VIA
-            before = {"x": v.position.x, "y": v.position.y} if moved else {"diameter": v.diameter, "drill": v.drill}
+                _check_copper(a, {**now, **a}, copper, nets, ch.kind == ChangeKind.ADD_VIA)
+                before = {k: now[k] for k in a if k in now}
         elif ch.kind == ChangeKind.SET_OUTLINE_RECT:
             before = design.outline.bbox.model_dump() if design.outline.bbox else {}
         else:
@@ -300,6 +357,30 @@ def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
         out.append(ch.model_copy(update={"before": before}))
     _check_references(design, out)
     return out
+
+
+def _track_state(t: Track) -> dict[str, Any]:
+    ends = {"start": {"x": t.start.x, "y": t.start.y}, "end": {"x": t.end.x, "y": t.end.y}}
+    return {**ends, "width": t.width, "layer": t.layer, "net": t.net or "", "locked": t.locked}
+
+
+def _via_state(v: Via) -> dict[str, Any]:
+    size = {"diameter": v.diameter, "drill": v.drill}
+    return {"x": v.position.x, "y": v.position.y, **size, "net": v.net or "", "locked": v.locked}
+
+
+def _check_copper(a: dict[str, Any], state: dict[str, Any], copper: list[str], nets: set[str], new_via: bool) -> None:
+    """``a`` is what a change gives a track or via, ``state`` what it is then altogether."""
+    if a.get("net") and a["net"] not in nets:
+        raise ValueError(f"the board has no net called {a['net']}")
+    if ("start" in a or "end" in a) and state["start"] == state["end"]:
+        raise ValueError("a track can't start and end at the same point")
+    if "layer" in a and a["layer"] not in copper:
+        raise ValueError(f"the board has no copper layer called {a['layer']}")
+    if ("diameter" in a or "drill" in a) and state["drill"] >= state["diameter"]:
+        raise ValueError("a via's drill has to be smaller than the via")
+    if new_via and len(copper) < 2:
+        raise ValueError("a via needs a board with two copper layers")
 
 
 def _state(c: Component, names: set[str], like: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -428,17 +509,33 @@ def _new_component(base: Component, ch: Change, flip: LayerFlip) -> Component:
     return c
 
 
-def _count_parts(d: PCBDesign) -> None:
-    copper = {la.name for la in d.layers if la.kind == "copper"}
-    pads = [p for c in d.components for p in c.pads]
-    d.stats.component_count, d.stats.pad_count = len(d.components), len(pads)
-    d.stats.smd_pad_count = sum(p.type == PadType.SMD for p in pads)
-    d.stats.through_hole_pad_count = sum(p.type == PadType.THROUGH_HOLE for p in pads)
-    d.stats.components_top = sum(c.side == Side.TOP for c in d.components)
-    d.stats.components_bottom = sum(c.side == Side.BOTTOM for c in d.components)
-    d.stats.unconnected_pad_count = sum(
-        not p.net and p.type != PadType.NPTH and not copper.isdisjoint(p.layers) for p in pads
-    )
+def _set_track(t: Track, a: dict[str, Any]) -> None:
+    if "start" in a or "end" in a:
+        t.start = Point(**a["start"]) if "start" in a else t.start
+        t.end = Point(**a["end"]) if "end" in a else t.end
+        t.length = round(geo.distance((t.start.x, t.start.y), (t.end.x, t.end.y)), 6)
+    t.width, t.layer = float(a.get("width", t.width)), a.get("layer", t.layer)
+    t.net, t.locked = a.get("net", t.net) or None, a.get("locked", t.locked)
+
+
+def _set_via(v: Via, a: dict[str, Any]) -> None:
+    v.position = Point(x=float(a.get("x", v.position.x)), y=float(a.get("y", v.position.y)))
+    v.diameter, v.drill = float(a.get("diameter", v.diameter)), float(a.get("drill", v.drill))
+    v.net, v.locked = a.get("net", v.net) or None, a.get("locked", v.locked)
+
+
+def _new_track(ch: Change) -> Track:
+    o = Point(x=0, y=0)
+    t = Track(kind="segment", start=o, end=o, width=0, layer="", length=0, id=ch.target.id, uuid=ch.target.id)
+    _set_track(t, ch.after)
+    return t
+
+
+def _new_via(ch: Change, copper: list[str]) -> Via:
+    ends = [copper[0], copper[-1]]
+    v = Via(position=Point(x=0, y=0), diameter=0, drill=0, layers=ends, id=ch.target.id, uuid=ch.target.id)
+    _set_via(v, ch.after)
+    return v
 
 
 def _edges(components: list[Component]) -> list[Graphic]:
@@ -448,10 +545,6 @@ def _edges(components: list[Component]) -> list[Graphic]:
 
 def _set_outline(d: PCBDesign, graphics: list[Graphic]) -> None:
     d.outline, _ = board_outline(graphics)
-    bb = d.outline.bbox
-    d.stats.board_width = round(bb.max_x - bb.min_x, 4) if bb else None
-    d.stats.board_height = round(bb.max_y - bb.min_y, 4) if bb else None
-    d.stats.board_area = d.outline.area
 
 
 def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCBDesign:
@@ -471,24 +564,20 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
     gone: set[str] = set()
     for ch in changes:
         a = ch.after
-        if ch.kind in _STATE_KINDS:
+        if ch.kind in _COMPONENT_KINDS and ch.kind in _STATE_KINDS:
             set_state(comps[ch.target.id], a, flip)
         elif ch.kind == ChangeKind.ADD_COMPONENT:
             out.components.append(_new_component(bases[a["copy_of"]], ch, flip))
-        elif ch.kind == ChangeKind.REMOVE_COMPONENT:
+        elif ch.kind in _REMOVES:
             gone.add(ch.target.id)
-        elif ch.kind == ChangeKind.SET_TRACK_WIDTH:
-            tracks[ch.target.id].width = float(a["width"])
-        elif ch.kind == ChangeKind.SET_TRACK_ENDS:
-            t = tracks[ch.target.id]
-            t.start = Point(**a["start"]) if "start" in a else t.start
-            t.end = Point(**a["end"]) if "end" in a else t.end
-            t.length = round(geo.distance((t.start.x, t.start.y), (t.end.x, t.end.y)), 6)
-        elif ch.kind == ChangeKind.MOVE_VIA:
-            vias[ch.target.id].position = Point(x=float(a["x"]), y=float(a["y"]))
-        elif ch.kind == ChangeKind.SET_VIA_SIZE:
-            v = vias[ch.target.id]
-            v.diameter, v.drill = float(a["diameter"]), float(a["drill"])
+        elif ch.kind == ChangeKind.ADD_TRACK:
+            out.tracks.append(_new_track(ch))
+        elif ch.kind == ChangeKind.ADD_VIA:
+            out.vias.append(_new_via(ch, list(flip.copper)))
+        elif ch.kind in _TRACK_KINDS:
+            _set_track(tracks[ch.target.id], a)
+        elif ch.kind in _VIA_KINDS:
+            _set_via(vias[ch.target.id], a)
         elif ch.kind == ChangeKind.SET_OUTLINE_RECT:
             x1, y1, x2, y2 = (float(a[k]) for k in ("min_x", "min_y", "max_x", "max_y"))
             g = Graphic(kind="rect", layer="Edge.Cuts", width=0.05, points=[Point(x=x1, y=y1), Point(x=x2, y=y2)])
@@ -497,9 +586,13 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
             raise UnsupportedChange(f"{ch.kind} can't be applied automatically")
     if gone:
         out.components = [c for c in out.components if c.id not in gone]
+        out.tracks = [t for t in out.tracks if t.id not in gone]
+        out.vias = [v for v in out.vias if v.id not in gone]
     if part_edges or _edges(out.components):  # the outline's own drawings come first, then those of the parts
         own = out.outline.graphics[: len(out.outline.graphics) - len(part_edges)]
         _set_outline(out, own + _edges(out.components))
-    if gone or any(ch.kind in (ChangeKind.ADD_COMPONENT, ChangeKind.EDIT_COMPONENT) for ch in changes):
-        _count_parts(out)
+    out.stats, out.net_stats = design_stats(
+        out.layers, out.nets, out.components, out.tracks, out.vias, out.zones, out.outline,
+        out.constraints.board_thickness,
+    )  # fmt: skip
     return out

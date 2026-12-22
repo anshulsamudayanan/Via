@@ -50,8 +50,8 @@ The exported file is the original upload with only the changed objects' text edi
 
 ## What can be exported
 
-The patcher is `services/pcb-engine/src/via_pcb/patch.py`; footprints are handled by `footprint_edit.py`
-next to it. The values each kind accepts are declared in `via_opt.changes`.
+The patcher is `services/pcb-engine/src/via_pcb/patch.py`; footprints are handled by `footprint_edit.py` and
+tracks and vias by `track_edit.py` next to it. The values each kind accepts are declared in `via_opt.changes`.
 
 | Change | Edit made in the file |
 |---|---|
@@ -59,10 +59,12 @@ next to it. The values each kind accepts are declared in `via_opt.changes`.
 | `add_component` | A copy of a footprint that is on the board, behind the last one, in a state of its own. New identifiers throughout, and no link to a schematic symbol |
 | `remove_component` | The footprint's text goes, and its id from the board groups that listed it |
 | `move_component`, `rotate_component` | The position or the rotation alone (what VIA Optimize proposes) |
-| `set_track_width` | `(width w)` of the segment or arc |
-| `set_track_ends` | `(start x y)` and/or `(end x y)` of a straight track |
-| `move_via` | `(at x y)` of the via |
-| `set_via_size` | `(size d)` and `(drill h)`. KiCad 5 vias without a drill get an explicit one |
+| `edit_track` | Any of: start, end, width, layer, net, lock. See [Editing tracks and vias](#editing-tracks-and-vias) |
+| `add_track` | A straight track behind the last track or via of the file, written as the board's KiCad version writes it |
+| `remove_track`, `remove_via` | The object's text goes, and its id from the groups and tuning patterns that listed it |
+| `edit_via` | Any of: position, diameter, drill, net, lock. KiCad 5 vias without a drill get an explicit one when it is set |
+| `add_via` | A through via, behind the last track or via |
+| `set_track_width`, `set_track_ends`, `move_via`, `set_via_size` | One of these values alone (what VIA Optimize proposes, and older Studio drafts) |
 | `set_outline_rect` | All top-level Edge.Cuts graphics are replaced by a rectangle in the file's own style: a copy of its first `gr_rect`, or four copies of its first `gr_line` (layer, width, stroke kept, fresh UUIDs or KiCad 5 tstamps). Refused when the outline includes footprint edges |
 | `set_copper_layer_count` | **Not exportable**: needs re-routing in the EDA tool |
 
@@ -94,6 +96,18 @@ while it closes. The board's file is not touched, or copied, until the draft is 
 - Limits: 2,000 transactions, 50,000 changes per draft, 10,000 changes per save.
 
 The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](API_SPEC.md#studio-drafts-stage-5-milestone-52).
+
+## Editing tracks and vias
+
+- **Lock:** KiCad 8 and later write `(locked yes)`, KiCad 6 and 7 a bare `locked` behind the name, and KiCad 5 a
+  bit of the track's `(status ...)`. VIA reads and writes all three. KiCad 6 and later ignore the KiCad 5 bit.
+- **Net:** written as the number the board's net table gives it, or as "no net". When KiCad opens a board, tracks
+  and vias that touch pads of one net only take that net, whatever the file says. Studio doesn't do that
+  silently: it shows where different nets touch.
+- What VIA doesn't model stays as it is: teardrops, unused layers, tenting, free vias.
+- Refused with a reason: moving the ends of an arc; another layer for a track whose solder mask is open; another
+  size for a via that has one per layer (KiCad 9 pad stacks); a drill as large as its via; a track without length;
+  layers and nets the board doesn't have. New vias go through the whole board: no blind, buried or micro vias.
 
 ## Editing footprints
 
@@ -128,10 +142,11 @@ net back to what the schematic says.
 
 `scripts/kicad_compare.py` has KiCad perform the same operations with its own code, opens VIA's file in
 KiCad and compares the two: position, copper shape, text placement and justification, drawings,
-keep-outs, layers and nets, to within 3 nm. Over the fixture that holds every construct and the ten
-real boards (KiCad 5.1 to 9.0), 5,052 edits give 0 differences with KiCad 9.0.6. With `--open`, KiCad
-5.1.5, 6.0.2, 7.0.11 and 8.0.9 open VIA's edits of the boards made for them and read the same parts,
-pads and nets. The script needs Docker, so it is run by hand when `footprint_edit.py` changes, not in CI.
+keep-outs, layers and nets, to within 3 nm, and every number of every track and via exactly. Over the
+fixture that holds every construct and the ten real boards (KiCad 5.1 to 9.0), 97,598 edits give 0
+differences with KiCad 9.0.6. With `--open`, KiCad 5.1.5, 6.0.2, 7.0.11, 8.0.9 and 9.0.6 open VIA's edits of
+the boards made for them and read the same parts, pads, tracks, vias and nets. The script needs Docker, so it is
+run by hand when `footprint_edit.py` or `track_edit.py` changes, not in CI.
 
 ## Verification
 
@@ -141,8 +156,8 @@ pads and nets. The script needs Docker, so it is run by hand when `footprint_edi
 - everything `edit_component` can set, for every component: position, rotation, side, lock, reference,
   value, fields, settings, and each pad's position, angle, layers and net; plus the points and layers
   of its drawings;
-- every track (width, ends, layer, net);
-- every via (position, diameter, drill, net);
+- every track (width, ends, layer, net, lock);
+- every via (position, diameter, drill, layers, net, lock);
 - outline bounding box and closure;
 - object counts.
 

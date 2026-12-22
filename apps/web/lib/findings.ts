@@ -78,8 +78,14 @@ export const CHANGE_KIND_LABEL: Record<string, string> = {
   edit_component: "Edit component",
   add_component: "Add component",
   remove_component: "Remove component",
+  edit_track: "Edit track",
+  add_track: "Add track",
+  remove_track: "Remove track",
   set_track_width: "Track width",
   set_track_ends: "Track ends",
+  edit_via: "Edit via",
+  add_via: "Add via",
+  remove_via: "Remove via",
   move_via: "Move via",
   set_via_size: "Via size",
   set_outline_rect: "Board outline",
@@ -106,13 +112,17 @@ function differences(before: Record<string, unknown>, after: Record<string, unkn
   });
 }
 
+type XY = { x?: unknown; y?: unknown } | undefined;
+
 /** A compact "before → after" for a change, e.g. "0.1 → 0.25 mm" or "(15, 5) → (18, 5)". */
 export function describeChange(kind: string, before: Record<string, unknown>, after: Record<string, unknown>): string {
   const n = (v: unknown) => (typeof v === "number" ? exact(v) : "?");
+  const at = (p: unknown) => `(${n((p as XY)?.x)}, ${n((p as XY)?.y)})`;
+  const net = (v: Record<string, unknown>) => (v.net ? `, ${String(v.net)}` : "");
   switch (kind) {
     case "move_component":
     case "move_via":
-      return `(${n(before.x)}, ${n(before.y)}) → (${n(after.x)}, ${n(after.y)}) mm`;
+      return `${at(before)} → ${at(after)} mm`;
     case "rotate_component":
       return `${n(before.rotation)}° → ${n(after.rotation)}°`;
     case "set_track_width":
@@ -122,10 +132,19 @@ export function describeChange(kind: string, before: Record<string, unknown>, af
     case "set_outline_rect":
       return `${n(Number(after.max_x) - Number(after.min_x))} × ${n(Number(after.max_y) - Number(after.min_y))} mm`;
     case "remove_component":
-      return `was at (${n(before.x)}, ${n(before.y)}) mm`;
+    case "remove_via":
+      return `was at ${at(before)} mm${net(before)}`;
+    case "remove_track":
+      return `was ${at(before.start)} to ${at(before.end)} mm on ${String(before.layer)}${net(before)}`;
     case "add_component":
-      return `at (${n(after.x)}, ${n(after.y)}) mm, ${after.side === "bottom" ? "back" : "front"}`;
+      return `at ${at(after)} mm, ${after.side === "bottom" ? "back" : "front"}`;
+    case "add_via":
+      return `at ${at(after)}, ⌀${n(after.diameter)}/${n(after.drill)} mm${net(after)}`;
+    case "add_track":
+      return `${at(after.start)} to ${at(after.end)}, ${n(after.width)} mm wide on ${String(after.layer)}${net(after)}`;
     case "edit_component":
+    case "edit_track":
+    case "edit_via":
     case "set_track_ends":
       return differences(before, after).join(" · ");
     default:

@@ -7,10 +7,12 @@ Every byte outside the edited spans is preserved, including KiCad version, forma
 everything VIA doesn't model.
 
 Supported: ``edit_component`` (and its older special cases ``move_component`` and ``rotate_component``),
-``add_component`` (a copy of a footprint already on the board), ``remove_component``, ``set_track_width``,
-``set_track_ends``, ``move_via``, ``set_via_size``, ``set_outline_rect`` (line or rectangle outlines made of
-top-level Edge.Cuts graphics). Anything else, or any change whose target can't be found unambiguously,
-is refused with a reason, never approximated. Footprints are handled by ``footprint_edit``.
+``add_component`` (a copy of a footprint already on the board), ``remove_component``; ``edit_track`` and
+``edit_via`` (and their special cases ``set_track_width``, ``set_track_ends``, ``move_via`` and ``set_via_size``),
+``add_track``, ``add_via``, ``remove_track``, ``remove_via``; ``set_outline_rect`` (line or rectangle outlines made
+of top-level Edge.Cuts graphics). Anything else, or any change whose target can't be found unambiguously, is
+refused with a reason, never approximated. Footprints are handled by ``footprint_edit``, tracks and vias by
+``track_edit``.
 """
 
 from __future__ import annotations
@@ -38,10 +40,12 @@ from via_pcb.footprint_edit import (
 from via_pcb.models import PCBDesign
 from via_pcb.parser import SExpr, atom_spans, parse_sexpr
 from via_pcb.project import is_project_archive, read_project, select_project
+from via_pcb.track_edit import copper_edits, new_track, new_via
 
 SUPPORTED = {
-    "move_component", "rotate_component", "edit_component", "add_component", "remove_component", "set_track_width",
-    "set_track_ends", "move_via", "set_via_size", "set_outline_rect",
+    "move_component", "rotate_component", "edit_component", "add_component", "remove_component",
+    "edit_track", "add_track", "remove_track", "set_track_width", "set_track_ends",
+    "edit_via", "add_via", "remove_via", "move_via", "set_via_size", "set_outline_rect",
 }  # fmt: skip
 
 
@@ -61,8 +65,11 @@ class _Index:
     vias: dict[str, SExpr]
     edge_nodes: list[SExpr]
     outline_graphics: int
-    groups: list[SExpr]
+    #: UUID -> where groups and tuning patterns list it, with the blank in front.
+    listed: dict[str, list[tuple[int, int]]]
     last_footprint: SExpr | None
+    #: New tracks and vias go behind this one: the last of them, or what comes before them in a file without any.
+    last_copper: SExpr
 
 
 def _index(text: str, root: SExpr, design: PCBDesign | None = None) -> _Index:
@@ -78,22 +85,27 @@ def _index(text: str, root: SExpr, design: PCBDesign | None = None) -> _Index:
     if len(fps) != len(design.components) or len(trk) != len(design.tracks) or len(vias) != len(design.vias):
         raise ValueError("The file's objects don't line up with VIA's parse; refusing to patch.")
     edges = [n for n in root.children() if n.name and n.name.startswith("gr_") and n.atom("layer") == "Edge.Cuts"]
+    copper = [n for n in root.children() if n.name in {"segment", "arc", "via"}]
+    drawn = [n for n in root.children() if n.name in {"footprint", "module"} or (n.name or "").startswith("gr_")]
+    listed: dict[str, list[tuple[int, int]]] = {}
+    for members in (m for g in root.children() if g.name in {"group", "generated"} for m in g.children("members")):
+        spans = atom_spans(text, members)
+        for i, member in enumerate(members.atoms()):
+            listed.setdefault(member, []).append((spans[i][1], spans[i + 1][1]))
     return _Index(
         board=BoardContext.of(text, root, design),
         components={c.id: n for c, n in zip(design.components, fps, strict=True) if c.id},
         tracks={t.id: n for t, n in zip(design.tracks, trk, strict=True) if t.id},
         vias={v.id: n for v, n in zip(design.vias, vias, strict=True) if v.id},
-        edge_nodes=edges, outline_graphics=len(design.outline.graphics),
-        groups=list(root.children("group")), last_footprint=fps[-1] if fps else None,
+        edge_nodes=edges, outline_graphics=len(design.outline.graphics), listed=listed,
+        last_footprint=fps[-1] if fps else None, last_copper=(copper or drawn or list(root.children()))[-1],
     )  # fmt: skip
 
 
-def _replace_child(text: str, node: SExpr, name: str, replacement: str) -> Edit | None:
-    child = node.child(name)
-    if child is None:
-        return None
-    s, e = span(child)
-    return s, e, replacement
+def _remove(text: str, idx: _Index, node: SExpr) -> list[Edit]:
+    """The object goes, and so does its place in groups: they must not list something that is gone."""
+    own = node.atom("uuid") or node.atom("tstamp") or ""
+    return [drop(text, node), *((s, e, "") for s, e in idx.listed.get(own, []))]
 
 
 def _component_edits(text: str, idx: _Index, change: dict[str, Any]) -> list[Edit]:
@@ -112,14 +124,18 @@ def _component_edits(text: str, idx: _Index, change: dict[str, Any]) -> list[Edi
             return footprint_edits(idx.board, node, want)
     except LookupError as exc:
         raise LookupError(f"{label}: {exc}") from exc
-    edits = [drop(text, node)]
-    own = node.atom("uuid") or node.atom("tstamp")
-    for members in (m for g in idx.groups for m in g.children("members")):
-        spans = atom_spans(text, members)
-        for i, member in enumerate(members.atoms()):
-            if member == own:  # a group must not list a part that is gone
-                edits.append((spans[i][1], spans[i + 1][1], ""))
-    return edits
+    return _remove(text, idx, node)
+
+
+def _copper_edits(text: str, idx: _Index, kind: str, tid: str, want: dict[str, Any]) -> list[Edit]:
+    if kind in {"add_track", "add_via"}:
+        write = new_track if kind == "add_track" else new_via
+        return [after(text, idx.last_copper, write(idx.board, want, tid))]
+    what, nodes = ("via", idx.vias) if "via" in kind else ("track", idx.tracks)
+    node = nodes.get(tid)
+    if node is None:
+        raise LookupError(f"{what} {tid} not found")
+    return _remove(text, idx, node) if kind.startswith("remove_") else copper_edits(idx.board, node, want)
 
 
 def _edits_for(text: str, idx: _Index, change: dict[str, Any]) -> list[Edit]:
@@ -129,43 +145,8 @@ def _edits_for(text: str, idx: _Index, change: dict[str, Any]) -> list[Edit]:
     tid = target.get("id", "")
     if kind in {"move_component", "rotate_component", "edit_component", "add_component", "remove_component"}:
         return _component_edits(text, idx, change)
-    if kind == "set_track_width":
-        node = idx.tracks.get(tid)
-        if node is None:
-            raise LookupError(f"track {tid} not found")
-        edit = _replace_child(text, node, "width", f"(width {fmt(want['width'])})")
-        if edit is None:
-            raise LookupError("track has no (width ...)")
-        return [edit]
-    if kind == "set_track_ends":
-        node = idx.tracks.get(tid)
-        if node is None:
-            raise LookupError(f"track {tid} not found")
-        if node.name != "segment":
-            raise LookupError("only straight tracks can have their ends moved")
-        ends = [(n, want[n.name]) for n in node.children() if n.name in {"start", "end"} and n.name in want]
-        return [(*span(n), f"({n.name} {fmt(p['x'])} {fmt(p['y'])})") for n, p in ends]
-    if kind == "move_via":
-        node = idx.vias.get(tid)
-        if node is None:
-            raise LookupError(f"via {tid} not found")
-        edit = _replace_child(text, node, "at", f"(at {fmt(want['x'])} {fmt(want['y'])})")
-        if edit is None:
-            raise LookupError("via has no (at ...)")
-        return [edit]
-    if kind == "set_via_size":
-        node = idx.vias.get(tid)
-        if node is None:
-            raise LookupError(f"via {tid} not found")
-        size = node.child("size")
-        if size is None:
-            raise LookupError("via has no (size ...)")
-        drill = node.child("drill")
-        s, e = span(size)
-        if drill is None:  # KiCad 5 omits a default drill: write it explicitly now
-            return [(s, e, f"(size {fmt(want['diameter'])}) (drill {fmt(want['drill'])})")]
-        ds, de = span(drill)
-        return [(s, e, f"(size {fmt(want['diameter'])})"), (ds, de, f"(drill {fmt(want['drill'])})")]
+    if "track" in kind or "via" in kind:
+        return _copper_edits(text, idx, kind, tid, want)
     if kind == "set_outline_rect":
         if not idx.edge_nodes or len(idx.edge_nodes) != idx.outline_graphics:
             raise LookupError("the outline includes footprint edges or isn't made of board graphics")

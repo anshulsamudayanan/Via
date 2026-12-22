@@ -182,6 +182,57 @@ def test_saving_makes_the_next_revision_and_clears_the_draft(client, setup, db):
         assert (resp.status_code, resp.json()["error"]["code"]) == (409, "base_not_current")
 
 
+def copper(kind: str, tid: str, **after) -> dict:
+    return {"kind": kind, "target": {"kind": kind.split("_")[1], "id": tid}, "after": after}
+
+
+def test_routing_is_saved_into_the_board_file(client, setup):
+    _, design, studio, _ = setup
+    (old,) = client.get(f"/api/v1/pcb/{design['id']}/normalized").json()["tracks"]
+    down, across, via = (str(uuid.uuid4()) for _ in range(3))
+    corner, moved = {"x": 5, "y": 12}, {"x": 5, "y": 13}
+    for kind, bad in (
+        ("add_track", {"start": corner, "end": moved, "width": 0.3}), ("edit_track", {"width": 0}),
+        ("add_via", {**corner, "diameter": 0.6}), ("edit_via", {"net": None}), ("remove_via", {"x": 1}),
+    ):  # fmt: skip
+        assert studio.send(0, ("x", [copper(kind, via, **bad)])).status_code == 422, kind
+    studio.send(
+        0,
+        ("Route A", [
+            copper("add_track", down, start={"x": 5, "y": 5}, end=corner, width=0.3, layer="F.Cu", net="A"),
+            copper("add_via", via, **corner, diameter=0.6, drill=0.3, net="A"),
+            copper("add_track", across, start=corner, end={"x": 15, "y": 12}, width=0.3, layer="B.Cu", net="A"),
+        ]),
+        ("Delete a track", [copper("remove_track", old["id"])]),
+        ("Widen", [copper("edit_track", across, width=0.5)]),
+        ("Move a via", [copper("edit_via", via, **moved), copper("edit_track", down, end=moved),
+                        copper("edit_track", across, start=moved)]),
+    )  # fmt: skip
+    resp = studio.save()
+    assert resp.status_code == 202, resp.text
+    cs = client.get(f"/api/v1/change-sets/{resp.json()['id']}").json()
+    assert (cs["status"], cs["title"]) == ("applied", "Studio: 2 tracks added, 1 via added, 1 track removed")
+    assert cs["changes"][3]["before"] == {
+        "start": {"x": 5, "y": 5}, "end": {"x": 15, "y": 5}, "width": 0.25, "layer": "F.Cu", "net": "A", "locked": False,
+    }  # fmt: skip
+    made = KiCadAdapter().parse(client.get(f"/api/v1/change-sets/{cs['id']}/download").content, filename="x.kicad_pcb")
+    assert [(t.id, t.start.y, t.end.x, t.end.y, t.width, t.layer, t.net) for t in made.tracks] == [
+        (down, 5, 5, 13, 0.3, "F.Cu", "A"), (across, 13, 15, 12, 0.5, "B.Cu", "A"),
+    ]  # fmt: skip
+    assert [(v.id, v.position.y, v.diameter, v.drill, v.net) for v in made.vias] == [(via, 13, 0.6, 0.3, "A")]
+    # What the board can't hold is refused with a reason when saving, and the edits are kept.
+    studio.revision_id, studio.version = cs["result_revision_id"], None
+    for change, reason in (
+        (copper("edit_track", across, layer="In1.Cu"), "The board has no copper layer called In1.Cu."),
+        (copper("edit_via", via, drill=0.6), "A via's drill has to be smaller than the via."),
+        (copper("edit_track", across, start={"x": 15, "y": 12}), "A track can't start and end at the same point."),
+        (copper("remove_track", old["id"]), f"Track {old['id']} isn't in this revision."),
+    ):
+        assert studio.send(0, ("x", [change])).status_code == 200
+        error = studio.save().json()["error"]
+        assert (error["code"], error["message"]) == ("invalid_change", reason)
+
+
 def test_what_cannot_be_saved_says_why_and_keeps_the_draft(client, setup, db):
     _, _, studio, parts = setup
     r1, r2 = parts["R1"], parts["R2"]

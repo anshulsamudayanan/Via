@@ -28,7 +28,6 @@ from via_pcb.models import (
     BoundingBox,
     Component,
     DesignConstraints,
-    DesignStats,
     Drill,
     Graphic,
     KeepoutRules,
@@ -36,7 +35,6 @@ from via_pcb.models import (
     LayerKind,
     Net,
     NetClass,
-    NetStat,
     Pad,
     PadType,
     ParseWarning,
@@ -52,6 +50,8 @@ from via_pcb.models import (
 )
 from via_pcb.outline import board_outline, bounding_box
 from via_pcb.parser import SExpr, SExprParseError, parse_sexpr
+from via_pcb.stats import design_stats
+from via_pcb.track_edit import is_locked
 
 MIN_TESTED_VERSION = 20171130  # KiCad 5.0
 MAX_TESTED_VERSION = 20250324  # KiCad 9.0
@@ -293,7 +293,9 @@ class KiCadAdapter(PCBAdapter):
         stackup = self._stackup(root, ctx)
         assign_ids(components, tracks, vias, zones)
         bbox = outline.bbox or self._content_bbox(components, tracks, vias, other_graphics)
-        stats, net_stats = self._stats(ctx, nets, components, tracks, vias, zones, outline, constraints)
+        stats, net_stats = design_stats(
+            ctx.layers, nets, components, tracks, vias, zones, outline, constraints.board_thickness
+        )
         ctx.finish_warnings()
 
         title_block = root.child("title_block")
@@ -446,7 +448,7 @@ class KiCadAdapter(PCBAdapter):
             pads=pads,
             graphics=graphics,
             uuid=_uuid(node),
-            locked=_locked(node),
+            locked=is_locked(node),
         )
 
     def _pad(self, node: SExpr, origin: geo.Vec, fp_rot: float, ctx: _Context) -> Pad:
@@ -574,11 +576,11 @@ class KiCadAdapter(PCBAdapter):
                     end=_pt(end),
                     mid=_pt(mid) if mid else None,
                     width=node.number("width", default=0.0) or 0.0,
-                    layer=node.atom("layer") or "",
+                    layer=node.atom("layer") or _copper_of(node, ctx),
                     net=ctx.resolve_net(node),
                     length=round(length, 6),
                     uuid=_uuid(node),
-                    locked=_locked(node),
+                    locked=is_locked(node),
                 )
             )
         return tracks
@@ -609,7 +611,7 @@ class KiCadAdapter(PCBAdapter):
             net=net,
             via_type=via_type,
             uuid=_uuid(node),
-            locked=_locked(node),
+            locked=is_locked(node),
         )
 
     def _zone(self, node: SExpr, ctx: _Context) -> Zone | None:
@@ -737,63 +739,6 @@ class KiCadAdapter(PCBAdapter):
             bbox.extend((p.x, p.y) for p in g.points)
         return bounding_box(bbox)
 
-    def _stats(self, ctx, nets, components, tracks, vias, zones, outline, constraints):
-        per_net: dict[str, NetStat] = {n.name: NetStat(name=n.name) for n in nets}
-
-        def ns(name: str | None) -> NetStat | None:
-            if not name:
-                return None
-            if name not in per_net:
-                per_net[name] = NetStat(name=name)
-            return per_net[name]
-
-        pads = [p for c in components for p in c.pads]
-        copper = set(ctx.copper_layers)
-        unconnected = 0
-        for p in pads:
-            s = ns(p.net)
-            if s:
-                s.pad_count += 1
-            elif p.type != PadType.NPTH and copper.intersection(p.layers):
-                unconnected += 1
-        for t in tracks:
-            s = ns(t.net)
-            if s:
-                s.track_count += 1
-                s.track_length += t.length
-        for v in vias:
-            s = ns(v.net)
-            if s:
-                s.via_count += 1
-        for s in per_net.values():
-            s.track_length = round(s.track_length, 4)
-
-        bbox = outline.bbox
-        stats = DesignStats(
-            layer_count=len(ctx.layers),
-            copper_layer_count=len(ctx.copper_layers),
-            net_count=len(nets),
-            component_count=len(components),
-            pad_count=len(pads),
-            smd_pad_count=sum(p.type == PadType.SMD for p in pads),
-            through_hole_pad_count=sum(p.type == PadType.THROUGH_HOLE for p in pads),
-            track_count=len(tracks),
-            via_count=len(vias),
-            zone_count=len(zones),
-            total_track_length=round(sum(t.length for t in tracks), 4),
-            board_width=round(bbox.width, 4) if bbox else None,
-            board_height=round(bbox.height, 4) if bbox else None,
-            board_area=outline.area,
-            board_thickness=constraints.board_thickness,
-            min_track_width=min((t.width for t in tracks if t.width > 0), default=None),
-            min_via_drill=min((v.drill for v in vias if v.drill > 0), default=None),
-            min_via_diameter=min((v.diameter for v in vias if v.diameter > 0), default=None),
-            components_top=sum(c.side == Side.TOP for c in components),
-            components_bottom=sum(c.side == Side.BOTTOM for c in components),
-            unconnected_pad_count=unconnected,
-        )
-        return stats, sorted(per_net.values(), key=lambda s: s.name)
-
 
 def _default_via_drill(net: str | None, constraints: DesignConstraints, root: SExpr) -> float | None:
     """The drill KiCad 5 uses for a via without one: its net class's via_drill, else the board default."""
@@ -810,16 +755,15 @@ def _default_via_drill(net: str | None, constraints: DesignConstraints, root: SE
 _ZONE_CONNECT = {"0": "none", "1": "thermal", "2": "solid", "3": "thru_hole_only"}
 
 
+def _copper_of(node: SExpr, ctx: _Context) -> str:
+    """The copper layer of a KiCad 9 track whose solder mask is open: it lists the mask layer too."""
+    names = node.child("layers")
+    copper = ctx.copper_layers
+    return next((n for n in names.atoms() if n in copper), "") if names is not None else ""
+
+
 def _uuid(node: SExpr) -> str | None:
     return node.atom("uuid") or node.atom("tstamp")
-
-
-def _locked(node: SExpr) -> bool:
-    """KiCad <= 7: a bare ``locked`` token; KiCad 8+: ``(locked yes)``."""
-    if node.has_atom("locked"):
-        return True
-    child = node.child("locked")
-    return child is not None and (not child.atoms() or child.atoms()[0] == "yes")
 
 
 def _allowed(rule: str | None) -> bool | None:

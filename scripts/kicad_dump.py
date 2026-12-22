@@ -1,10 +1,11 @@
-"""Runs inside KiCad's own Python (see ``kicad_compare.py``): edit the footprints of a board with
-KiCad's own functions, and write down where KiCad says everything ends up. Numbers are coordinates or
+"""Runs inside KiCad's own Python (see ``kicad_compare.py``): edit the footprints, tracks and vias of a board
+with KiCad's own functions, and write down where KiCad says everything ends up. Numbers are coordinates or
 angles and may differ by a rounding; everything that has to be exactly equal is written as text.
 
 Usage: ``python3 kicad_dump.py job.json out.json``. The job is a list of ``{"board": path, "ops": [...]}``.
-An operation names a footprint by index (``i``) and what to do with it; see ``apply``. With ``"brief"``
-only the basics are written, using functions every KiCad since 5.1 has.
+An operation names a footprint, track or via by index (``i``, ``track``, ``via``) and what to do with it; see
+``apply`` and ``apply_copper``. With ``"brief"`` only the basics are written, using functions every KiCad since
+5.1 has.
 """
 
 import json
@@ -117,7 +118,35 @@ def footprint(b, f):
     }  # fmt: skip
 
 
-def brief(b):
+def as_saved(path):
+    """The board as its file says. ``LoadBoard`` also gives tracks and vias the net of the pads they touch."""
+    io = getattr(pcbnew, "PCB_IO_MGR", None) or pcbnew.IO_MGR
+    plugin = io.PluginFind(io.KICAD_SEXP)
+    return (getattr(plugin, "LoadBoard", None) or plugin.Load)(path, None)
+
+
+def is_via(t):
+    return t.GetClass() in {"VIA", "PCB_VIA"}
+
+
+def copper(b, t):
+    """A track or via as one line of text: its numbers have to be exactly the same."""
+    ends = [*mm(t.GetStart()), *(mm(t.GetMid()) if t.GetClass() == "PCB_ARC" else []), *mm(t.GetEnd())]
+    if is_via(t):
+        width = t.GetWidth(pcbnew.F_Cu) if hasattr(t, "Padstack") else t.GetWidth()
+        ends = [*mm(t.GetPosition()), t.GetDrillValue()]
+        layers = [b.GetLayerName(t.TopLayer()), b.GetLayerName(t.BottomLayer())]
+    else:
+        width, layers = t.GetWidth(), [b.GetLayerName(t.GetLayer())]
+    what = "via" if is_via(t) else "track"
+    return " ".join(map(str, [what, *ends, width, *layers, repr(str(t.GetNetname())), bool(t.IsLocked())]))
+
+
+def tracks_of(b):
+    return sorted(copper(b, t) for t in b.GetTracks())
+
+
+def brief_footprints(b):
     fps = b.GetFootprints() if hasattr(b, "GetFootprints") else b.GetModules()
     return [
         {
@@ -162,23 +191,54 @@ def apply(b, fps, op):
         list(f.Pads())[int(i)].SetNet(b.FindNet(net or 0))
 
 
+def apply_copper(b, tracks, vias, op):
+    """The same for one track or via; ``new`` makes one."""
+    if op.get("new"):
+        t = pcbnew.PCB_TRACK(b) if "start" in op else pcbnew.PCB_VIA(b)
+        if is_via(t):
+            t.SetViaType(pcbnew.VIATYPE_THROUGH)
+            t.SetLayerPair(pcbnew.F_Cu, pcbnew.B_Cu)
+        b.Add(t)
+    else:
+        t = tracks[op["track"]] if "track" in op else vias[op["via"]]
+    if op.get("remove"):
+        b.Delete(t)
+        return
+    for name, set_to in (("start", t.SetStart), ("end", t.SetEnd), ("at", t.SetPosition)):
+        if name in op:
+            set_to(pcbnew.VECTOR2I(*op[name]))
+    for name, set_to in (("width", t.SetWidth), ("drill", getattr(t, "SetDrill", None)), ("locked", t.SetLocked)):
+        if name in op:
+            set_to(op[name])
+    if "layer" in op:
+        t.SetLayer(b.GetLayerID(op["layer"]))
+    if "net" in op:
+        t.SetNet(b.FindNet(op["net"] or 0))
+
+
 def main():
     with open(sys.argv[1]) as fh:
         job = json.load(fh)
     out = []
     for step in job:
-        b = pcbnew.LoadBoard(step["board"])
+        b = as_saved(step["board"])
         if step.get("brief"):
-            out.append(brief(b))
+            footprints = brief_footprints(pcbnew.LoadBoard(step["board"]))
+            out.append({"footprints": footprints, "tracks": tracks_of(b)})
             continue
         fps = list(b.GetFootprints())
+        both = list(b.GetTracks())
+        tracks, vias = [t for t in both if not is_via(t)], [t for t in both if is_via(t)]
         for op in step.get("ops", []):
-            apply(b, fps, op)
-        tracks = [[mm(t.GetStart()), mm(t.GetEnd())] for t in b.GetTracks()]
+            if "i" in op:
+                apply(b, fps, op)
+            else:
+                apply_copper(b, tracks, vias, op)
         groups = [f"{len(list(g.GetItems()))} items" for g in b.Groups()]
-        out.append({"footprints": [footprint(b, f) for f in b.GetFootprints()], "tracks": tracks, "groups": groups})
+        footprints = [footprint(b, f) for f in b.GetFootprints()]
+        out.append({"footprints": footprints, "tracks": tracks_of(b), "groups": groups})
     with open(sys.argv[2], "w") as fh:
-        json.dump(out, fh)
+        json.dump([hasattr(pcbnew, "MODULE"), out], fh)
 
 
 if __name__ == "__main__":
