@@ -1,21 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import type { LayerPrims, RenderModel } from "./render-model";
+import { type LayerPrims, NO_PARTS, type RenderModel } from "./render-model";
 import { renderThumbnail, THUMBNAIL_VERSION } from "./thumbnail";
 import { getThumbnail, putThumbnail } from "./thumbnail-cache";
 
 const layer = (o: Partial<LayerPrims>): LayerPrims => ({
   name: "L", kind: "copper", side: "top", order: 0, innerIndex: 0, visibleByDefault: true,
-  tracks: [], padPolygons: [], padCircles: [], zones: [], strokes: [], fills: [], circles: [], ...o,
+  tracks: [], zones: [], drawings: { strokes: [], fills: [], circles: [] }, parts: NO_PARTS, ...o,
 });
 
 /** A 20 x 10 mm board: one top track, one bottom track, one top pad, one via, an outline. */
 const model = (): RenderModel => ({
   bounds: { minX: 0, minY: 0, maxX: 20, maxY: 10 },
   layers: [
-    layer({ name: "F.Cu", tracks: [{ width: 0.25, segments: [2, 2, 12, 2], polylines: [] }], padPolygons: [[3, 3, 4, 3, 4, 4, 3, 4]] }),
+    layer({ name: "F.Cu", tracks: [{ width: 0.25, segments: [2, 2, 12, 2], polylines: [] }], parts: { ...NO_PARTS, padPolygons: [[3, 3, 4, 3, 4, 4, 3, 4]] } }),
     layer({ name: "B.Cu", side: "bottom", tracks: [{ width: 0.25, segments: [5, 5, 15, 5], polylines: [] }] }),
-    layer({ name: "Edge.Cuts", kind: "edge", side: "none", strokes: [{ width: 0.1, segments: [0, 0, 20, 0], polylines: [] }] }),
+    layer({ name: "Edge.Cuts", kind: "edge", side: "none", drawings: { strokes: [{ width: 0.1, segments: [0, 0, 20, 0], polylines: [] }], fills: [], circles: [] } }),
   ],
   vias: [{ x: 8, y: 8, r: 0.4, width: 0 }],
   holes: { polygons: [], circles: [] },

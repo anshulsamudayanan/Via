@@ -8,9 +8,13 @@
  * only this model, so the data model never has to change for rendering.
  *
  * Arrays of coordinates are flat: [x0, y0, x1, y1, ...] (millimetres).
+ *
+ * What components draw is kept apart from what the board draws, so that Studio can replace the first
+ * without touching the second. Containers of shapes are never changed in place: an edit puts a new one
+ * in the model, which is how the renderer knows what to trace again.
  */
 
-import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, Side } from "@via/types";
+import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, PcbLayerDef, Side } from "@via/types";
 
 import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, rotate, roundRectPolygon, stadiumPolygon } from "./geometry";
 
@@ -30,6 +34,23 @@ export interface Circle {
   width: number;
 }
 
+export interface Drawings {
+  strokes: StrokeGroup[];
+  fills: number[][];
+  circles: Circle[];
+}
+
+/** What the components have on one layer. */
+export interface PartShapes extends Drawings {
+  padPolygons: number[][];
+  padCircles: Circle[];
+}
+
+export interface Holes {
+  polygons: number[][];
+  circles: Circle[];
+}
+
 export interface LayerPrims {
   name: string;
   kind: LayerKind;
@@ -40,12 +61,16 @@ export interface LayerPrims {
   innerIndex: number;
   visibleByDefault: boolean;
   tracks: StrokeGroup[];
-  padPolygons: number[][];
-  padCircles: Circle[];
   zones: number[][];
-  strokes: StrokeGroup[];
-  fills: number[][];
-  circles: Circle[];
+  /** Drawn on the board itself, outside any component. */
+  drawings: Drawings;
+  parts: PartShapes;
+}
+
+/** A pad's copper: one of the two. */
+export interface PadOutline {
+  polygon?: number[];
+  circle?: Circle;
 }
 
 export interface RenderComponent {
@@ -58,9 +83,8 @@ export interface RenderComponent {
   y: number;
   rotation: number;
   bbox: Bounds;
-  /** Pad outlines for highlighting the selected component. */
-  padPolygons: number[][];
-  padCircles: Circle[];
+  /** Copper of each pad, in the footprint's order. */
+  pads: PadOutline[];
   source: Footprint;
 }
 
@@ -69,7 +93,7 @@ export interface RenderModel {
   layers: LayerPrims[];
   vias: Circle[];
   /** Plated and non-plated holes (drawn last, in the background colour). */
-  holes: { polygons: number[][]; circles: Circle[] };
+  holes: Holes;
   components: RenderComponent[];
   counts: { tracks: number; pads: number; vias: number; zones: number; components: number };
 }
@@ -93,8 +117,11 @@ function layerOrder(kind: LayerKind, side: Side, innerIndex: number): number {
 
 // ------------------------------------------------------------------ builders
 
-function addStroke(groups: Map<number, StrokeGroup>, width: number, seg?: number[], poly?: number[]): void {
-  const key = Math.round(width * 1000) / 1000;
+/** Strokes are grouped by width to a micrometre. */
+export const strokeWidth = (width: number): number => Math.round(width * 1000) / 1000;
+
+export function addStroke(groups: Map<number, StrokeGroup>, width: number, seg?: number[], poly?: number[]): void {
+  const key = strokeWidth(width);
   let g = groups.get(key);
   if (!g) {
     g = { width: key, segments: [], polylines: [] };
@@ -107,11 +134,10 @@ function addStroke(groups: Map<number, StrokeGroup>, width: number, seg?: number
 interface LayerBuild {
   prims: LayerPrims;
   tracks: Map<number, StrokeGroup>;
-  strokes: Map<number, StrokeGroup>;
 }
 
 /** A pad's copper outline as VIA's model describes it (shared by drawing and picking). */
-export function padOutline(pad: Pad): { polygon?: number[]; circle?: Circle } {
+export function padOutline(pad: Pad): PadOutline {
   // KiCad's drill offset moves the copper, along the pad's own axes; the hole stays at the pad's position.
   const [dx, dy] = rotate([pad.drill?.offset?.x ?? 0, pad.drill?.offset?.y ?? 0], pad.rotation);
   const [x, y] = [pad.position.x + dx, pad.position.y + dy];
@@ -124,16 +150,22 @@ export function padOutline(pad: Pad): { polygon?: number[]; circle?: Circle } {
   return { polygon: rectPolygon(x, y, w, h, pad.rotation) };
 }
 
-function addGraphic(build: LayerBuild, g: Graphic): void {
+/** Drawings while they are collected, with the strokes found by width. */
+type Sheet<T extends Drawings = Drawings> = Omit<T, "strokes"> & { strokes: Map<number, StrokeGroup> };
+
+const sheet = (): Sheet => ({ strokes: new Map(), fills: [], circles: [] });
+const partSheet = (): Sheet<PartShapes> => ({ ...sheet(), padPolygons: [], padCircles: [] });
+const finished = <T extends Drawings>(s: Sheet<T>): T => ({ ...s, strokes: [...s.strokes.values()] }) as unknown as T;
+
+function addGraphic(p: Sheet, g: Graphic): void {
   const pts = g.points;
-  const p = build.prims;
   switch (g.kind) {
     case "line":
-      if (pts.length >= 2) addStroke(build.strokes, g.width, [pts[0]!.x, pts[0]!.y, pts[1]!.x, pts[1]!.y]);
+      if (pts.length >= 2) addStroke(p.strokes, g.width, [pts[0]!.x, pts[0]!.y, pts[1]!.x, pts[1]!.y]);
       break;
     case "arc":
       if (pts.length >= 3) {
-        addStroke(build.strokes, g.width, undefined, arcPolyline([pts[0]!.x, pts[0]!.y], [pts[1]!.x, pts[1]!.y], [pts[2]!.x, pts[2]!.y]));
+        addStroke(p.strokes, g.width, undefined, arcPolyline([pts[0]!.x, pts[0]!.y], [pts[1]!.x, pts[1]!.y], [pts[2]!.x, pts[2]!.y]));
       }
       break;
     case "circle":
@@ -147,13 +179,13 @@ function addGraphic(build: LayerBuild, g: Graphic): void {
         const [a, b] = [pts[0]!, pts[1]!];
         const poly = [a.x, a.y, b.x, a.y, b.x, b.y, a.x, b.y];
         if (g.filled) p.fills.push(poly);
-        else addStroke(build.strokes, g.width, undefined, [...poly, a.x, a.y]);
+        else addStroke(p.strokes, g.width, undefined, [...poly, a.x, a.y]);
       }
       break;
     case "polygon": {
       const flat = pts.flatMap((q) => [q.x, q.y]);
       if (g.filled) p.fills.push(flat);
-      else if (flat.length >= 4) addStroke(build.strokes, g.width, undefined, [...flat, flat[0]!, flat[1]!]);
+      else if (flat.length >= 4) addStroke(p.strokes, g.width, undefined, [...flat, flat[0]!, flat[1]!]);
       break;
     }
   }
@@ -171,28 +203,95 @@ function graphicBounds(b: Bounds, g: Graphic): void {
 
 const BBOX_LAYER_KINDS = new Set<LayerKind>(["courtyard", "fabrication", "silkscreen"]);
 
-export function buildRenderModel(design: PCBDesign): RenderModel {
+/** What kind a layer is, by name. */
+export type KindOf = (layer: string) => LayerKind | undefined;
+
+export function layerKinds(layers: readonly PcbLayerDef[]): KindOf {
+  const kinds = new Map(layers.map((l) => [l.name, l.kind]));
+  return (name) => kinds.get(name) ?? (name.endsWith(".Cu") ? "copper" : undefined);
+}
+
+/** A component ready to draw and pick. Studio calls this again after an edit. */
+export function renderComponent(c: Footprint, index: number, kindOf: KindOf): RenderComponent {
+  const bbox = emptyBounds();
+  const fallback = emptyBounds();
+  const pads = c.pads.map(padOutline);
+  for (const { polygon, circle } of pads) {
+    if (polygon) extendFlat(bbox, polygon);
+    if (circle) extend(bbox, circle.x, circle.y, circle.r);
+  }
+  for (const g of c.graphics) {
+    const kind = kindOf(g.layer);
+    if (kind && BBOX_LAYER_KINDS.has(kind)) graphicBounds(kind === "courtyard" ? bbox : fallback, g);
+  }
+  if (isEmpty(bbox)) Object.assign(bbox, fallback);
+  if (isEmpty(bbox)) extend(bbox, c.position.x, c.position.y, 0.5);
+  return {
+    index, reference: c.reference, value: c.value, footprint: c.footprint, side: c.side,
+    x: c.position.x, y: c.position.y, rotation: c.rotation, bbox, pads, source: c,
+  };
+}
+
+/** Pads, holes and drawings of `components`, by layer. */
+export function partShapes(components: Iterable<RenderComponent>, kindOf: KindOf): { layers: Map<string, PartShapes>; holes: Holes } {
+  const sheets = new Map<string, Sheet<PartShapes>>();
+  const on = (name: string) => {
+    let s = sheets.get(name);
+    if (!s) sheets.set(name, (s = partSheet()));
+    return s;
+  };
+  const holes: Holes = { polygons: [], circles: [] };
+  for (const c of components) {
+    c.source.pads.forEach((pad, k) => {
+      const { polygon, circle } = c.pads[k]!;
+      for (const name of pad.layers) {
+        if (kindOf(name) !== "copper") continue;
+        if (polygon) on(name).padPolygons.push(polygon);
+        if (circle) on(name).padCircles.push(circle);
+      }
+      if (pad.drill && pad.drill.diameter > 0) {
+        const { x, y } = pad.position;
+        if (pad.drill.slot_length) holes.polygons.push(stadiumPolygon(x, y, pad.drill.diameter, pad.drill.slot_length, pad.rotation));
+        else holes.circles.push({ x, y, r: pad.drill.diameter / 2, width: 0 });
+      }
+    });
+    for (const g of c.source.graphics) addGraphic(on(g.layer), g);
+  }
+  return { layers: new Map([...sheets].map(([name, s]) => [name, finished(s)])), holes };
+}
+
+export const NO_PARTS: PartShapes = { padPolygons: [], padCircles: [], strokes: [], fills: [], circles: [] };
+
+/** Outline drawings that belong to the board. Those of footprints (a slot under a connector) come after them. */
+export function ownOutline(design: PCBDesign): Graphic[] {
+  const ofParts = design.components.reduce((n, c) => n + c.graphics.filter((g) => g.layer === "Edge.Cuts").length, 0);
+  return design.outline.graphics.slice(0, design.outline.graphics.length - ofParts);
+}
+
+/** `alsoLayers`: layers to include although nothing is on them yet. */
+export function buildRenderModel(design: PCBDesign, alsoLayers: (used: string[]) => string[] = () => []): RenderModel {
   const layerDefs = new Map(design.layers.map((l) => [l.name, l]));
+  const kindOf = layerKinds(design.layers);
   let innerCounter = 0;
   const innerIndex = new Map<string, number>();
   for (const l of design.layers) if (l.kind === "copper" && l.side === "inner") innerIndex.set(l.name, innerCounter++);
 
-  const builds = new Map<string, LayerBuild>();
-  const layer = (name: string): LayerBuild => {
+  const builds = new Map<string, LayerBuild & { drawings: Sheet }>();
+  const layer = (name: string) => {
     let b = builds.get(name);
     if (!b) {
-      const def = layerDefs.get(name);
-      const kind: LayerKind = def?.kind ?? (name.endsWith(".Cu") ? "copper" : "user");
-      const side: Side = def?.side ?? (name.startsWith("F.") ? "top" : name.startsWith("B.") ? "bottom" : "none");
+      const kind = kindOf(name) ?? "user";
+      const side: Side = layerDefs.get(name)?.side ?? (name.startsWith("F.") ? "top" : name.startsWith("B.") ? "bottom" : "none");
       const ii = innerIndex.get(name) ?? 0;
+      const drawings = sheet();
       b = {
         prims: {
           name, kind, side, order: layerOrder(kind, side, ii), innerIndex: ii,
           visibleByDefault: DEFAULT_VISIBLE[kind] ?? false,
-          tracks: [], padPolygons: [], padCircles: [], zones: [], strokes: [], fills: [], circles: [],
+          tracks: [], zones: [], drawings: { strokes: [], fills: [], circles: [] }, parts: NO_PARTS,
         },
         tracks: new Map(),
-        strokes: new Map(),
+        drawings,
       };
       builds.set(name, b);
     }
@@ -218,56 +317,12 @@ export function buildRenderModel(design: PCBDesign): RenderModel {
     zoneCount++;
   }
 
-  // Board graphics and the outline
-  for (const g of design.graphics) addGraphic(layer(g.layer), g);
-  for (const g of design.outline.graphics) addGraphic(layer(g.layer), g);
+  for (const g of [...design.graphics, ...ownOutline(design)]) addGraphic(layer(g.layer).drawings, g);
 
-  // Components: pads, footprint graphics, bounding boxes
-  const holes = { polygons: [] as number[][], circles: [] as Circle[] };
-  const components: RenderComponent[] = [];
-  let padCount = 0;
-  design.components.forEach((c, index) => {
-    const bbox = emptyBounds();
-    const fallback = emptyBounds();
-    const padPolygons: number[][] = [];
-    const padCircles: Circle[] = [];
-    for (const pad of c.pads) {
-      padCount++;
-      const { polygon, circle } = padOutline(pad);
-      if (polygon) {
-        padPolygons.push(polygon);
-        extendFlat(bbox, polygon);
-      }
-      if (circle) {
-        padCircles.push(circle);
-        extend(bbox, circle.x, circle.y, circle.r);
-      }
-      for (const name of pad.layers) {
-        const def = layerDefs.get(name);
-        if ((def?.kind ?? (name.endsWith(".Cu") ? "copper" : "")) !== "copper") continue;
-        const prims = layer(name).prims;
-        if (polygon) prims.padPolygons.push(polygon);
-        if (circle) prims.padCircles.push(circle);
-      }
-      if (pad.drill && pad.drill.diameter > 0) {
-        const { x, y } = pad.position;
-        if (pad.drill.slot_length) holes.polygons.push(stadiumPolygon(x, y, pad.drill.diameter, pad.drill.slot_length, pad.rotation));
-        else holes.circles.push({ x, y, r: pad.drill.diameter / 2, width: 0 });
-      }
-    }
-    for (const g of c.graphics) {
-      if (g.layer === "Edge.Cuts") continue; // already part of design.outline
-      addGraphic(layer(g.layer), g);
-      const kind = layerDefs.get(g.layer)?.kind;
-      if (kind && BBOX_LAYER_KINDS.has(kind)) graphicBounds(kind === "courtyard" ? bbox : fallback, g);
-    }
-    if (isEmpty(bbox)) Object.assign(bbox, fallback);
-    if (isEmpty(bbox)) extend(bbox, c.position.x, c.position.y, 0.5);
-    components.push({
-      index, reference: c.reference, value: c.value, footprint: c.footprint, side: c.side,
-      x: c.position.x, y: c.position.y, rotation: c.rotation, bbox, padPolygons, padCircles, source: c,
-    });
-  });
+  const components = design.components.map((c, index) => renderComponent(c, index, kindOf));
+  const parts = partShapes(components, kindOf);
+  for (const [name, shapes] of parts.layers) layer(name).prims.parts = shapes;
+  for (const name of alsoLayers([...builds.keys()])) layer(name);
 
   const vias: Circle[] = design.vias.map((v) => ({ x: v.position.x, y: v.position.y, r: v.diameter / 2, width: v.drill / 2 }));
 
@@ -290,16 +345,16 @@ export function buildRenderModel(design: PCBDesign): RenderModel {
   if (isEmpty(bounds)) extend(bounds, 0, 0, 10);
 
   const layers = [...builds.values()]
-    .map(({ prims, tracks, strokes }) => ({ ...prims, tracks: [...tracks.values()], strokes: [...strokes.values()] }))
+    .map(({ prims, tracks, drawings }) => ({ ...prims, tracks: [...tracks.values()], drawings: finished(drawings) }))
     .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
 
   return {
     bounds,
     layers,
     vias,
-    holes,
+    holes: parts.holes,
     components,
-    counts: { tracks: design.tracks.length, pads: padCount, vias: vias.length, zones: zoneCount, components: components.length },
+    counts: { tracks: design.tracks.length, pads: components.reduce((n, c) => n + c.pads.length, 0), vias: vias.length, zones: zoneCount, components: components.length },
   };
 }
 

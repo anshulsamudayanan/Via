@@ -2,17 +2,19 @@
  * Studio scene: every object on the board that can be pointed at, with its identity and exact shape.
  *
  * The render model (lib/pcb/render-model.ts) merges objects so they draw fast; this keeps them apart so
- * they can be picked, box-selected, highlighted and (from Milestone 5.2) edited. It is built from VIA's
- * parsed design in the Web Worker and holds typed arrays, so handing it to the page costs no copy.
+ * they can be picked, box-selected, highlighted and edited (live-board.ts). It is built from VIA's parsed
+ * design in the Web Worker and holds typed arrays, so handing it to the page costs no copy.
  *
  * Objects are addressed by index inside one scene. `ids` holds the design's stable ids, which is what
  * must be used for anything that outlives the scene (operations, findings, links).
  */
 
-import type { Graphic, Pad, PCBDesign, Side } from "@via/types";
+import type { Graphic, PCBDesign, PcbLayerDef, Side } from "@via/types";
 
 import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat } from "@/lib/pcb/geometry";
-import { padOutline, type RenderModel } from "@/lib/pcb/render-model";
+import { buildRenderModel, type KindOf, layerKinds, ownOutline, type RenderComponent, type RenderModel } from "@/lib/pcb/render-model";
+
+import { copperStack, layerFlip } from "./component-state";
 
 /** Object kinds. The number is also the pick priority: lower wins where objects overlap. */
 export const KIND = { pad: 0, via: 1, track: 2, graphic: 3, component: 4, zone: 5 } as const;
@@ -57,6 +59,8 @@ export interface Scene {
   net: Int32Array;
   /** Index into `layerSets`. */
   layers: Uint16Array;
+  /** 1 when the file locks the object in place. */
+  locked: Uint8Array;
   /** minX, minY, maxX, maxY per object, including stroke width. */
   bounds: Float64Array;
   geom: Float64Array;
@@ -76,109 +80,163 @@ export interface Scene {
 
 /** Buffers to hand over without copying when posting a scene from the worker. */
 export function sceneTransfer(s: Scene): Transferable[] {
-  return [s.kind, s.shape, s.source, s.parent, s.net, s.layers, s.bounds, s.geom, s.geomStart, s.netStart, s.netItems].map((a) => a.buffer as ArrayBuffer);
+  return [s.kind, s.shape, s.source, s.parent, s.net, s.layers, s.locked, s.bounds, s.geom, s.geomStart, s.netStart, s.netItems].map((a) => a.buffer as ArrayBuffer);
 }
 
-interface Draft {
+interface Item {
   kind: number;
   shape: number;
   source: number;
   parent: number;
   net: number;
   layers: number;
+  locked: boolean;
   id: string;
   label: string;
 }
 
-export function buildScene(design: PCBDesign, model: RenderModel): Scene {
-  const items: Draft[] = [];
-  const bounds: number[] = [];
-  const geom: number[] = [];
-  const geomStart: number[] = [0];
-  let stableIds = true;
+/** Collects objects before they go into a scene's typed arrays: all of them at first, single parts after an edit. */
+export class SceneWriter {
+  readonly items: Item[] = [];
+  readonly bounds: number[] = [];
+  readonly geom: number[] = [];
+  readonly geomStart: number[] = [0];
+  stableIds = true;
+  /** Index that the first item has in the scene. */
+  private first = 0;
+  private readonly layerSetIndex: Map<string, number>;
+  private readonly netIndex: Map<string, number>;
+  private readonly sides: { top: number; bottom: number };
 
-  // Layer sets: most objects share a handful of combinations.
-  const layerSets: string[][] = [];
-  const layerSetIndex = new Map<string, number>();
-  const layerSet = (names: string[]): number => {
-    const key = names.join("\u0000");
-    let i = layerSetIndex.get(key);
-    if (i === undefined) {
-      i = layerSets.push(names) - 1;
-      layerSetIndex.set(key, i);
-    }
-    return i;
-  };
-  const isCopper = new Map(design.layers.map((l) => [l.name, l.kind === "copper"]));
-  const copper = (name: string) => isCopper.get(name) ?? name.endsWith(".Cu");
-  const allCopper = layerSet(design.layers.filter((l) => l.kind === "copper").map((l) => l.name));
-  const sideLayers = (side: Side) => layerSet(design.layers.filter((l) => l.side === side).map((l) => l.name));
-  const top = sideLayers("top");
-  const bottom = sideLayers("bottom");
-
-  const nets: NetInfo[] = [];
-  const netIndex = new Map<string, number>();
-  const net = (name: string | null): number => {
-    if (!name) return -1;
-    let i = netIndex.get(name);
-    if (i === undefined) {
-      i = nets.push({ name, pads: 0, tracks: 0, vias: 0, zones: 0, length: 0 }) - 1;
-      netIndex.set(name, i);
-    }
-    return i;
-  };
-  for (const n of design.nets) net(n.name);
-
-  const add = (d: Omit<Draft, "id"> & { id: string | null | undefined; fallback: string }, b: Bounds): number => {
-    if (!d.id) stableIds = false;
-    items.push({ ...d, id: d.id || d.fallback });
-    bounds.push(b.minX, b.minY, b.maxX, b.maxY);
-    geomStart.push(geom.length);
-    return items.length - 1;
-  };
-  // Pushing in a loop: spreading a very long outline would overflow the call stack.
-  const put = (values: readonly number[]) => {
-    for (const v of values) geom.push(v);
-  };
-
-  design.components.forEach((c, ci) => {
-    const b = model.components[ci]!.bbox;
-    geom.push(b.minX, b.minY, b.maxX, b.maxY);
-    const parent = add(
-      { kind: KIND.component, shape: SHAPE.box, source: ci, parent: -1, net: -1, layers: c.side === "bottom" ? bottom : top, label: c.reference, id: c.id, fallback: `component:${ci}` },
-      b,
-    );
-    c.pads.forEach((p, pi) => addPad(p, pi, parent, c.reference, ci));
-  });
-
-  function addPad(p: Pad, pi: number, parent: number, reference: string, ci: number): void {
-    const { polygon, circle } = padOutline(p);
-    const b = emptyBounds();
-    let shape: number = SHAPE.polygon;
-    if (circle) {
-      shape = SHAPE.disc;
-      geom.push(circle.x, circle.y, circle.r);
-      extend(b, circle.x, circle.y, circle.r);
-    } else if (polygon) {
-      put(polygon);
-      extendFlat(b, polygon);
-    }
-    const n = net(p.net);
-    if (n >= 0) nets[n]!.pads++;
-    // Only the pad's copper is drawn, so only its copper layers make it pickable.
-    add(
-      { kind: KIND.pad, shape, source: pi, parent, net: n, layers: layerSet(p.layers.filter(copper)), label: `${reference}.${p.number}`, id: p.id, fallback: `component:${ci}/pad:${pi}` },
-      b,
-    );
+  constructor(
+    layers: readonly PcbLayerDef[],
+    private readonly kindOf: KindOf,
+    readonly layerSets: string[][] = [],
+    readonly nets: NetInfo[] = [],
+  ) {
+    this.layerSetIndex = new Map(layerSets.map((names, i) => [names.join("\0"), i]));
+    this.netIndex = new Map(nets.map((n, i) => [n.name, i]));
+    const side = (s: Side) => this.layerSet(layers.filter((l) => l.side === s).map((l) => l.name));
+    this.sides = { top: side("top"), bottom: side("bottom") };
   }
 
+  /** Forgets what was written. The next item will be object `first` of the scene. */
+  restart(first: number): this {
+    this.first = first;
+    this.items.length = this.bounds.length = this.geom.length = 0;
+    this.geomStart.length = 1;
+    return this;
+  }
+
+  /** Most objects share a handful of layer combinations. */
+  layerSet(names: string[]): number {
+    const key = names.join("\0");
+    let i = this.layerSetIndex.get(key);
+    if (i === undefined) {
+      i = this.layerSets.push(names) - 1;
+      this.layerSetIndex.set(key, i);
+    }
+    return i;
+  }
+
+  net(name: string | null): number {
+    if (!name) return -1;
+    let i = this.netIndex.get(name);
+    if (i === undefined) {
+      i = this.nets.push({ name, pads: 0, tracks: 0, vias: 0, zones: 0, length: 0 }) - 1;
+      this.netIndex.set(name, i);
+    }
+    return i;
+  }
+
+  /** Files the numbers added to `geom` since the last item under a new one. Returns its index in the scene. */
+  add(item: Omit<Item, "id" | "locked"> & { locked?: boolean; id: string | null | undefined; fallback: string }, b: Bounds): number {
+    if (!item.id) this.stableIds = false;
+    this.items.push({ ...item, id: item.id || item.fallback, locked: item.locked ?? false });
+    this.bounds.push(b.minX, b.minY, b.maxX, b.maxY);
+    this.geomStart.push(this.geom.length);
+    return this.first + this.items.length - 1;
+  }
+
+  /** Pushing in a loop: spreading a very long outline would overflow the call stack. */
+  put(values: readonly number[]): void {
+    for (const v of values) this.geom.push(v);
+  }
+
+  /** A component, directly followed by its pads. */
+  component(c: RenderComponent): void {
+    const { source: part, bbox } = c;
+    this.geom.push(bbox.minX, bbox.minY, bbox.maxX, bbox.maxY);
+    const fallback = `component:${c.index}`;
+    const parent = this.add(
+      { kind: KIND.component, shape: SHAPE.box, source: c.index, parent: -1, net: -1, layers: c.side === "bottom" ? this.sides.bottom : this.sides.top, label: c.reference, locked: part.locked, id: part.id, fallback },
+      bbox,
+    );
+    part.pads.forEach((p, k) => {
+      const { polygon, circle } = c.pads[k]!;
+      const b = emptyBounds();
+      let shape: number = SHAPE.polygon;
+      if (circle) {
+        shape = SHAPE.disc;
+        this.geom.push(circle.x, circle.y, circle.r);
+        extend(b, circle.x, circle.y, circle.r);
+      } else if (polygon) {
+        this.put(polygon);
+        extendFlat(b, polygon);
+      }
+      const net = this.net(p.net);
+      if (net >= 0) this.nets[net]!.pads++;
+      // Only the pad's copper is drawn, so only its copper layers make it pickable.
+      const layers = this.layerSet(p.layers.filter((l) => this.kindOf(l) === "copper"));
+      this.add({ kind: KIND.pad, shape, source: k, parent, net, layers, label: `${c.reference}.${p.number}`, id: p.id, fallback: `${fallback}/pad:${k}` }, b);
+    });
+  }
+
+  finish(): Scene {
+    const { items } = this;
+    const net = Int32Array.from(items, (d) => d.net);
+    return {
+      count: items.length,
+      kind: Uint8Array.from(items, (d) => d.kind),
+      shape: Uint8Array.from(items, (d) => d.shape),
+      source: Int32Array.from(items, (d) => d.source),
+      parent: Int32Array.from(items, (d) => d.parent),
+      net,
+      layers: Uint16Array.from(items, (d) => d.layers),
+      locked: Uint8Array.from(items, (d) => Number(d.locked)),
+      bounds: Float64Array.from(this.bounds),
+      geom: Float64Array.from(this.geom),
+      geomStart: Uint32Array.from(this.geomStart),
+      ids: items.map((d) => d.id),
+      labels: items.map((d) => d.label),
+      nets: this.nets,
+      layerSets: this.layerSets,
+      ...groupByNet(net, this.nets.length),
+      stableIds: this.stableIds,
+    };
+  }
+}
+
+/** The render model Studio works on: with the other side of every layer in use, so that parts can be flipped to it. */
+export const studioModel = (design: PCBDesign): RenderModel => buildRenderModel(design, (used) => used.map(layerFlip(design.layers)));
+
+export function buildScene(design: PCBDesign, model: RenderModel): Scene {
+  const w = new SceneWriter(design.layers, layerKinds(design.layers));
+  for (const n of design.nets) w.net(n.name);
+
+  for (const c of model.components) w.component(c);
+
+  const stack = copperStack(design.layers);
   design.vias.forEach((v, i) => {
     const b = emptyBounds();
     extend(b, v.position.x, v.position.y, v.diameter / 2);
-    geom.push(v.position.x, v.position.y, v.diameter / 2);
-    const n = net(v.net);
-    if (n >= 0) nets[n]!.vias++;
-    add({ kind: KIND.via, shape: SHAPE.disc, source: i, parent: -1, net: n, layers: allCopper, label: v.net ?? "", id: v.id, fallback: `via:${i}` }, b);
+    w.geom.push(v.position.x, v.position.y, v.diameter / 2);
+    const net = w.net(v.net);
+    if (net >= 0) w.nets[net]!.vias++;
+    // The file names the two layers a via ends on; it has copper on every layer between them too.
+    const ends = v.layers.map((l) => stack.indexOf(l)).filter((k) => k >= 0);
+    const span = v.via_type === "through" || ends.length < 2 ? stack : stack.slice(Math.min(...ends), Math.max(...ends) + 1);
+    w.add({ kind: KIND.via, shape: SHAPE.disc, source: i, parent: -1, net, layers: w.layerSet(span), label: v.net ?? "", locked: v.locked, id: v.id, fallback: `via:${i}` }, b);
   });
 
   design.tracks.forEach((t, i) => {
@@ -188,20 +246,20 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
     if (t.kind === "arc" && t.mid) {
       const poly = arcPolyline([t.start.x, t.start.y], [t.mid.x, t.mid.y], [t.end.x, t.end.y]);
       shape = SHAPE.polyline;
-      geom.push(r);
-      put(poly);
+      w.geom.push(r);
+      w.put(poly);
       extendFlat(b, poly, r);
     } else {
-      geom.push(t.start.x, t.start.y, t.end.x, t.end.y, r);
+      w.geom.push(t.start.x, t.start.y, t.end.x, t.end.y, r);
       extend(b, t.start.x, t.start.y, r);
       extend(b, t.end.x, t.end.y, r);
     }
-    const n = net(t.net);
-    if (n >= 0) {
-      nets[n]!.tracks++;
-      nets[n]!.length += t.length;
+    const net = w.net(t.net);
+    if (net >= 0) {
+      w.nets[net]!.tracks++;
+      w.nets[net]!.length += t.length;
     }
-    add({ kind: KIND.track, shape, source: i, parent: -1, net: n, layers: layerSet([t.layer]), label: t.net ?? "", id: t.id, fallback: `track:${i}` }, b);
+    w.add({ kind: KIND.track, shape, source: i, parent: -1, net, layers: w.layerSet([t.layer]), label: t.net ?? "", locked: t.locked, id: t.id, fallback: `track:${i}` }, b);
   });
 
   design.zones.forEach((z, i) => {
@@ -211,46 +269,24 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
     flat.push(flat[0]!, flat[1]!);
     const b = emptyBounds();
     extendFlat(b, flat);
-    geom.push(0);
-    put(flat);
-    const n = net(z.net);
-    if (n >= 0) nets[n]!.zones++;
-    add(
-      { kind: KIND.zone, shape: SHAPE.polyline, source: i, parent: -1, net: n, layers: layerSet(z.layers), label: z.name ?? z.net ?? (z.keepout ? "Keep-out" : "Zone"), id: z.id, fallback: `zone:${i}` },
-      b,
-    );
+    w.geom.push(0);
+    w.put(flat);
+    const net = w.net(z.net);
+    if (net >= 0) w.nets[net]!.zones++;
+    w.add({ kind: KIND.zone, shape: SHAPE.polyline, source: i, parent: -1, net, layers: w.layerSet(z.layers), label: z.name ?? z.net ?? (z.keepout ? "Keep-out" : "Zone"), id: z.id, fallback: `zone:${i}` }, b);
   });
 
   // Board-level drawings and the outline. They have no id in the source model yet: position in the file.
+  const own = ownOutline(design).length;
   boardGraphics(design).forEach((g, i) => {
+    if (i >= own && i < design.outline.graphics.length) return; // drawn by a footprint, and moves with it
     const b = emptyBounds();
-    const shape = graphicShape(g, geom, b);
+    const shape = graphicShape(g, w.geom, b);
     if (shape === null) return;
     const id = `graphic:${i}`;
-    add({ kind: KIND.graphic, shape, source: i, parent: -1, net: -1, layers: layerSet([g.layer]), label: g.layer, id, fallback: id }, b);
+    w.add({ kind: KIND.graphic, shape, source: i, parent: -1, net: -1, layers: w.layerSet([g.layer]), label: g.layer, id, fallback: id }, b);
   });
-
-  const count = items.length;
-  const { netStart, netItems } = groupByNet(items, nets.length);
-  return {
-    count,
-    kind: Uint8Array.from(items, (d) => d.kind),
-    shape: Uint8Array.from(items, (d) => d.shape),
-    source: Int32Array.from(items, (d) => d.source),
-    parent: Int32Array.from(items, (d) => d.parent),
-    net: Int32Array.from(items, (d) => d.net),
-    layers: Uint16Array.from(items, (d) => d.layers),
-    bounds: Float64Array.from(bounds),
-    geom: Float64Array.from(geom),
-    geomStart: Uint32Array.from(geomStart),
-    ids: items.map((d) => d.id),
-    labels: items.map((d) => d.label),
-    nets,
-    layerSets,
-    netStart,
-    netItems,
-    stableIds,
-  };
+  return w.finish();
 }
 
 /** Outline first, then other drawings: the order `graphic` objects index into. */
@@ -303,17 +339,21 @@ function graphicShape(g: Graphic, geom: number[], b: Bounds): number | null {
   }
 }
 
-function groupByNet(items: Draft[], netCount: number): { netStart: Uint32Array; netItems: Uint32Array } {
+/** Lists the objects of each net, from the net of each object. */
+export function groupByNet(net: Int32Array, netCount: number): Pick<Scene, "netStart" | "netItems"> {
   const netStart = new Uint32Array(netCount + 1);
-  for (const d of items) if (d.net >= 0) netStart[d.net + 1]!++;
+  for (const n of net) if (n >= 0) netStart[n + 1]!++;
   for (let i = 0; i < netCount; i++) netStart[i + 1]! += netStart[i]!;
   const next = netStart.slice();
   const netItems = new Uint32Array(netStart[netCount]!);
-  items.forEach((d, i) => {
-    if (d.net >= 0) netItems[next[d.net]!++] = i;
+  net.forEach((n, i) => {
+    if (n >= 0) netItems[next[n]!++] = i;
   });
   return { netStart, netItems };
 }
+
+/** False for an object that has been removed: it keeps its index, and is nowhere. */
+export const exists = (s: Scene, i: number): boolean => s.bounds[4 * i]! <= s.bounds[4 * i + 2]!;
 
 export const netObjects = (s: Scene, net: number): number[] => Array.from(s.netItems.subarray(s.netStart[net], s.netStart[net + 1]));
 

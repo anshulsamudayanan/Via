@@ -8,7 +8,7 @@
 
 import type { Bounds } from "@/lib/pcb/geometry";
 
-import type { Scene } from "./scene";
+import { exists, type Scene } from "./scene";
 
 const MAX_CELLS_PER_OBJECT = 64;
 const TARGET_PER_CELL = 2;
@@ -39,7 +39,7 @@ export class SpatialIndex {
       maxX = Math.max(maxX, bounds[4 * i + 2]!);
       maxY = Math.max(maxY, bounds[4 * i + 3]!);
     }
-    if (count) {
+    if (minX <= maxX) {
       this.extent = { minX, minY, maxX, maxY };
       const w = Math.max(maxX - minX, 1e-3);
       const h = Math.max(maxY - minY, 1e-3);
@@ -54,6 +54,7 @@ export class SpatialIndex {
     // Two passes: count per cell, then fill.
     this.start = new Uint32Array(this.cols * this.rows + 1);
     for (let i = 0; i < count; i++) {
+      if (!exists(scene, i)) continue;
       const r = this.range(bounds[4 * i]!, bounds[4 * i + 1]!, bounds[4 * i + 2]!, bounds[4 * i + 3]!);
       if ((r.c1 - r.c0 + 1) * (r.r1 - r.r0 + 1) > MAX_CELLS_PER_OBJECT) this.large.push(i);
       else for (let y = r.r0; y <= r.r1; y++) for (let x = r.c0; x <= r.c1; x++) this.start[y * this.cols + x + 1]!++;
@@ -63,7 +64,7 @@ export class SpatialIndex {
     const next = this.start.slice();
     const large = new Set(this.large);
     for (let i = 0; i < count; i++) {
-      if (large.has(i)) continue;
+      if (large.has(i) || !exists(scene, i)) continue;
       const r = this.range(bounds[4 * i]!, bounds[4 * i + 1]!, bounds[4 * i + 2]!, bounds[4 * i + 3]!);
       for (let y = r.r0; y <= r.r1; y++) for (let x = r.c0; x <= r.c1; x++) this.items[next[y * this.cols + x]!++] = i;
     }

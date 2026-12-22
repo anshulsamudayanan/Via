@@ -1,40 +1,31 @@
-import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 
 import type { PCBDesign } from "@via/types";
 import { describe, expect, it } from "vitest";
 
 import { buildRenderModel } from "@/lib/pcb/render-model";
+import { engine, realBoards } from "@/test/engine";
 
 import { objectsAt, objectsIn } from "./hit-test";
 import { buildScene, KIND } from "./scene";
 import { SpatialIndex } from "./spatial-index";
 
 /*
- * Real KiCad 5.1 to 9.0 boards, parsed by VIA's own engine. They are CC BY-SA and never committed:
- *   python scripts/fetch_real_fixtures.py
+ * Real KiCad 5.1 to 9.0 boards, parsed by VIA's own engine (test/engine.ts).
  * The engine counts objects and totals per net in Python; Studio builds its scene separately in TypeScript,
  * so the two have to agree. (tests/engineering checks the engine's counts against the raw files.)
  */
-const root = path.resolve(process.cwd(), "../..");
-const dir = path.join(root, "tests/engineering/real");
-const python = path.join(root, ".venv/bin/python");
-const boards = fs.existsSync(dir) && fs.existsSync(python) ? fs.readdirSync(dir).filter((f) => f.endsWith(".kicad_pcb")) : [];
-if (process.env.VIA_REQUIRE_REAL_BOARDS && !boards.length) throw new Error("Real boards are required here: run scripts/fetch_real_fixtures.py");
-
 type WithTotals = PCBDesign & { net_stats: { name: string; pad_count: number; track_count: number; via_count: number; track_length: number }[] };
 
-function parse(file: string): WithTotals {
-  const out = execFileSync(python, ["-I", "-B", "-m", "via_pcb.cli", "--filename", file], { input: fs.readFileSync(path.join(dir, file)), maxBuffer: 1 << 28 });
-  const result = JSON.parse(out.toString()) as { ok: boolean; design: WithTotals };
-  if (!result.ok) throw new Error(`${file} didn't parse`);
+function parse(board: string): WithTotals {
+  const result = engine<{ ok: boolean; design: WithTotals }>(["-m", "via_pcb.cli", "--filename", path.basename(board)], board);
+  if (!result.ok) throw new Error(`${board} didn't parse`);
   return result.design;
 }
 
-describe.skipIf(!boards.length)("real KiCad boards", () => {
-  it.each(boards.length ? boards : ["(not fetched)"])("%s: every object is in the scene, can be picked, and adds up", (file) => {
-    const design = parse(file);
+describe.skipIf(!realBoards.length)("real KiCad boards", () => {
+  it.each(realBoards.length ? realBoards.map((b) => [path.basename(b), b]) : [["(not fetched)", ""]])("%s: every object is in the scene, can be picked, and adds up", (_name, board) => {
+    const design = parse(board);
     const model = buildRenderModel(design);
     const scene = buildScene(design, model);
     const index = new SpatialIndex(scene);

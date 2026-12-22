@@ -11,7 +11,7 @@ import type { Side } from "@via/types";
 
 import type { ResolvedOverlay } from "./overlay";
 import { layerColor, type Theme, VIEWER_COLORS, type ViewerColors } from "./palette";
-import type { Circle, LayerPrims, RenderComponent, RenderModel, StrokeGroup } from "./render-model";
+import type { Circle, Drawings, Holes, LayerPrims, PartShapes, RenderComponent, RenderModel, StrokeGroup } from "./render-model";
 import type { Viewport } from "./viewport";
 
 export interface ObjectToggles {
@@ -70,80 +70,66 @@ function traceCircle(sink: PathSink, c: Circle): void {
 
 // ------------------------------------------------------------------ path cache
 
-interface LayerPaths {
-  tracks: { width: number; path: Path2D }[];
-  pads: Path2D;
-  zones: Path2D;
-  strokes: { width: number; path: Path2D }[];
-  fills: Path2D;
-  filledCircles: Path2D;
-  strokedCircles: { width: number; path: Path2D }[];
+/** Traces each source object once. An edit replaces the object in the model, and its path goes with it. */
+function traced<K extends object, V>(trace: (source: K) => V): (source: K) => V {
+  const cache = new WeakMap<K, V>();
+  return (source) => {
+    let v = cache.get(source);
+    if (v === undefined) cache.set(source, (v = trace(source)));
+    return v;
+  };
 }
 
-interface ModelPaths {
-  layers: Map<string, LayerPaths>;
-  vias: Path2D;
-  viaHoles: Path2D;
-  holes: Path2D;
-}
+const strokePath = traced((g: StrokeGroup) => {
+  const path = new Path2D();
+  traceSegments(path, g.segments);
+  for (const poly of g.polylines) tracePolyline(path, poly, false);
+  return path;
+});
 
-const cache = new WeakMap<RenderModel, ModelPaths>();
+const polygonPath = traced((polygons: number[][]) => {
+  const path = new Path2D();
+  for (const p of polygons) tracePolyline(path, p, true);
+  return path;
+});
 
-function strokePaths(groups: StrokeGroup[]): { width: number; path: Path2D }[] {
-  return groups.map((g) => {
-    const path = new Path2D();
-    traceSegments(path, g.segments);
-    for (const poly of g.polylines) tracePolyline(path, poly, false);
-    return { width: g.width, path };
-  });
-}
+const padPath = traced((parts: PartShapes) => {
+  const path = new Path2D();
+  for (const p of parts.padPolygons) tracePolyline(path, p, true);
+  for (const c of parts.padCircles) traceCircle(path, c);
+  return path;
+});
 
-function buildLayerPaths(l: LayerPrims): LayerPaths {
-  const pads = new Path2D();
-  for (const poly of l.padPolygons) tracePolyline(pads, poly, true);
-  for (const c of l.padCircles) traceCircle(pads, c);
-  const zones = new Path2D();
-  for (const z of l.zones) tracePolyline(zones, z, true);
-  const fills = new Path2D();
-  for (const f of l.fills) tracePolyline(fills, f, true);
-  const filledCircles = new Path2D();
+const circlePaths = traced((circles: Circle[]) => {
+  const filled = new Path2D();
   const byWidth = new Map<number, Path2D>();
-  for (const c of l.circles) {
-    if (c.width === 0) traceCircle(filledCircles, c);
+  for (const c of circles) {
+    if (c.width === 0) traceCircle(filled, c);
     else {
       let p = byWidth.get(c.width);
       if (!p) byWidth.set(c.width, (p = new Path2D()));
       traceCircle(p, c);
     }
   }
-  return {
-    tracks: strokePaths(l.tracks),
-    pads,
-    zones,
-    strokes: strokePaths(l.strokes),
-    fills,
-    filledCircles,
-    strokedCircles: [...byWidth.entries()].map(([width, path]) => ({ width, path })),
-  };
-}
+  return { filled, stroked: [...byWidth] };
+});
 
-function pathsFor(model: RenderModel): ModelPaths {
-  let paths = cache.get(model);
-  if (!paths) {
-    const vias = new Path2D();
-    const viaHoles = new Path2D();
-    for (const v of model.vias) {
-      traceCircle(vias, v);
-      traceCircle(viaHoles, { x: v.x, y: v.y, r: v.width, width: 0 });
-    }
-    const holes = new Path2D();
-    for (const h of model.holes.circles) traceCircle(holes, h);
-    for (const p of model.holes.polygons) tracePolyline(holes, p, true);
-    paths = { layers: new Map(model.layers.map((l) => [l.name, buildLayerPaths(l)])), vias, viaHoles, holes };
-    cache.set(model, paths);
+const viaPaths = traced((vias: Circle[]) => {
+  const copper = new Path2D();
+  const holes = new Path2D();
+  for (const v of vias) {
+    traceCircle(copper, v);
+    traceCircle(holes, { x: v.x, y: v.y, r: v.width, width: 0 });
   }
-  return paths;
-}
+  return { copper, holes };
+});
+
+const holePath = traced((h: Holes) => {
+  const path = new Path2D();
+  for (const c of h.circles) traceCircle(path, c);
+  for (const p of h.polygons) tracePolyline(path, p, true);
+  return path;
+});
 
 // ------------------------------------------------------------------ drawing
 
@@ -154,72 +140,54 @@ export function visibleSides(model: RenderModel, visibleLayers: ReadonlySet<stri
   return sides;
 }
 
+function paint(ctx: CanvasRenderingContext2D, layer: LayerPrims, theme: Theme): void {
+  ctx.strokeStyle = ctx.fillStyle = layerColor(layer.name, layer.kind, layer.side, layer.innerIndex, theme);
+}
+
+function drawStrokes(ctx: CanvasRenderingContext2D, groups: StrokeGroup[], px: number): void {
+  for (const g of groups) {
+    ctx.lineWidth = Math.max(g.width, px);
+    ctx.stroke(strokePath(g));
+  }
+}
+
+function drawShapes(ctx: CanvasRenderingContext2D, d: Drawings, px: number): void {
+  drawStrokes(ctx, d.strokes, px);
+  if (d.fills.length) ctx.fill(polygonPath(d.fills), "evenodd");
+  if (!d.circles.length) return;
+  const { filled, stroked } = circlePaths(d.circles);
+  ctx.fill(filled);
+  for (const [width, path] of stroked) {
+    ctx.lineWidth = Math.max(width, px);
+    ctx.stroke(path);
+  }
+}
+
+function drawParts(ctx: CanvasRenderingContext2D, parts: PartShapes, pads: boolean, px: number): void {
+  if (pads && (parts.padPolygons.length || parts.padCircles.length)) ctx.fill(padPath(parts), "nonzero");
+  drawShapes(ctx, parts, px);
+}
+
+function drawVias(ctx: CanvasRenderingContext2D, vias: Circle[], colors: ViewerColors): void {
+  const { copper, holes } = viaPaths(vias);
+  ctx.fillStyle = colors.via;
+  ctx.fill(copper);
+  ctx.fillStyle = colors.hole;
+  ctx.fill(holes);
+}
+
 export function drawBoard(ctx: CanvasRenderingContext2D, model: RenderModel, opts: DrawOptions): void {
   const { viewport: vp, dpr, theme } = opts;
   const colors = VIEWER_COLORS[theme];
-  const paths = pathsFor(model);
   const px = 1 / vp.scale; // one CSS pixel in millimetres
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = colors.background;
   ctx.fillRect(0, 0, opts.width, opts.height);
   ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty);
-  ctx.lineCap = "round";
-  ctx.lineJoin = "round";
 
   opts.underlay?.(ctx);
-
-  const dim = opts.dim ?? 1;
-  const active = opts.activeLayer ? model.layers.find((l) => l.name === opts.activeLayer) : undefined;
-  const ordered = active ? [...model.layers.filter((l) => l !== active), active] : model.layers;
-  let anyCopperVisible = false;
-  for (const layer of ordered) {
-    if (!opts.visibleLayers.has(layer.name)) continue;
-    const lp = paths.layers.get(layer.name);
-    if (!lp) continue;
-    const color = layerColor(layer.name, layer.kind, layer.side, layer.innerIndex, theme);
-    ctx.strokeStyle = color;
-    ctx.fillStyle = color;
-    const copper = layer.kind === "copper";
-    const strength = layer.kind === "edge" || (layer === active && !opts.dimActive) ? 1 : dim;
-    if (copper) anyCopperVisible = true;
-
-    if (copper && opts.show.zones && layer.zones.length) {
-      ctx.globalAlpha = 0.12 * strength;
-      ctx.fill(lp.zones, "evenodd");
-    }
-    ctx.globalAlpha = (copper ? 0.85 : 0.9) * strength;
-    if (!copper || opts.show.tracks) {
-      for (const t of lp.tracks) {
-        ctx.lineWidth = Math.max(t.width, px);
-        ctx.stroke(t.path);
-      }
-    }
-    if (copper && opts.show.pads) ctx.fill(lp.pads, "nonzero");
-    for (const s of lp.strokes) {
-      ctx.lineWidth = Math.max(s.width, px);
-      ctx.stroke(s.path);
-    }
-    ctx.fill(lp.fills, "evenodd");
-    ctx.fill(lp.filledCircles);
-    for (const c of lp.strokedCircles) {
-      ctx.lineWidth = Math.max(c.width, px);
-      ctx.stroke(c.path);
-    }
-  }
-  ctx.globalAlpha = dim;
-
-  if (anyCopperVisible && opts.show.vias && model.vias.length) {
-    ctx.fillStyle = colors.via;
-    ctx.fill(paths.vias);
-    ctx.fillStyle = colors.hole;
-    ctx.fill(paths.viaHoles);
-  }
-  if (anyCopperVisible && opts.show.pads) {
-    ctx.fillStyle = colors.hole;
-    ctx.fill(paths.holes, "nonzero");
-  }
-  ctx.globalAlpha = 1;
+  drawLayers(ctx, model, opts);
 
   const sel = opts.selected;
   if (sel) {
@@ -232,11 +200,52 @@ export function drawBoard(ctx: CanvasRenderingContext2D, model: RenderModel, opt
     ctx.strokeRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
     ctx.lineWidth = 1.25 * px;
     ctx.beginPath();
-    for (const poly of sel.padPolygons) tracePolyline(ctx, poly, true);
-    for (const c of sel.padCircles) traceCircle(ctx, c);
+    for (const { polygon, circle } of sel.pads) {
+      if (polygon) tracePolyline(ctx, polygon, true);
+      if (circle) traceCircle(ctx, circle);
+    }
     ctx.stroke();
   }
   if (opts.overlay) drawOverlay(ctx, opts.overlay, colors, px);
+}
+
+export type LayerOptions = Pick<DrawOptions, "viewport" | "theme" | "visibleLayers" | "show" | "activeLayer" | "dim" | "dimActive">;
+
+/** The layers of a model, back to front. The context must already be in board millimetres. */
+export function drawLayers(ctx: CanvasRenderingContext2D, model: Pick<RenderModel, "layers" | "vias" | "holes">, opts: LayerOptions): void {
+  const { theme } = opts;
+  const colors = VIEWER_COLORS[theme];
+  const px = 1 / opts.viewport.scale;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const dim = opts.dim ?? 1;
+  const active = opts.activeLayer ? model.layers.find((l) => l.name === opts.activeLayer) : undefined;
+  const ordered = active ? [...model.layers.filter((l) => l !== active), active] : model.layers;
+  let anyCopperVisible = false;
+  for (const layer of ordered) {
+    if (!opts.visibleLayers.has(layer.name)) continue;
+    paint(ctx, layer, theme);
+    const copper = layer.kind === "copper";
+    const strength = layer.kind === "edge" || (layer === active && !opts.dimActive) ? 1 : dim;
+    if (copper) anyCopperVisible = true;
+
+    if (copper && opts.show.zones && layer.zones.length) {
+      ctx.globalAlpha = 0.12 * strength;
+      ctx.fill(polygonPath(layer.zones), "evenodd");
+    }
+    ctx.globalAlpha = (copper ? 0.85 : 0.9) * strength;
+    if (!copper || opts.show.tracks) drawStrokes(ctx, layer.tracks, px);
+    drawShapes(ctx, layer.drawings, px);
+    drawParts(ctx, layer.parts, copper && opts.show.pads, px);
+  }
+  ctx.globalAlpha = dim;
+
+  if (anyCopperVisible && opts.show.vias && model.vias.length) drawVias(ctx, model.vias, colors);
+  if (anyCopperVisible && opts.show.pads) {
+    ctx.fillStyle = colors.hole;
+    ctx.fill(holePath(model.holes), "nonzero");
+  }
+  ctx.globalAlpha = 1;
 }
 
 function drawOverlay(ctx: CanvasRenderingContext2D, o: ResolvedOverlay, colors: ViewerColors, px: number): void {

@@ -7,7 +7,7 @@ import { ApiError, type ViaClient } from "@via/api-client";
 import type { DesignStats } from "@via/types";
 
 import { boardInfo, sourceObject } from "@/lib/studio/board-info";
-import { buildScene, type Scene } from "@/lib/studio/scene";
+import { buildScene, type Scene, studioModel } from "@/lib/studio/scene";
 
 import type { BoardInfo, FromWorker, SourceObject, ToWorker } from "./board-protocol";
 import { type NetGeometry, netGeometry } from "./overlay";
@@ -111,7 +111,7 @@ function load(client: ViaClient, designId: string, revisionId: string | undefine
 
 async function loadInline(client: ViaClient, designId: string, revisionId: string | undefined, signal: AbortSignal, studio: boolean): Promise<LoadedBoard | StudioBoard> {
   const design = await client.pcb.normalized(designId, revisionId, signal);
-  const model = buildRenderModel(design);
+  const model = studio ? studioModel(design) : buildRenderModel(design);
   return {
     model,
     stats: design.stats,

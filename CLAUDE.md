@@ -34,7 +34,8 @@ cd apps/api && alembic revision --autogenerate -m "..."   # review by hand; `ale
 
 ## Tests
 - Engineering fixtures need documented provenance and licence (`tests/engineering/fixtures/README.md`). Expected values are derived by hand, not copied from parser output.
-- Studio's `real-boards.test.ts` runs when the real boards are fetched and `.venv` exists, and is skipped otherwise. CI sets `VIA_REQUIRE_REAL_BOARDS=1`, so there it can't be skipped.
+- Studio's `real-boards.test.ts` and `edit-parity.test.ts` run when the real boards are fetched and `.venv` exists, and are skipped otherwise. CI sets `VIA_REQUIRE_REAL_BOARDS=1`, so there they can't be skipped.
+- An edit means the same in three places: `via_pcb/footprint_edit.py` (file and model), `via_opt/changes.py` (rules) and `apps/web/lib/studio/component-state.ts` (screen). Change them together; `edit-parity.test.ts` compares the first and the last.
 - The browser tests register 10 accounts, which is the API's hourly sign-up limit per address (on in CI). Add checks to an existing test or share its account; don't add an 11th or relax the limit.
 - A checkpoint is done only when lint, types and tests pass.
 - New API routes are picked up by `tests/integration/test_security_regression.py`: public routes go in `PUBLIC`, query-scoped ones in `QUERY_SCOPED`, write bodies in `BODIES`, other required query parameters in `QUERY`; new id path parameters go in `ID_PARAMS` (and the `world` fixture).

@@ -12,7 +12,7 @@ export interface PanelPrefs {
   bottomSize: number;
 }
 
-export const DEFAULT_PREFS: StudioPrefs = { units: "mm", grid: 0.5, gridVisible: true, snapToGrid: true, labels: true, dimInactive: false };
+export const DEFAULT_PREFS: StudioPrefs = { units: "mm", grid: 0.5, gridVisible: true, snapToGrid: true, labels: true, dimInactive: false, follow: true };
 export const DEFAULT_PANELS: PanelPrefs = { left: true, right: true, bottom: true, leftSize: 272, rightSize: 288, bottomSize: 176 };
 export const PANEL_LIMITS = { leftSize: [200, 480], rightSize: [220, 520], bottomSize: [96, 480] } as const;
 
@@ -48,6 +48,7 @@ export function loadPrefs(): StudioPrefs {
     snapToGrid: bool(p.snapToGrid, d.snapToGrid),
     labels: bool(p.labels, d.labels),
     dimInactive: bool(p.dimInactive, d.dimInactive),
+    follow: bool(p.follow, d.follow),
   };
 }
 

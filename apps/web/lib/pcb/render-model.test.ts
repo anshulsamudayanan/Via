@@ -54,17 +54,17 @@ describe("buildRenderModel (reference board)", () => {
 
   it("resolves pad outlines, rotation and copper layers", () => {
     const r1 = model.components.find((c) => c.reference === "R1")!;
-    const pad1 = r1.padPolygons[0]!; // 0.8 x 0.95 at (109.175, 110)
+    const pad1 = r1.pads[0]!.polygon!; // 0.8 x 0.95 at (109.175, 110)
     const xs = pad1.filter((_, i) => i % 2 === 0);
     const ys = pad1.filter((_, i) => i % 2 === 1);
     expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(0.8);
     expect(Math.max(...ys) - Math.min(...ys)).toBeCloseTo(0.95);
     const c1 = model.components.find((c) => c.reference === "C1")!; // rotated 90°: 0.9 x 0.95 swaps axes
-    const c1xs = c1.padPolygons[0]!.filter((_, i) => i % 2 === 0);
+    const c1xs = c1.pads[0]!.polygon!.filter((_, i) => i % 2 === 0);
     expect(Math.max(...c1xs) - Math.min(...c1xs)).toBeCloseTo(0.95);
     // Through-hole pads (J1) and the NPTH hole appear on both copper layers.
-    expect(layer("F.Cu").padPolygons.length + layer("F.Cu").padCircles.length).toBe(2 + 2 + 1);
-    expect(layer("B.Cu").padPolygons.length + layer("B.Cu").padCircles.length).toBe(2 + 2 + 1);
+    const pads = (name: string) => layer(name).parts.padPolygons.length + layer(name).parts.padCircles.length;
+    expect([pads("F.Cu"), pads("B.Cu")]).toEqual([2 + 2 + 1, 2 + 2 + 1]);
     expect(model.holes.circles.map((h) => h.r).sort()).toEqual([0.5, 0.5, 1.6]);
   });
 
@@ -82,9 +82,9 @@ describe("buildRenderModel (reference board)", () => {
   it("includes vias, zones and graphics", () => {
     expect(model.vias).toEqual([{ x: 118, y: 110, r: 0.3, width: 0.15 }]);
     expect(layer("B.Cu").zones).toHaveLength(1);
-    expect(layer("Edge.Cuts").strokes[0]!.segments.length / 4).toBe(4);
-    expect(layer("F.SilkS").circles).toHaveLength(1); // board-level silk circle
-    expect(layer("F.Fab").circles).toHaveLength(1); // J1's fab circle
+    expect(layer("Edge.Cuts").drawings.strokes[0]!.segments.length / 4).toBe(4);
+    expect(layer("F.SilkS").drawings.circles).toHaveLength(1); // board-level silk circle
+    expect(layer("F.Fab").parts.circles).toHaveLength(1); // J1's fab circle
   });
 
   it("computes component bounding boxes from courtyards", () => {

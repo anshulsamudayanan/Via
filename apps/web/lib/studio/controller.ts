@@ -12,15 +12,17 @@ import type { LayerKind } from "@via/types";
 import type { StudioBoard } from "@/lib/pcb/board-loader";
 import type { Bounds } from "@/lib/pcb/geometry";
 import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
-import { drawBoard, type ObjectToggles } from "@/lib/pcb/renderer";
+import { drawBoard, type LayerOptions, type ObjectToggles } from "@/lib/pcb/renderer";
 import { fitViewport, focusOn, panBy, screenToWorld, type Viewport, zoomAt } from "@/lib/pcb/viewport";
 
+import { Editor } from "./editor";
 import { GRID_SIZES, snap, type Units, visibleStep } from "./grid";
 import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
-import { drawNet, drawPointer, drawSelection } from "./overlay";
+import { LiveBoard } from "./live-board";
+import { drawCarried, drawNet, drawPointer, drawSelection } from "./overlay";
 import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Scene } from "./scene";
-import { SpatialIndex } from "./spatial-index";
+import type { SpatialIndex } from "./spatial-index";
 
 export type Tool = "select" | "pan";
 
@@ -31,9 +33,17 @@ export interface StudioPrefs {
   snapToGrid: boolean;
   labels: boolean;
   dimInactive: boolean;
+  /** Tracks that end in a part's pads go along when it moves. */
+  follow: boolean;
 }
 
 export interface StudioState extends StudioPrefs {
+  /** Whether the board can be changed, or only looked at. */
+  editable: boolean;
+  /** Goes up whenever the board changes. The scene is changed in place, so whatever is worked out from it depends on this. */
+  version: number;
+  /** What is being moved with the pointer, in the history's words. */
+  carrying: string | null;
   tool: Tool;
   /** Selected objects, as indices into the scene. */
   selection: readonly number[];
@@ -69,6 +79,8 @@ const SWITCH: Partial<Record<number, keyof ObjectToggles>> = { [KIND.pad]: "pads
 type Gesture =
   | { type: "pan"; x: number; y: number }
   | { type: "press"; x: number; y: number; additive: boolean; touch: boolean }
+  /** Carried parts are put down when the button comes up. */
+  | { type: "carry" }
   | { type: "marquee"; from: [number, number]; to: [number, number]; startX: number; endX: number; additive: boolean }
   | { type: "pinch"; distance: number; x: number; y: number };
 
@@ -80,15 +92,19 @@ export interface PointerInput {
   /** Shift, Ctrl or Command: add to or remove from the selection. */
   additive: boolean;
   touch: boolean;
+  /** Ctrl or Command: carried parts leave the grid. */
+  free?: boolean;
 }
 
 export class StudioController {
-  readonly scene: Scene;
-  readonly index: SpatialIndex;
+  readonly live: LiveBoard;
+  readonly editor: Editor;
   state: StudioState;
   cursor: CursorInfo | null = null;
   /** Zoom relative to the fitted board. */
   zoomPct = 100;
+  /** A drag from where the pointer is now would move the selected parts. */
+  overMovable = false;
 
   private readonly listeners = new Set<() => void>();
   private readonly viewListeners = new Set<() => void>();
@@ -123,8 +139,8 @@ export class StudioController {
     /** Called when the person changes a setting, to remember it. */
     private readonly onPrefs: (prefs: StudioPrefs) => void = () => undefined,
   ) {
-    this.scene = board.scene;
-    this.index = new SpatialIndex(board.scene);
+    this.live = new LiveBoard(board);
+    this.editor = new Editor(this, this.live);
     this.heavyBoard = board.model.counts.tracks + board.model.counts.pads > HEAVY_PRIMITIVES;
     const front = board.model.layers.find((l) => l.kind === "copper" && l.side === "top") ?? board.model.layers.find((l) => l.kind === "copper");
     this.state = {
@@ -136,8 +152,19 @@ export class StudioController {
       show: { tracks: true, pads: true, vias: true, zones: true },
       activeLayer: front?.name ?? null,
       net: null,
+      editable: false,
+      version: 0,
+      carrying: null,
     };
     this.layerSetVisible = this.visibleSets();
+  }
+
+  /** The board as it is now, edits included. Always the same object, changed in place. */
+  get scene(): Scene {
+    return this.live.scene;
+  }
+  get index(): SpatialIndex {
+    return this.live.index;
   }
 
   // ---------------------------------------------------------------- subscriptions
@@ -232,28 +259,28 @@ export class StudioController {
     if (overlay) this.paintOverlay();
   };
 
+  private layerOptions(viewport: Viewport): LayerOptions {
+    const { visibleLayers, show, activeLayer } = this.state;
+    return { viewport, theme: this.theme, visibleLayers, show, activeLayer };
+  }
+
   private paintBase(): void {
     const canvas = this.base;
     const vp = this.vp;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !vp || !ctx) return;
     const { state: s, dpr } = this;
-    const dim = s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1;
-    drawBoard(ctx, this.board.model, {
-      viewport: vp,
+    drawBoard(ctx, this.live.model, {
+      ...this.layerOptions(vp),
       ...this.size,
       dpr,
-      theme: this.theme,
-      visibleLayers: s.visibleLayers,
-      show: s.show,
       selected: null,
       underlay: s.gridVisible ? (c) => this.drawGrid(c, vp) : undefined,
-      activeLayer: s.activeLayer,
-      dim,
+      dim: s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1,
       dimActive: s.net !== null,
     });
     drawNet(ctx, this.scene, this.netItems, vp, dpr, this.theme);
-    if (s.labels) drawLabels(ctx, { scene: this.scene, index: this.index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: this.drawn });
+    if (s.labels) drawLabels(ctx, { scene: this.scene, index: this.index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: this.inPlace });
     if (this.heavy) {
       const snap = this.snapshot?.canvas ?? document.createElement("canvas");
       snap.width = canvas.width;
@@ -284,7 +311,7 @@ export class StudioController {
     const ctx = this.picked?.getContext("2d");
     if (!ctx || !this.vp) return;
     const { selection } = this.state;
-    const items = moving && selection.length > HEAVY_SELECTION ? NOTHING : selection;
+    const items = this.editor.carrying || (moving && selection.length > HEAVY_SELECTION) ? NOTHING : selection;
     drawSelection(ctx, this.scene, items, this.selectionPads, { viewport: this.vp, dpr: this.dpr, theme: this.theme });
   }
 
@@ -293,14 +320,15 @@ export class StudioController {
     if (!ctx || !this.vp) return;
     const g = this.gesture;
     const c = this.cursor;
+    const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
+    const move = this.editor.carrying?.move;
+    if (move) drawCarried(ctx, move, frame, this.layerOptions(this.vp));
     drawPointer(ctx, this.scene, {
-      viewport: this.vp,
-      dpr: this.dpr,
-      theme: this.theme,
-      hover: g ? null : (c?.hover ?? null),
+      ...frame,
+      hover: g || move ? null : (c?.hover ?? null),
       marquee: g?.type === "marquee" ? { box: boxOf(g.from, g.to), enclosed: g.endX >= g.startX } : null,
-      crosshair: c && this.state.tool === "select" ? this.snapped(c.x, c.y) : null,
-    });
+      crosshair: move ? [move.lead.x, move.lead.y] : c && this.state.tool === "select" ? this.snapped(c.x, c.y) : null,
+    }, move !== undefined);
   }
 
   private drawGrid(ctx: CanvasRenderingContext2D, vp: Viewport): void {
@@ -395,6 +423,8 @@ export class StudioController {
     const key = SWITCH[this.scene.kind[i]!];
     return this.layerSetVisible[this.scene.layers[i]!]! && (!key || this.state.show[key]);
   };
+  /** Drawn, and not on its way to somewhere else. */
+  private inPlace = (i: number): boolean => this.drawn(i) && !this.live.isHidden(i);
   private pickable = (i: number): boolean => this.state.filter[KIND_NAMES[this.scene.kind[i]!]!] && this.drawn(i);
   private onActiveLayer = (i: number): boolean =>
     this.state.activeLayer !== null && this.scene.layerSets[this.scene.layers[i]!]!.includes(this.state.activeLayer);
@@ -413,7 +443,33 @@ export class StudioController {
   }
 
   private visibleNet(net: number | null): readonly number[] {
-    return net === null ? NOTHING : netObjects(this.scene, net).filter(this.drawn);
+    return net === null ? NOTHING : netObjects(this.scene, net).filter(this.inPlace);
+  }
+
+  /** The board was changed. What is gone is no longer selected, and what is worked out from the board is out of date. */
+  refresh(): void {
+    this.layerSetVisible = this.visibleSets();
+    this.netItems = this.visibleNet(this.state.net);
+    this.lastPick = null;
+    this.overMovable = false;
+    if (this.cursor) this.cursor = { ...this.cursor, hover: null };
+    this.state = { ...this.state, version: this.state.version + 1 };
+    this.invalidate("base");
+    this.select(this.state.selection.filter(this.drawn));
+  }
+
+  /** Parts were picked up or put down, or turned on their way: what is left out of the drawing is different now. */
+  carried(): void {
+    const { carrying } = this.editor;
+    this.netItems = this.visibleNet(this.state.net);
+    this.overMovable = false;
+    this.set({ carrying: carrying?.label ?? null, tool: carrying ? "select" : this.state.tool }, "base");
+  }
+
+  /** Whether the person may change this board. Anything half done is put back when they no longer may. */
+  setEditable(editable: boolean): void {
+    if (!editable) this.editor.cancel();
+    this.set({ editable }, null);
   }
 
   /** Everything selectable at a screen point, best first. */
@@ -441,7 +497,11 @@ export class StudioController {
       }
     }
     if (p.button === 1 || (p.button === 0 && (this.state.tool === "pan" || this.spaceHeld))) this.gesture = { type: "pan", x: p.x, y: p.y };
-    else if (p.button === 0) this.gesture = { type: "press", x: p.x, y: p.y, additive: p.additive, touch: p.touch };
+    else if (p.button === 0 && this.vp && this.editor.carrying) {
+      // A finger wasn't anywhere before it came down, so it takes hold of the parts from where it is.
+      if (p.touch) this.editor.regrip(...screenToWorld(this.vp, p.x, p.y));
+      this.gesture = { type: "carry" };
+    } else if (p.button === 0) this.gesture = { type: "press", x: p.x, y: p.y, additive: p.additive, touch: p.touch };
   }
 
   pointerMove(p: PointerInput): void {
@@ -457,10 +517,15 @@ export class StudioController {
       return;
     }
     if (g?.type === "press" && Math.hypot(p.x - g.x, p.y - g.y) >= CLICK_SLOP_PX) {
-      // One finger pans (there is no other way to pan on touch); a mouse drags out a selection box.
-      this.gesture = g.touch
-        ? { type: "pan", x: g.x, y: g.y }
-        : { type: "marquee", from: screenToWorld(this.vp, g.x, g.y), to: screenToWorld(this.vp, p.x, p.y), startX: g.x, endX: p.x, additive: g.additive };
+      // One finger pans (there is no other way to pan on touch). A mouse moves the parts that are selected, and
+      // drags out a selection box from anywhere else.
+      const from = screenToWorld(this.vp, g.x, g.y);
+      const under = g.touch || g.additive ? NOTHING : this.at(g.x, g.y);
+      if (g.touch) this.gesture = { type: "pan", x: g.x, y: g.y };
+      else if (this.editor.grabs(under)) {
+        this.gesture = { type: "carry" };
+        this.editor.pickUp({ x: from[0], y: from[1] }, under);
+      } else this.gesture = { type: "marquee", from, to: screenToWorld(this.vp, p.x, p.y), startX: g.x, endX: p.x, additive: g.additive };
     }
     if (this.gesture?.type === "pan") {
       const { x, y } = this.gesture;
@@ -470,8 +535,10 @@ export class StudioController {
       this.gesture = { ...this.gesture, to: screenToWorld(this.vp, p.x, p.y), endX: p.x };
     }
     const [x, y] = screenToWorld(this.vp, p.x, p.y);
-    const hover = this.gesture || p.touch || this.state.tool === "pan" ? null : (this.at(p.x, p.y)[0] ?? null);
-    this.setCursor({ x, y, hover });
+    if (!p.touch || this.gesture?.type === "carry") this.editor.carryTo(x, y, p.free);
+    const under = this.gesture || p.touch || this.state.tool === "pan" || this.editor.carrying ? NOTHING : this.at(p.x, p.y);
+    this.overMovable = this.editor.grabs(under);
+    this.setCursor({ x, y, hover: under[0] ?? null });
   }
 
   pointerUp(p: PointerInput): void {
@@ -479,6 +546,7 @@ export class StudioController {
     const g = this.gesture;
     this.gesture = null;
     if (g?.type === "press") this.click(g.x, g.y, g.additive);
+    else if (g?.type === "carry") this.editor.drop();
     else if (g?.type === "marquee") {
       const found = objectsIn(this.scene, this.index, boxOf(g.from, g.to), g.endX >= g.startX, this.pickable);
       this.select(g.additive ? [...new Set([...this.state.selection, ...found])] : found);
@@ -497,11 +565,24 @@ export class StudioController {
   pointerCancel(): void {
     this.touches.clear();
     this.gesture = null;
+    this.editor.cancel();
     this.invalidate("overlay");
   }
 
+  /**
+   * Whether the object menu may open. While parts are being carried a right click puts them back instead, and a
+   * long press is a finger that is about to move them.
+   */
+  opensMenu(): boolean {
+    if (!this.editor.carrying) return true;
+    if (!this.gesture) this.editor.cancel();
+    return false;
+  }
+
   pointerLeave(): void {
-    if (!this.gesture) this.setCursor(null);
+    if (this.gesture) return;
+    this.overMovable = false;
+    this.setCursor(null);
   }
 
   holdSpace(held: boolean): void {
@@ -586,9 +667,12 @@ export class StudioController {
     return i !== undefined && more === undefined && this.scene.net[i]! >= 0 ? this.scene.net[i]! : null;
   }
 
-  /** Escape: cancels the gesture, then the selection, then the net highlight. */
+  /** Escape: puts back what is being carried, then cancels the gesture, the selection and the net highlight. */
   escape(): void {
-    if (this.gesture) {
+    if (this.editor.carrying) {
+      this.gesture = null;
+      this.editor.cancel();
+    } else if (this.gesture) {
       this.gesture = null;
       this.invalidate("overlay");
     } else if (this.state.selection.length) this.select([]);
@@ -665,9 +749,9 @@ export class StudioController {
 
   setPrefs(p: Partial<StudioPrefs>): void {
     // Units and snapping only change what is written next to the pointer.
-    this.set(p, Object.keys(p).every((k) => k === "units" || k === "snapToGrid") ? "overlay" : "base");
-    const { units, grid, gridVisible, snapToGrid, labels, dimInactive } = this.state;
-    this.onPrefs({ units, grid, gridVisible, snapToGrid, labels, dimInactive });
+    this.set(p, Object.keys(p).every((k) => k === "units" || k === "snapToGrid" || k === "follow") ? "overlay" : "base");
+    const { units, grid, gridVisible, snapToGrid, labels, dimInactive, follow } = this.state;
+    this.onPrefs({ units, grid, gridVisible, snapToGrid, labels, dimInactive, follow });
   }
 
   stepGrid(direction: 1 | -1): void {

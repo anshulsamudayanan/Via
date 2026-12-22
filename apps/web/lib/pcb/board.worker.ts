@@ -9,7 +9,7 @@ import type { PCBDesign } from "@via/types";
 
 import type { FromWorker, ToWorker } from "./board-protocol";
 import { boardInfo, sourceObject } from "@/lib/studio/board-info";
-import { buildScene, sceneTransfer } from "@/lib/studio/scene";
+import { buildScene, sceneTransfer, studioModel } from "@/lib/studio/scene";
 
 import { netGeometry } from "./overlay";
 import { buildRenderModel } from "./render-model";
@@ -44,7 +44,7 @@ self.onmessage = async (e: MessageEvent<ToWorker>) => {
       return;
     }
     design = (await resp.json()) as PCBDesign;
-    const model = buildRenderModel(design);
+    const model = msg.studio ? studioModel(design) : buildRenderModel(design);
     const studio = msg.studio ? { scene: buildScene(design, model), info: boardInfo(design) } : undefined;
     post({ type: "loaded", model, stats: design.stats, durationMs: performance.now() - started, studio }, studio ? sceneTransfer(studio.scene) : []);
   } catch {

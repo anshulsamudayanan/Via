@@ -68,19 +68,19 @@ function side(model: RenderModel, which: "top" | "bottom"): string {
     out += strokes(l.tracks, `stroke:${copperColor};stroke-linecap:round;stroke-linejoin:round;opacity:.9`);
   }
   for (const l of byKind("copper")) {
-    out += polygons(l.padPolygons, `fill:${C.pad}`);
-    out += circles(l.padCircles, `fill:${C.pad}`);
+    out += polygons(l.parts.padPolygons, `fill:${C.pad}`);
+    out += circles(l.parts.padCircles, `fill:${C.pad}`);
   }
   out += circles(model.vias, `fill:${C.via}`);
   out += circles(model.holes.circles, `fill:${C.substrate}`);
   out += polygons(model.holes.polygons, `fill:${C.substrate}`);
-  for (const l of byKind("silkscreen")) {
-    out += strokes(l.strokes, `stroke:${C.silk};opacity:.55;stroke-linecap:round`);
-    out += polygons(l.fills, `fill:${C.silk};opacity:.55`);
-    out += circles(l.circles, `fill:${C.silk};stroke:${C.silk};opacity:.55`);
+  for (const d of byKind("silkscreen").flatMap((l) => [l.drawings, l.parts])) {
+    out += strokes(d.strokes, `stroke:${C.silk};opacity:.55;stroke-linecap:round`);
+    out += polygons(d.fills, `fill:${C.silk};opacity:.55`);
+    out += circles(d.circles, `fill:${C.silk};stroke:${C.silk};opacity:.55`);
   }
-  for (const l of byKind("edge")) {
-    out += strokes(l.strokes, `stroke:${C.substrateEdge}`) + circles(l.circles, `stroke:${C.substrateEdge};fill:none`);
+  for (const d of byKind("edge").flatMap((l) => [l.drawings, l.parts])) {
+    out += strokes(d.strokes, `stroke:${C.substrateEdge}`) + circles(d.circles, `stroke:${C.substrateEdge};fill:none`);
   }
   return out;
 }

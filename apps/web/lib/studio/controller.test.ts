@@ -1,29 +1,20 @@
 import type { PCBDesign } from "@via/types";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { StudioBoard } from "@/lib/pcb/board-loader";
-import { buildRenderModel } from "@/lib/pcb/render-model";
 import { drawBoard } from "@/lib/pcb/renderer";
 import { worldToScreen } from "@/lib/pcb/viewport";
 import fixture from "@/test/fixtures/reference-board.json";
+import { openBoard } from "@/test/studio-board";
 
-import { boardInfo, sourceObject } from "./board-info";
 import { type PointerInput, StudioController } from "./controller";
 import { boardMessages } from "./messages";
 import { drawSelection } from "./overlay";
 import { DEFAULT_PREFS, loadPanels, loadPrefs, savePanels, savePrefs } from "./preferences";
-import { buildScene, KIND_NAMES } from "./scene";
+import { KIND_NAMES } from "./scene";
 
 // Positions by hand from via_reference_v8.kicad_pcb: see the note in studio-core.test.ts.
 const design = fixture as unknown as PCBDesign;
-function studioBoard(d: PCBDesign = design): StudioBoard {
-  const model = buildRenderModel(d);
-  return {
-    model, stats: d.stats, scene: buildScene(d, model), info: boardInfo(d), dispose: () => undefined,
-    nets: async () => ({ polylines: [], circles: [] }) as never,
-    object: async (kind, i) => sourceObject(d, kind, i),
-  };
-}
+const studioBoard = (d = design) => openBoard(d);
 
 let c: StudioController;
 const names = () => c.state.selection.map((i) => `${KIND_NAMES[c.scene.kind[i]!]}:${c.scene.labels[i]}`);
@@ -272,6 +263,246 @@ describe("moving around", () => {
     expect(c.state.activeLayer).toBe("B.Cu");
     c.cycleCopper();
     expect(c.state.activeLayer).toBe("F.Cu");
+  });
+});
+
+describe("editing", () => {
+  const part = (name: string) => {
+    const { position: p, rotation, side } = c.live.part(find(`component:${name}`)).source;
+    return [p.x, p.y, rotation, side];
+  };
+  const steps = () => c.editor.history.transactions.map((t) => t.label);
+  const says = vi.fn();
+  beforeEach(() => {
+    says.mockReset();
+    c.setEditable(true);
+    c.editor.notify = says;
+  });
+
+  it("drags a selected part over the grid, with its tracks, and undoes it as one step", () => {
+    click(110, 110);
+    drag([110.1, 110.1], [112.4, 109.2]); // 2.3 right, 0.9 up: (112.3, 109.1), nearest 0.5 grid point (112.5, 109)
+    expect(part("R1")).toEqual([112.5, 109, 0, "top"]);
+    expect(names()).toEqual(["component:R1"]);
+    const c1 = c.live.find("a1f0b6a4-0000-4000-8000-0000000000c1")!;
+    expect([...c.scene.geom.subarray(c.scene.geomStart[c1], c.scene.geomStart[c1]! + 4)]).toEqual([111.675, 109, 109.175, 105]);
+    expect(steps()).toEqual(["Move R1"]);
+    c.editor.undo();
+    expect(part("R1")).toEqual([110, 110, 0, "top"]);
+    c.editor.redo();
+    expect(part("R1")).toEqual([112.5, 109, 0, "top"]);
+  });
+
+  it("only drags what is selected; anywhere else a drag is a selection box", () => {
+    drag([110, 110], [113, 113]);
+    expect(part("R1")).toEqual([110, 110, 0, "top"]);
+    click(110, 110);
+    drag([110, 110], [114, 114], { additive: true });
+    c.setEditable(false);
+    drag([110, 110], [114, 114]);
+    expect([part("R1"), steps()]).toEqual([[110, 110, 0, "top"], []]);
+    // And says so with the mouse pointer.
+    click(110, 110);
+    c.pointerMove(at(110, 110));
+    expect(c.overMovable).toBe(false);
+    c.setEditable(true);
+    c.pointerMove(at(110, 110));
+    expect(c.overMovable).toBe(true);
+    c.pointerMove(at(130, 122));
+    expect(c.overMovable).toBe(false);
+  });
+
+  it("leaves the grid while Ctrl is held, or when snapping is off", () => {
+    click(110, 110);
+    drag([110, 110], [111.23, 110.07], { free: true });
+    expect(part("R1").slice(0, 2)).toEqual([expect.closeTo(111.23, 6), expect.closeTo(110.07, 6)]);
+    c.setPrefs({ snapToGrid: false });
+    c.editor.undo();
+    drag([110, 110], [111.23, 110.07]);
+    expect(part("R1").slice(0, 2)).toEqual([expect.closeTo(111.23, 6), expect.closeTo(110.07, 6)]);
+  });
+
+  it("keeps the part under the pointer on the grid, and the rest of the group where it is relative to it", () => {
+    c.editor.moveTo(find("component:R1"), { x: 110.2 });
+    c.select([find("component:R1"), find("component:J1")]);
+    drag([140, 116], [141.2, 116]);
+    expect([part("R1")[0], part("J1")[0]]).toEqual([111.2, 141]);
+  });
+
+  it("picks parts up with a key, turns and flips them on the way, and puts them down with a click", () => {
+    click(110, 110);
+    c.pointerMove(at(110.4, 110.1));
+    c.editor.pickUp();
+    expect(c.state.carrying).toBe("Move R1");
+    c.pointerMove(at(115.4, 112.1));
+    c.editor.rotate(90);
+    c.editor.flip();
+    expect(steps()).toEqual([]); // nothing has happened yet
+    click(115.4, 112.1);
+    // Turned to 90 and then mirrored left to right: 180 - 90.
+    expect([part("R1"), steps(), c.state.carrying]).toEqual([[115, 112, 90, "bottom"], ["Move R1"], null]);
+    // The view shows the side it is on now.
+    c.applyPreset("front");
+    c.select([]);
+    c.editor.goTo(0);
+    click(110, 110);
+    c.editor.flip();
+    expect([names(), c.state.visibleLayers.has("B.Cu")]).toEqual([["component:R1"], true]);
+  });
+
+  it("puts everything back on Escape, on a right click and when the browser takes the pointer away", () => {
+    for (const stop of [() => c.escape(), () => expect(c.opensMenu()).toBe(false), () => c.pointerCancel()]) {
+      click(110, 110);
+      c.editor.pickUp();
+      c.pointerMove(at(120, 120));
+      expect(c.live.isHidden(find("component:R1"))).toBe(true);
+      stop();
+      expect([part("R1"), c.state.carrying, c.live.isHidden(find("component:R1")), steps()]).toEqual([[110, 110, 0, "top"], null, false, []]);
+      c.select([]);
+    }
+    expect(c.opensMenu()).toBe(true);
+  });
+
+  it("moves picked-up parts by as much as a finger moves, wherever it comes down", () => {
+    const touch = (x: number, y: number) => at(x, y, { touch: true });
+    click(110, 110, { touch: true });
+    c.pointerLeave();
+    c.editor.pickUp();
+    c.pointerDown(touch(130, 120));
+    c.pointerMove(touch(133.1, 120));
+    expect(c.opensMenu()).toBe(false); // a long press doesn't get in the way
+    c.pointerUp(touch(133.1, 120));
+    expect(part("R1")).toEqual([113, 110, 0, "top"]);
+    // Without picking up first, a finger pans.
+    const { tx } = c.viewport!;
+    c.pointerDown(touch(113, 110));
+    c.pointerMove(touch(115, 110));
+    c.pointerUp(touch(115, 110));
+    expect([part("R1")[0], c.viewport!.tx > tx]).toEqual([113, true]);
+  });
+
+  it("nudges by grid steps, and quick ones are one step to undo", () => {
+    vi.useFakeTimers();
+    click(110, 110);
+    expect(c.editor.nudge(1, 0)).toBe(true);
+    vi.advanceTimersByTime(300);
+    c.editor.nudge(1, 0);
+    c.editor.nudge(0, -1);
+    expect([part("R1"), steps()]).toEqual([[111, 109.5, 0, "top"], ["Move R1"]]);
+    vi.advanceTimersByTime(3000);
+    c.editor.nudge(1, 0);
+    c.editor.rotate(90);
+    c.editor.nudge(1, 0); // not part of what came before the turn
+    expect([part("R1"), steps()]).toEqual([[112, 109.5, 90, "top"], ["Move R1", "Move R1", "Rotate R1", "Move R1"]]);
+    c.editor.goTo(1);
+    expect(part("R1")).toEqual([111, 109.5, 0, "top"]);
+    c.editor.goTo(0);
+    expect(part("R1")).toEqual([110, 110, 0, "top"]);
+    c.select([]);
+    expect(c.editor.nudge(1, 0)).toBe(false); // the arrow keys move the view then
+    vi.useRealTimers();
+  });
+
+  it("refuses to move or delete locked parts, and says why", () => {
+    const r1 = find("component:R1");
+    c.editor.edit(r1, { locked: true }, "locked");
+    c.select([r1]);
+    c.editor.pickUp();
+    c.editor.rotate(90);
+    c.editor.remove();
+    c.editor.nudge(1, 0);
+    drag([110, 110], [115, 115]);
+    expect([part("R1"), steps()]).toEqual([[110, 110, 0, "top"], ["Edit R1: locked"]]);
+    expect(says).toHaveBeenCalledTimes(4);
+    expect(says).toHaveBeenLastCalledWith("R1 is locked. Unlock it in its properties first.");
+  });
+
+  it("deletes parts, and brings them back as they were", () => {
+    const r1 = find("component:R1");
+    c.highlightNet(c.scene.nets.findIndex((n) => n.name === "SIG"));
+    c.select([r1, find("pad:R1.2"), find("via:SIG")]);
+    c.editor.remove();
+    expect([names(), steps()]).toEqual([["via:SIG"], ["Delete R1"]]);
+    click(110, 110);
+    expect(names()).toEqual([]);
+    c.selectAll();
+    expect(c.state.selection).not.toContain(r1);
+    expect(c.live.components().map((p) => p.reference)).toEqual(["C1", "J1", "H1"]);
+    c.editor.undo();
+    click(110, 110);
+    expect(c.state.selection).toEqual([r1]);
+  });
+
+  it("duplicates the selection and places another footprint, both held by the pointer", () => {
+    click(110, 110);
+    c.pointerMove(at(110, 110));
+    c.editor.duplicate();
+    c.pointerMove(at(110, 120));
+    click(110, 120);
+    expect([part("R2"), names(), steps()]).toEqual([[110, 120, 0, "top"], ["component:R2"], ["Add R2"]]);
+    c.editor.place("Resistor_SMD:R_0603_1608Metric");
+    c.pointerMove(at(125, 105));
+    click(125, 105);
+    expect([part("R3"), c.live.part(find("component:R3")).source.pads.map((p) => p.net)]).toEqual([[125, 105, 0, "top"], [null, null]]);
+    c.editor.goTo(0);
+    expect(c.live.components()).toHaveLength(4);
+    expect(() => find("component:R3")).not.toThrow(); // it keeps its place, in case it comes back
+    c.editor.goTo(2);
+    expect([part("R2")[1], part("R3")[0]]).toEqual([120, 125]);
+  });
+
+  it("drops what was undone when something else is done", () => {
+    click(110, 110);
+    c.editor.nudge(1, 0);
+    c.editor.rotate(90);
+    c.editor.undo();
+    c.editor.flip();
+    expect([part("R1"), steps()]).toEqual([[110.5, 110, 180, "bottom"], ["Move R1", "Flip R1"]]);
+    c.editor.redo();
+    expect(steps()).toHaveLength(2);
+  });
+
+  it("connects pads that share a number together, and leaves pads without copper alone", () => {
+    const d = structuredClone(design);
+    const r1 = d.components[0]!;
+    r1.pads.push({ ...r1.pads[0]!, position: { x: 110, y: 111 } }, { ...r1.pads[0]!, layers: ["F.Paste"] });
+    c = new StudioController(studioBoard(d), { ...DEFAULT_PREFS });
+    c.setEditable(true);
+    c.editor.connect(find("component:R1") + 1, "GND");
+    expect(c.live.part(find("component:R1")).source.pads.map((p) => p.net)).toEqual(["GND", "SIG", "GND", "VCC"]);
+    expect(steps()).toEqual(["Edit R1: net of pad 1"]);
+    c.editor.connect(find("component:R1") + 1, "GND");
+    expect(steps()).toHaveLength(1);
+  });
+
+  it("draws what is being carried on top, and leaves it out of the board", () => {
+    const texts: Record<string, string[]> = { base: [], over: [] };
+    const canvas = (on: string) => {
+      const ctx = new Proxy({ canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
+        get: (t, k: string) => (k in t ? t[k] : (text: string) => void (k === "fillText" && texts[on]!.push(text))),
+        set: (t, k: string, v) => ((t[k] = v), true),
+      });
+      return { width: 0, height: 0, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    };
+    let paint: (() => void) | null = null;
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((fn) => ((paint = () => fn(0)), 1));
+    const labels = () => {
+      texts.base = [];
+      texts.over = [];
+      paint!();
+      return [texts.base.filter((t) => t.startsWith("R")), texts.over];
+    };
+    const detach = c.attach(canvas("base"), canvas("picked"), canvas("over"));
+    c.resize(1000, 600, 1);
+    click(110, 110);
+    c.redraw();
+    expect(labels()).toEqual([["R1"], []]);
+    c.editor.pickUp();
+    expect(labels()).toEqual([[], ["R1"]]);
+    c.editor.cancel();
+    expect(labels()).toEqual([["R1"], []]);
+    detach();
+    frame.mockRestore();
   });
 });
 

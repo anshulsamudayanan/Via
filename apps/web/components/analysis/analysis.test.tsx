@@ -89,7 +89,7 @@ describe("AnalysisPanel", () => {
 function changeSet(overrides: Partial<ChangeSet> = {}): ChangeSet {
   return {
     id: "cs1", design_id: "d1", base_revision_id: "r1", result_revision_id: null, export_run_id: null, title: "Shrink outline", status: "draft",
-    result: {}, error_code: null, error_message: null, created_at: "2026-11-26T10:00:00Z", applied_at: null, rolled_back_at: null,
+    result: {}, error_code: null, error_message: null, created_at: "2026-11-26T10:00:00Z", applied_at: null, rolled_back_at: null, change_count: 1,
     changes: [{
       id: "ch1", ordinal: 0, kind: "set_outline_rect", target: { kind: "outline", id: "outline" }, before: { min_x: 0, min_y: 0, max_x: 40, max_y: 30 },
       after: { min_x: 0, min_y: 0, max_x: 20, max_y: 10 }, reason: "fit", source: "via_optimize", origin_candidate_id: "c1", status: "proposed", status_reason: null,

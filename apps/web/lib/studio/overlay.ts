@@ -5,8 +5,11 @@
 
 import type { Bounds } from "@/lib/pcb/geometry";
 import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
+import { drawLayers, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
 
+import type { Carry } from "./carry";
+import { drawText } from "./labels";
 import { KIND, SHAPE, type Scene } from "./scene";
 
 /** Shapes of a group of objects, traced once and replayed every frame. */
@@ -95,9 +98,9 @@ export interface PointerState extends Frame {
 }
 
 /** Clears the canvas and switches it to board millimetres. Returns the size of one screen pixel in mm. */
-function begin(ctx: CanvasRenderingContext2D, { viewport: vp, dpr }: Frame): number {
+function begin(ctx: CanvasRenderingContext2D, { viewport: vp, dpr }: Frame, keep = false): number {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  if (!keep) ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
   ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty);
   return 1 / vp.scale;
 }
@@ -153,8 +156,34 @@ export function drawSelection(ctx: CanvasRenderingContext2D, s: Scene, items: re
   }
 }
 
-export function drawPointer(ctx: CanvasRenderingContext2D, s: Scene, o: PointerState): void {
-  const px = begin(ctx, o);
+/** Parts being carried, as they will look on the board, with the tracks that follow them. */
+export function drawCarried(ctx: CanvasRenderingContext2D, move: Carry, frame: Frame, options: LayerOptions): void {
+  const px = begin(ctx, frame);
+  const colors = VIEWER_COLORS[frame.theme];
+  const copper = move.copper();
+  if (copper) drawLayers(ctx, copper, options);
+  const { drawing, boxes } = move.parts();
+  ctx.translate(move.shift.x, move.shift.y);
+  drawLayers(ctx, drawing, options);
+  ctx.strokeStyle = colors.selection;
+  ctx.fillStyle = colors.selectionFill;
+  ctx.lineWidth = 1.5 * px;
+  for (const { bbox: b } of boxes) {
+    ctx.fillRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+    ctx.strokeRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+  }
+  const { scale, tx, ty } = frame.viewport;
+  drawText(ctx, frame, (text) => {
+    for (const { bbox: b, source } of boxes) {
+      const size = Math.max(b.maxX - b.minX, b.maxY - b.minY) * scale;
+      text(source.reference, ((b.minX + b.maxX) / 2 + move.shift.x) * scale + tx, ((b.minY + b.maxY) / 2 + move.shift.y) * scale + ty, Math.round(Math.min(Math.max(size * 0.18, 10), 16)));
+    }
+  });
+}
+
+/** `keep`: draws over what is on the canvas already. */
+export function drawPointer(ctx: CanvasRenderingContext2D, s: Scene, o: PointerState, keep = false): void {
+  const px = begin(ctx, o, keep);
   const colors = VIEWER_COLORS[o.theme];
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
