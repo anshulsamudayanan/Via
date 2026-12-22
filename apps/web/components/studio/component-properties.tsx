@@ -135,7 +135,7 @@ export function PadProperties({ index }: { index: number }) {
   const c = live.part(component).source;
   const pad = c.pads[scene.source[index]!]!;
   const connects = takesNet(pad, (l) => live.kindOf(l) === "copper");
-  const same = c.pads.filter((p) => p.number === pad.number).length;
+  const same = editor.pin(index).length;
   return (
     <fieldset disabled={editable && !state.editable} className="contents">
       <dl className="py-1">

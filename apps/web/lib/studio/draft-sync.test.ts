@@ -230,17 +230,18 @@ describe("saving", () => {
   });
 
   it("points to the newest revision when there is one", async () => {
-    // Somebody else has made it: the edits stay, but can't be saved over it.
-    server.current = false;
+    // Somebody else has made it meanwhile: the edits stay, but can't be saved over it.
     to(111);
+    await pass(600);
+    server.current = false;
     void sync.save();
     await pass(1000);
     expect(sync.state).toMatchObject({ store: "stored", saving: false, failure: { outdated: true } });
-    // Another tab has made it from this draft, so there is nothing left to add to.
+    // Another tab has made it from this draft, or there was none yet: it is too late to begin one.
     Object.assign(server, { version: null, transactions: [], cursor: 0 });
     to(112);
     await pass(600);
-    expect(sync.state).toMatchObject({ store: "outdated", problem: expect.stringContaining("saved from another tab") });
+    expect(sync.state).toMatchObject({ store: "outdated", problem: expect.stringContaining("a newer revision") });
     const sent = server.requests.length;
     to(113);
     await pass(60_000);

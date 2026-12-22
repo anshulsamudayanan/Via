@@ -4,6 +4,7 @@ import { vi } from "vitest";
 
 const down = new ApiError(0, "network_error", "Could not reach the VIA API.");
 const outdated = new ApiError(409, "base_not_current", "The design has a newer revision than the one you edited.");
+const conflict = new ApiError(409, "draft_conflict", "This board has been edited in another tab or window.");
 
 /** Follows the rules of via_api/services/drafts.py, so a request that VIA would refuse fails here too. */
 export class DraftServer {
@@ -20,8 +21,6 @@ export class DraftServer {
   saved = vi.fn();
   discarded = 0;
 
-  private stale = () => (this.version === null && !this.current ? outdated : new ApiError(409, "draft_conflict", "This board has been edited in another tab or window."));
-
   readonly drafts = {
     get: async (): Promise<DesignDraft> => ({
       version: this.version, cursor: this.cursor, save: this.lastSave, others: [],
@@ -33,7 +32,8 @@ export class DraftServer {
       if (trouble === "before") throw down;
       if (trouble instanceof ApiError) throw trouble;
       if (body.next_version !== this.version) {
-        if (body.version !== this.version) throw this.stale();
+        if (this.version === null && !this.current) throw outdated;
+        if (body.version !== this.version) throw conflict;
         if (body.keep > this.transactions.length || body.cursor > body.keep + body.append.length || body.append.length > 500) throw new ApiError(422, "invalid_draft", "The edit history doesn't add up.");
         this.transactions = [...this.transactions.slice(0, body.keep), ...body.append];
         this.cursor = body.cursor;
@@ -47,8 +47,8 @@ export class DraftServer {
     },
     save: async (_design: string, body: { version: string | null }) => {
       this.saved(body);
-      if (this.version === null || body.version !== this.version) throw this.stale();
       if (!this.current) throw outdated;
+      if (this.version === null || body.version !== this.version) throw conflict;
       return { id: "cs1" };
     },
   };

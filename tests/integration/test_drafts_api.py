@@ -173,8 +173,10 @@ def test_saving_makes_the_next_revision_and_clears_the_draft(client, setup, db):
     empty = {"version": None, "cursor": 0, "transactions": [], "save": None, "others": []}
     assert studio.get() == studio.get(cs["result_revision_id"]) == empty
     assert db.scalar(select(func.count()).select_from(DesignDraft)) == 0
-    # A tab that still shows the old revision is told that there is a newer one, whatever it tries.
-    for resp in (studio.send(7, ("Move R2", [edit(parts["R2"], x=1)])), studio.save()):
+    # A tab that still shows the old revision is told that there is a newer one, whatever it tries, and at its
+    # first edit when it had none yet: they could never be saved.
+    late = ("Move R2", [edit(parts["R2"], x=1)])
+    for resp in (studio.send(7, late), studio.save(), Studio(client, design["id"], studio.revision_id).send(0, late)):
         assert (resp.status_code, resp.json()["error"]["code"]) == (409, "base_not_current")
 
 
@@ -245,6 +247,7 @@ def test_edits_to_an_older_revision_are_kept_but_not_saved_over_a_newer_one(clie
     current = client.get(f"/api/v1/designs/{design['id']}").json()["current_revision"]["id"]
     (other,) = studio.get(current)["others"]
     assert (other["revision_id"], other["revision_number"], other["edits"]) == (studio.revision_id, 1, 1)
+    assert studio.send(1, ("Move R1", [edit(parts["R1"], x=7)])).status_code == 200  # what was begun in time goes on
     # After a rollback the draft's revision is current again, and the edits can be saved.
     client.post(f"/api/v1/change-sets/{cs['id']}/rollback")
     assert studio.save().status_code == 202

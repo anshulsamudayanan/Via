@@ -294,13 +294,21 @@ export class Editor {
     if (this.enabled) this.commit(`Edit ${this.live.scene.labels[i] || "a part"}: ${what}`, [{ kind: "edit_component", target: this.live.target(i), after }]);
   }
 
-  /** Connects a pad to a net, or to nothing. Pads that share its number are the same pin, so they go with it. */
-  connect(pad: number, net: string | null): void {
+  /** The pads that are one pin with this one, by their place in the footprint: those that share its number, if it has one. */
+  pin(pad: number): number[] {
     const { scene, kindOf } = this.live;
-    const part = scene.parent[pad]!;
+    const own = scene.source[pad]!;
+    const { pads } = this.live.part(scene.parent[pad]!).source;
+    const { number } = pads[own]!;
+    return pads.flatMap((p, k) => ((k === own || (number && p.number === number)) && takesNet(p, (l) => kindOf(l) === "copper") ? [k] : []));
+  }
+
+  /** Connects a pin to a net, or to nothing. */
+  connect(pad: number, net: string | null): void {
+    const part = this.live.scene.parent[pad]!;
     const { pads } = this.live.part(part).source;
-    const { number } = pads[scene.source[pad]!]!;
-    const same = pads.flatMap((p, k) => (p.number === number && p.net !== net && takesNet(p, (l) => kindOf(l) === "copper") ? [[String(k), net] as const] : []));
-    if (same.length) this.edit(part, { pad_nets: Object.fromEntries(same) }, `net of pad ${number || "without a number"}`);
+    const pin = this.pin(pad);
+    const change = pin.filter((k) => pads[k]!.net !== net);
+    if (change.length) this.edit(part, { pad_nets: Object.fromEntries(change.map((k) => [String(k), net])) }, `net of pad ${pads[pin[0]!]!.number || "without a number"}`);
   }
 }

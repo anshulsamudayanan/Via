@@ -538,6 +538,16 @@ describe("editing", () => {
     expect(steps()).toHaveLength(1);
   });
 
+  it("connects a pad without a number alone: two of those aren't one pin", () => {
+    const d = structuredClone(design);
+    d.components[0]!.pads.forEach((p) => Object.assign(p, { number: "", net: null }));
+    c = new StudioController(studioBoard(d), { ...DEFAULT_PREFS });
+    c.setEditable(true);
+    c.editor.connect(find("component:R1") + 2, "GND");
+    expect(c.live.part(find("component:R1")).source.pads.map((p) => p.net)).toEqual([null, "GND"]);
+    expect(steps()).toEqual(["Edit R1: net of pad without a number"]);
+  });
+
   it("draws what is being carried on top, and leaves it out of the board", () => {
     const texts: Record<string, string[]> = { base: [], over: [] };
     const canvas = (on: string) => {

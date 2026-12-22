@@ -218,7 +218,7 @@ describe("editing in Studio", () => {
   };
   const names = (list: string) => within(screen.getByRole("list", { name: list })).getAllByRole("listitem").map((l) => l.textContent);
   /** The connection changes and other work left for after an edit. */
-  const settled = () => waitFor(() => expect(server.requests.length).toBeGreaterThan(0), { timeout: 3000 });
+  const settled = () => screen.findByText("Edits kept on VIA", undefined, { timeout: 5000 });
 
   it("moves a part by its coordinates, in any unit, and can undo it", async () => {
     await open(editing());

@@ -18,8 +18,8 @@ import type { Edit, Transaction } from "./edits";
 export interface SyncState {
   /**
    * Where the edits are. `stored`: with the server. `sending`: on their way, or about to be. `waiting`: in this tab only, trying
-   * again. `conflict`: another tab has edited this board too. `outdated`: another tab has saved it. `stopped`: the
-   * server doesn't take them.
+   * again. `conflict`: another tab has edited this board too. `outdated`: there is a newer revision, and edits to this
+   * one lead nowhere. `stopped`: the server doesn't take them.
    */
   store: "stored" | "sending" | "waiting" | "conflict" | "outdated" | "stopped";
   /** What is wrong, until it is over. */
@@ -198,7 +198,7 @@ export class DraftSync {
   private stop(err: unknown): void {
     const code = err instanceof ApiError && err.code;
     if (code === CONFLICT) this.set({ store: "conflict", problem: "This board has been edited in another tab or window too. Which edits should count?" });
-    else if (code === OUTDATED) this.set({ store: "outdated", problem: "This board has been saved from another tab or window. What you do here can't be stored any more." });
+    else if (code === OUTDATED) this.set({ store: "outdated", problem: "This board has a newer revision by now. Edits to this one can't be stored any more." });
     else this.set({ store: "stopped", problem: errorMessage(err, "VIA couldn't store your edits.") });
   }
 
