@@ -157,20 +157,26 @@ def get_check(
     before = {f.fingerprint: f for f in _stored(db, base)} if base is not None else {}
     found = {f["fingerprint"] for f in answer["findings"]}
     decided = analysis_svc.decisions(db, design.id, found)
+    # Only what both have looked for can be new or solved: KiCad may have been there for one of them only.
+    ran_before, ran_now = _ran(base.checks if base is not None else []), _ran(answer["checks"])
     findings = []
     for f in answer["findings"]:
-        decision = decided.get(f["fingerprint"])
+        known, decision = before.get(f["fingerprint"]), decided.get(f["fingerprint"])
         findings.append(BoardFinding(
-            **f, id=jobs.finding_id(f["fingerprint"]), stored=False,
+            **f, id=jobs.finding_id(f["fingerprint"]), stored_id=known.stored_id if known else None,
             status=decision.status if decision else FindingStatus.OPEN,
             status_reason=decision.status_reason if decision else None,
-            new=f["fingerprint"] not in before if base is not None else None,
+            new=known is None if f["check_id"] in ran_before else None,
         ))  # fmt: skip
     return BoardCheckOut(
         status="done", findings=findings, checks=[CheckRunOut(**c) for c in answer["checks"]], zones=answer["zones"],
         compared_with=ComparedWith(run_id=base.id, revision_number=revision.revision_number, finished_at=base.finished_at) if base else None,
-        resolved=[f for fp, f in before.items() if fp not in found],
+        resolved=[f for fp, f in before.items() if fp not in found and f.check_id in ran_now],
     )  # fmt: skip
+
+
+def _ran(checks: list[dict[str, Any]]) -> set[str]:
+    return {c["check_id"] for c in checks if c["status"] == "ok"}
 
 
 def _answer(queue: Queue, job_id: str) -> dict[str, Any]:
@@ -200,8 +206,8 @@ def _stored(db: DB, run: AnalysisRun) -> list[BoardFinding]:
     for e in db.scalars(select(FindingEvidence).join(AnalysisFinding, AnalysisFinding.id == FindingEvidence.finding_id)
                         .where(of_run).order_by(FindingEvidence.ordinal)):  # fmt: skip
         evidence.setdefault(e.finding_id, []).append(EvidenceOut.model_validate(e))
-    same = BoardFinding.model_fields.keys() - {"stored", "evidence", "new"}
-    return [BoardFinding(**{k: getattr(f, k) for k in same}, stored=True, evidence=evidence.get(f.id, []), new=None)
+    same = BoardFinding.model_fields.keys() - {"stored_id", "evidence", "new"}
+    return [BoardFinding(**{k: getattr(f, k) for k in same}, stored_id=f.id, evidence=evidence.get(f.id, []), new=None)
             for f in rows]  # fmt: skip
 
 

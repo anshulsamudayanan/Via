@@ -89,7 +89,7 @@ def test_the_board_is_checked_as_it_is_with_the_unsaved_edits(client, setup, set
     assert set(gone) == {"A", "GND", "VCC"} and gone["A"]["components"] == ["R1", "R2"]
     assert gone["A"]["evidence"] and gone["A"]["region"]["bbox"]["max_x"] < 17
     # Nothing was compared or stored: the revision itself was never analysed.
-    assert made["compared_with"] is None and {(f["new"], f["stored"]) for f in made["findings"]} == {(None, False)}
+    assert made["compared_with"] is None and {(f["new"], f["stored_id"]) for f in made["findings"]} == {(None, None)}
     assert client.get(f"/api/v1/designs/{studio.url.split('/')[4]}/analysis-runs").json()["total"] == 0
 
 
@@ -107,13 +107,13 @@ def test_the_zones_are_filled_before_the_check_when_their_rules_are_known(client
 
 def test_findings_are_compared_with_the_revisions_own_analysis_and_keep_its_decisions(client, setup, settings):
     studio, parts, _, _, _ = setup
-    settings.eda_url = None  # so that VIA's own check looks for missing connections
+    kicad, settings.eda_url = settings.eda_url, None  # so that VIA's own check looks for missing connections
     design = studio.url.split("/")[4]
     of_revision = lambda: client.get(f"{studio.url}/check", params={"revision_id": studio.revision_id}).json()  # noqa: E731
     assert of_revision()["status"] == "none"
     run = client.post(f"/api/v1/designs/{design}/analysis-runs", json={"options": {"profile": "via-advanced"}}).json()
     before = of_revision()
-    assert before["status"] == "done" and all(f["stored"] and f["evidence"] for f in before["findings"])
+    assert before["status"] == "done" and all(f["stored_id"] == f["id"] and f["evidence"] for f in before["findings"])
     gnd, known = of(before, "net_not_connected")
     assert (gnd["nets"], known["nets"]) == (["GND"], ["VCC"])
     # Someone decides about one of them.
@@ -125,9 +125,10 @@ def test_findings_are_compared_with_the_revisions_own_analysis_and_keep_its_deci
     assert made["compared_with"]["run_id"] == run["id"] and made["compared_with"]["revision_number"] == 1
     lines = {f["nets"][0]: (f["new"], f["status"], f["status_reason"]) for f in of(made, "net_not_connected")}
     assert lines == {"A": (True, "open", None), "GND": (False, "open", None), "VCC": (False, "reviewed", "Later.")}
-    assert {f["fingerprint"] for f in made["findings"] if not f["new"]} <= {
-        f["fingerprint"] for f in before["findings"]
-    }
+    # Those that aren't new can be reviewed where they are stored.
+    stored = {f["fingerprint"]: f["id"] for f in before["findings"]}
+    assert all(f["stored_id"] == stored.get(f["fingerprint"]) for f in made["findings"])
+    assert all(f["new"] is (f["stored_id"] is None) for f in made["findings"])
     # What a finding is called doesn't change from one check to the next.
     again = ask(studio, "check")[1].json()
     assert [f["id"] for f in again["findings"]] == [f["id"] for f in made["findings"]]
@@ -138,6 +139,12 @@ def test_findings_are_compared_with_the_revisions_own_analysis_and_keep_its_deci
     made = ask(studio, "check")[1].json()
     assert [f["nets"] for f in of(made, "net_not_connected")] == [["A"], ["GND"]]
     assert [f["nets"] for f in made["resolved"] if f["rule"] == "net_not_connected"] == [["VCC"]]
+    # KiCad wasn't there for the revision's analysis, so nobody knows what of its report is new. It looks for missing
+    # connections itself, so VIA's check of them didn't run, and doesn't say that they are solved.
+    settings.eda_url = kicad
+    made = ask(studio, "check")[1].json()
+    assert {f["new"] for f in made["findings"] if f["source"] == "kicad_drc"} == {None}
+    assert not of(made, "net_not_connected") and all(f["rule"] != "net_not_connected" for f in made["resolved"])
 
 
 def test_a_check_says_what_went_wrong(client, setup, job_queue, test_redis):

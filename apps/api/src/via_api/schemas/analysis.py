@@ -116,8 +116,10 @@ class FindingOut(APIModel):
 class BoardFinding(BaseModel):
     """A finding on the board as it is on someone's screen."""
 
-    id: uuid.UUID = Field(description="Of the stored finding, or one made from the fingerprint when it isn't stored")
-    stored: bool = Field(description="It belongs to the revision's own analysis, so it can be reviewed")
+    id: uuid.UUID = Field(description="What to call it when asking about it; the same issue keeps the same one")
+    stored_id: uuid.UUID | None = Field(
+        description="The same finding in the revision's own analysis, where it can be reviewed"
+    )
     check_id: str
     rule: str
     category: Category
@@ -137,7 +139,9 @@ class BoardFinding(BaseModel):
     evidence: list[EvidenceOut]
     status: FindingStatus = Field(description="As last decided for the same issue in this design")
     status_reason: str | None
-    new: bool | None = Field(description="Whether the unsaved edits brought it; null when there's nothing to compare")
+    new: bool | None = Field(
+        description="Whether the unsaved edits brought it; null when that analysis doesn't tell, as it lacks this check"
+    )
 
 
 class ComparedWith(BaseModel):
