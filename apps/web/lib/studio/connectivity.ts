@@ -6,6 +6,8 @@
  * nets that it changed.
  */
 
+import Delaunator from "delaunator";
+
 import type { Copper } from "./copper";
 import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
@@ -124,86 +126,44 @@ function anchors({ scene: s, copper, areas }: Board, piece: Piece, add: (x: numb
 /**
  * The shortest set of straight lines that would join the groups, shortest first (a minimum spanning tree).
  *
- * Borůvka's algorithm: every group but the largest finds its nearest neighbour, they merge, and so on. A grid
- * answers "nearest", so a ground net with thousands of pads takes no longer than it must.
+ * All of them are sides of the triangles that a Delaunay triangulation makes of the points, which is how KiCad finds
+ * them too: the thousands of corners of a ground pour cost next to nothing that way.
  */
 export function linesBetween(board: Board, groups: readonly Piece[][]): Omit<Missing, "net" | "apart">[] {
   if (groups.length < 2) return [];
-  const xs: number[] = [];
-  const ys: number[] = [];
-  const pieceOf: Piece[] = [];
-  /** The group that each point belongs to at first and by now, and the points of each. */
-  const first: number[] = [];
-  const members = groups.map((pieces, g) => {
-    const from = xs.length;
-    for (const p of pieces) {
-      anchors(board, p, (x, y) => {
-        xs.push(x);
-        ys.push(y);
-        pieceOf.push(p);
-        first.push(g);
+  const lines: Omit<Missing, "net" | "apart">[] = [];
+  const line = (a: End, b: End) => {
+    if (a.group === b.group) return;
+    const [from, to] = a.group > b.group ? [a, b] : [b, a]; // from the smaller piece to the larger one
+    lines.push({ from, to, length: Math.hypot(a.x - b.x, a.y - b.y) });
+  };
+  // One point per place, to the nanometre that KiCad counts in. What else is there needs a line of no length.
+  const nm = (v: number) => Math.round(v * 1e6);
+  const places = new Map<string, End>();
+  groups.forEach((pieces, group) => {
+    for (const piece of pieces) {
+      anchors(board, piece, (x, y) => {
+        const key = `${nm(x)} ${nm(y)}`;
+        const there = places.get(key);
+        if (there) line(there, { x, y, piece, group });
+        else places.set(key, { x, y, piece, group });
       });
     }
-    return Array.from({ length: xs.length - from }, (_, k) => from + k);
   });
-  const group = first.slice();
-  let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (let k = 0; k < xs.length; k++) {
-    x0 = Math.min(x0, xs[k]!);
-    y0 = Math.min(y0, ys[k]!);
-    x1 = Math.max(x1, xs[k]!);
-    y1 = Math.max(y1, ys[k]!);
-  }
-  const n = Math.ceil(Math.sqrt(xs.length));
-  const cell = Math.max(x1 - x0, y1 - y0, 1e-3) / n;
-  const cells: (number[] | undefined)[] = [];
-  const column = (x: number) => Math.min(Math.floor((x - x0) / cell), n - 1);
-  const row = (y: number) => Math.min(Math.floor((y - y0) / cell), n - 1);
-  for (let k = 0; k < xs.length; k++) (cells[row(ys[k]!) * n + column(xs[k]!)] ??= []).push(k);
+  const points = [...places.values()];
+  const { triangles, halfedges, hull } = Delaunator.from(points, (p) => nm(p.x), (p) => nm(p.y));
+  triangles.forEach((k, e) => {
+    if (e > halfedges[e]!) line(points[k]!, points[triangles[e % 3 === 2 ? e - 2 : e + 1]!]!);
+  });
+  // Points on one straight line make no triangles, but the hull has them in order.
+  if (!triangles.length) for (let k = 1; k < hull.length; k++) line(points[hull[k - 1]!]!, points[hull[k]!]!);
 
-  const nearest = (g: number) => {
-    let [best, a, b] = [Infinity, -1, -1];
-    for (const k of members[g]!) {
-      const [x, y] = [xs[k]!, ys[k]!];
-      const [cx, cy] = [column(x), row(y)];
-      for (let ring = 0; ring <= n && (ring - 1) * cell <= best; ring++) {
-        for (let i = Math.max(cx - ring, 0); i <= Math.min(cx + ring, n - 1); i++) {
-          const step = Math.abs(i - cx) === ring ? 1 : 2 * ring;
-          for (let j = cy - ring; j <= cy + ring; j += step || 1) {
-            if (j < 0 || j >= n) continue;
-            for (const m of cells[j * n + i] ?? []) {
-              if (group[m] === g) continue;
-              const d = Math.hypot(x - xs[m]!, y - ys[m]!);
-              if (d < best) [best, a, b] = [d, k, m];
-            }
-          }
-        }
-      }
-    }
-    return { best, a, b };
-  };
-
-  const out: Omit<Missing, "net" | "apart">[] = [];
-  const end = (k: number): End => ({ x: xs[k]!, y: ys[k]!, piece: pieceOf[k]!, group: first[k]! });
-  let left = groups.length;
-  while (left > 1) {
-    let largest = members.reduce((most, list, g) => (list.length > members[most]!.length ? g : most), 0);
-    for (let g = 0; g < members.length && left > 1; g++) {
-      if (g === largest || !members[g]!.length) continue;
-      const { best, a, b } = nearest(g);
-      out.push({ length: best, from: end(a), to: end(b) });
-      const other = group[b]!;
-      const [small, big] = members[g]!.length <= members[other]!.length ? [g, other] : [other, g];
-      for (const k of members[small]!) {
-        group[k] = big;
-        members[big]!.push(k);
-      }
-      members[small] = [];
-      if (largest === small) largest = big;
-      left--;
-    }
-  }
-  return out.sort((p, q) => p.length - q.length);
+  const sets = new Union(groups.length);
+  return lines.sort((p, q) => p.length - q.length).filter(({ from, to }) => {
+    if (sets.root(from.group) === sets.root(to.group)) return false;
+    sets.join(from.group, to.group);
+    return true;
+  });
 }
 
 /** Marks the lines that join what was one piece before: as many as it takes to put every such piece together again. */

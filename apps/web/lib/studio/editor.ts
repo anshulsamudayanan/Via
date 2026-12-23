@@ -268,7 +268,7 @@ export class Editor {
         else if (at(t.end)) ends.set(i, "end");
       });
     }
-    return new Carry(live, { copper: via === null ? ends : new Map([[via, "whole"]]) }, { x, y }, follow && via !== null, { x, y, rotation: 0, side: "top" });
+    return new Carry(live, { copper: via === null ? ends : new Map([[via, "whole"]]) }, { x, y }, follow, { x, y, rotation: 0, side: "top" });
   }
 
   duplicate(): void {

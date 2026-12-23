@@ -628,6 +628,28 @@ describe("editing", () => {
       expect([exists(c.scene, copper("c2")), names()]).toEqual([false, []]);
     });
 
+    it("keeps a via connected that was placed halfway along a track, whatever is moved", () => {
+      c.setTool("via");
+      click(125, 105);
+      c.setTool("select");
+      const via = c.scene.count - 1;
+      const connected = (end: number[]) => {
+        expect([run("c2"), c.live.via(via)]).toEqual([end, expect.objectContaining({ x: 125, y: 105, net: "VCC" })]);
+        expect(c.editor.connectivity.missing).toEqual([]);
+        expect(steps()).toHaveLength(2);
+        c.editor.undo();
+      };
+      c.select([copper("c2")]);
+      drag([109.175, 105], [109, 103]); // its end, with c1 that meets it there
+      connected([109, 103, 125, 105]);
+      c.select([copper("c2")]);
+      drag([112, 105], [112, 103]); // the track itself
+      connected([109.175, 103, 140, 103]);
+      c.select([copper("c2")]);
+      c.editor.moveEnd(copper("c2"), "start", { y: 104 }); // typed
+      connected([109.175, 104, 125, 105]);
+    });
+
     it("moves several as they are, and what they hold follows", () => {
       c.select([copper("c1"), copper("c2")]);
       drag([125, 105], [126, 104]);
@@ -661,7 +683,8 @@ describe("editing", () => {
 
     it("doesn't flip a via that isn't on all layers, also not while it is being moved", () => {
       const d = structuredClone(design);
-      Object.assign(d.vias[0]!, { via_type: "blind", layers: ["F.Cu"] });
+      d.layers.push({ ...d.layers[0]!, index: 1, name: "In1.Cu", side: "inner" });
+      Object.assign(d.vias[0]!, { via_type: "blind", layers: ["F.Cu", "In1.Cu"] });
       c = new StudioController(studioBoard(d), { ...DEFAULT_PREFS });
       c.resize(1000, 600, 1);
       c.setEditable(true);

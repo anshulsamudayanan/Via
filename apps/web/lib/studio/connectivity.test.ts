@@ -6,6 +6,7 @@ import type { PCBDesign } from "@via/types";
 import { describe, expect, it } from "vitest";
 
 import { engine, realBoards } from "@/test/engine";
+import fixture from "@/test/fixtures/reference-board.json";
 import { openBoard } from "@/test/studio-board";
 
 import { Connectivity } from "./connectivity";
@@ -68,4 +69,48 @@ describe.skipIf(!boards.length)("Studio finds the same connections missing as Ki
     expect(connectivity.shorts).toEqual([]);
     expect(live.scene.kind.filter((k, i) => k === KIND.track && live.scene.net[i]! >= 0).length).toBe(design.tracks.filter((t) => t.net).length);
   }, 120_000);
+});
+
+describe("the lines that would join a net are the shortest there are", () => {
+  type Point = { x: number; y: number };
+  /** The two ends of a short track. */
+  type Ends = (next: (below: number) => number) => [Point, Point];
+  const along = (k: number, x: number, y: number) => ({ x: 100 + k * x, y: 100 + k * y });
+  const places: [string, Ends][] = [
+    ["anywhere", (next) => ((x, y) => [{ x, y }, { x: x + next(3e6) / 1e6, y: y + next(3e6) / 1e6 }])(100 + next(5e7) / 1e6, 100 + next(3e7) / 1e6)],
+    ["often at the same place, on the other side", (next) => ((x, y, across) => [{ x, y }, { x: x + across, y: y + 1 - across }])(100 + next(12), 100 + next(12), next(2))],
+    ["on one straight line", (next) => ((k) => [along(k, 0.5, 0), along(k + 1, 0.5, 0)])(next(200))],
+    ["on a slanted line", (next) => ((k) => [along(k, 0.1, 0.3), along(k + 1, 0.1, 0.3)])(next(200))],
+  ];
+  it.each(places)("with tracks that end %s", (_, ends) => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      let last = seed;
+      const next = (below: number) => (last = (last * 48271) % 2147483647) % below; // repeatable
+      const d = structuredClone(fixture) as unknown as PCBDesign;
+      Object.assign(d, { components: [], vias: [], zones: [], graphics: [] });
+      d.tracks = Array.from({ length: 60 }, (_, k) => {
+        const [start, end] = ends(next);
+        return { ...d.tracks[0]!, id: `track-${k}`, net: "SIG", width: 0.01, layer: ["F.Cu", "B.Cu"][next(2)]!, start, end };
+      });
+      const live = new LiveBoard(openBoard(d));
+      const connectivity = new Connectivity(live);
+      const { missing } = connectivity;
+      const pieces = connectivity.groups(live.scene.nets.findIndex((n) => n.name === "SIG")).map((g) => g.flatMap((i) => [live.track(i).start, live.track(i).end]));
+      expect(missing).toHaveLength(pieces.length - 1);
+      expect(pieces.length).toBeGreaterThan(20); // or this wouldn't test much
+      for (const { from, to, length } of missing) {
+        for (const { x, y, group } of [from, to]) expect(pieces[group]).toContainEqual({ x, y });
+        expect(length).toBe(Math.hypot(from.x - to.x, from.y - to.y));
+      }
+      // Every pair of points tried: whichever piece is nearest to what is joined already comes next.
+      const joined = pieces.shift()!;
+      let shortest = 0;
+      while (pieces.length) {
+        const away = pieces.map((g) => Math.min(...g.flatMap((p) => joined.map((q) => Math.hypot(p.x - q.x, p.y - q.y)))));
+        shortest += Math.min(...away);
+        joined.push(...pieces.splice(away.indexOf(Math.min(...away)), 1)[0]!);
+      }
+      expect(missing.reduce((sum, m) => sum + m.length, 0)).toBeCloseTo(shortest, 6);
+    }
+  });
 });
