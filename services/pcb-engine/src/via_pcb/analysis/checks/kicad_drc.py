@@ -3,9 +3,9 @@
 The worker runs ``kicad-cli pcb drc`` (KiCad 9, via the internal eda-runner service) on the
 uploaded board with the project's rule files, and passes the JSON report in
 ``options["kicad_drc"]``. This check only translates: KiCad decides what is a violation. Each
-violation's items are mapped to VIA objects by UUID (or, when KiCad generated the UUID at load
-time, by "Pad N of REF" / "Footprint REF" in its description); unmapped items keep their
-description and position as evidence.
+violation's items are mapped to VIA objects by UUID or, when KiCad made up the UUID as it loaded
+the file (KiCad 5 stores few), by its description and position. Items that match nothing, or more
+than one object, keep their description and position as evidence.
 
 Without the project's .kicad_pro, KiCad uses its default rules, so results are marked
 ``heuristic`` with reduced confidence and say so.
@@ -99,7 +99,22 @@ _EXPLANATIONS = {
 
 _PAD_RE = re.compile(r"^Pad (\S+)\b.*? of (\S+)")
 _FOOTPRINT_RE = re.compile(r"^Footprint (\S+)")
+#: "PTH pad 13 [GND] of U2", "NPTH pad of H1", "Pad [GND] of U1 on F.Cu"
+_ANY_PAD_RE = re.compile(r"^(?:N?PTH p|P)ad (?:([^\s\[]\S*) )?.*?\bof (\S+)")
+#: "Reference field of U3", "Footprint text of D7 (K)", "Circle of D12 on F.SilkS"
+_OF_RE = re.compile(r"\bof (\S+)")
+_LENGTH_RE = re.compile(r"length ([\d.]+) mm$")
+#: What KiCad 6 and later call an object of a KiCad 5 file: its timestamp behind zeros.
+_STAMP = "00000000-0000-0000-0000-0000"
 _NET_RE = re.compile(r"\[([^\]]+)\]")
+
+
+#: KiCad gives positions with up to six decimals and lengths with four, in mm.
+_NEAR = 1e-3
+
+
+def _near(a: Point, b: Point) -> bool:
+    return abs(a.x - b.x) < _NEAR and abs(a.y - b.y) < _NEAR
 
 
 def severity_for(kind: str, kicad_severity: str) -> Severity:
@@ -112,7 +127,7 @@ def severity_for(kind: str, kicad_severity: str) -> Severity:
 
 class KiCadDrcCheck(Check):
     id = "kicad_drc"
-    version = "1.0.0"
+    version = "1.1.0"
     category = Category.DESIGN_RULES
     title = "KiCad design rule check"
     description = "KiCad's own DRC (kicad-cli) on the uploaded board with the project's rules."
@@ -179,14 +194,16 @@ class KiCadDrcCheck(Check):
             point = Point(x=float(pos.get("x", 0.0)), y=float(pos.get("y", 0.0))) if pos else None
             if point is not None:
                 points.append(point)
-            ref = self._map(ctx, str(item.get("uuid", "")), desc, refs)
+            uuid = str(item.get("uuid", ""))
+            # The key is what version 1.0.0 used, whatever `_find` knows since: so the same violation keeps
+            # its fingerprint, and with it what people decided about it.
+            old = self._map(ctx, uuid, desc, refs)
+            keys.append(f"{old.kind}:{old.id}" if old else f"{desc}@{point.x:.2f},{point.y:.2f}" if point else desc)
+            ref = old if old and uuid in ctx.by_uuid else self._find(ctx, uuid, desc, point, refs) or old
             if ref is not None:
                 objects.append(ref)
-                keys.append(f"{ref.kind}:{ref.id}")
                 if ref.kind in (ObjectKind.COMPONENT, ObjectKind.PAD) and ref.label:
                     components.add(ref.label.split(" pad ")[0])
-            else:
-                keys.append(f"{desc}@{point.x:.2f},{point.y:.2f}" if point else desc)
             nets.update(n for n in _NET_RE.findall(desc) if n != "<no net>")
             where = f" at ({point.x:g}, {point.y:g}) mm" if point else ""
             evidence.append(Evidence(kind="tool_output", label="Item", value=f"{desc}{where}"))
@@ -222,7 +239,7 @@ class KiCadDrcCheck(Check):
             verification=Verification.VERIFIED if project_rules else Verification.HEURISTIC,
             confidence=1.0 if project_rules else 0.6,
             evidence=evidence,
-            suggested_resolution="Fix in KiCad and re-run DRC there, then upload the new revision.",
+            suggested_resolution="Fix it in Studio, or in KiCad and upload the new revision, then run the check again.",
         ).with_fingerprint(kind, *sorted(keys))
 
     @staticmethod
@@ -238,3 +255,37 @@ class KiCadDrcCheck(Check):
         if m and (comp := refs.get(m.group(1))) and comp.id:
             return ObjectRef(kind=ObjectKind.COMPONENT, id=comp.id, label=comp.reference)
         return None
+
+    @staticmethod
+    def _find(ctx: AnalysisContext, uuid: str, desc: str, at: Point | None, refs) -> ObjectRef | None:
+        """What ``_map`` doesn't know, by what KiCad says about it. Never a guess between several objects."""
+        hit = ctx.drawings_by_uuid.get(uuid)
+        if hit is None and uuid.startswith(_STAMP) and (ctx.kicad_file_version or 0) <= 20171130:
+            hit = ctx.by_stamp.get(uuid[-8:].upper())
+        if hit is not None:
+            return ObjectRef(kind=ObjectKind(hit[0]), id=hit[1], label=hit[2])
+        m = _OF_RE.search(desc)
+        if m and (comp := refs.get(m.group(1))) and comp.id:
+            pad = _ANY_PAD_RE.match(desc)
+            here = [p for p in comp.pads if pad and at and p.number == (pad.group(1) or "") and _near(p.position, at)]
+            if len(here) == 1:
+                label = f"{comp.reference} pad {here[0].number}"
+                return ObjectRef(kind=ObjectKind.PAD, id=here[0].id or "", label=label)
+            return ObjectRef(kind=ObjectKind.COMPONENT, id=comp.id, label=comp.reference)
+        if at is None or desc.startswith("Zone"):
+            return None
+        there = [p for p in ctx.placed if _near(p.at, at)]
+        what = desc.split(" [")[0]
+        if what.startswith("Track") or what.endswith("Via"):  # "Track", "Track (arc)", "Via", "Micro Via", ...
+            net = _NET_RE.search(desc)
+            size = _LENGTH_RE.search(desc)
+            there = [p for p in there if p.kind == ("track" if what.startswith("Track") else "via")]
+            there = [p for p in there if (p.net or "<no net>") == (net.group(1) if net else "")]
+            there = [p for p in there if p.length is None or (size and abs(p.length - float(size.group(1))) < _NEAR)]
+        else:
+            there = [p for p in there if p.kind in {"graphic", "text"} and desc.endswith(f" on {p.layer}")]
+            if not there and desc.endswith(" on Edge.Cuts"):
+                return ObjectRef(kind=ObjectKind.OUTLINE, id="Edge.Cuts", label="Board outline")
+        if len(there) != 1:
+            return None
+        return ObjectRef(kind=ObjectKind(there[0].kind), id=there[0].id, label=there[0].label)

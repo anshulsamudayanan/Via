@@ -79,18 +79,71 @@ def test_fingerprints_are_stable_and_unique(design):
     assert len({f.fingerprint for f in a}) == len(a)
 
 
-def test_pads_without_uuids_are_mapped_by_reference(design):
-    """KiCad 5-7 files have no pad UUIDs; KiCad then reports random ones, so VIA maps by 'Pad N of REF'."""
+def test_items_without_uuids_are_found_by_what_kicad_says_about_them(design):
+    """KiCad 5 stores hardly any UUIDs, so KiCad makes them up: then the description and the position tell."""
     report = json.loads(json.dumps(REPORT))
     for v in report["violations"]:
         for item in v["items"]:
             item["uuid"] = "ffffffff-ffff-4fff-8fff-ffffffffffff"  # unknown to VIA
-    shorts = [f for f in run(design, report=report).findings if f.rule == "shorting_items"]
-    c1 = next(c for c in design.components if c.reference == "C1")
-    pad2 = next(p for p in c1.pads if p.number == "2")
-    for f in shorts:
-        assert [o.id for o in f.objects] == [pad2.id]  # the track can't be identified: kept as evidence
-        assert any("Track" in e.value for e in f.evidence if e.label == "Item")
+    named = {tuple(e.value for e in f.evidence): f for f in run(design).findings}
+    blind = run(design, report=report).findings
+    found = 0
+    for f in blind:
+        objects = {o.id for o in f.objects}
+        assert objects <= {o.id for o in named[tuple(e.value for e in f.evidence)].objects}  # never another one
+        found += len(objects)
+    assert found == 16
+    # What stays open is what KiCad's words don't settle: an arc is said to be at its centre, a zone at a corner.
+    shorts = [sorted(o.kind.value for o in f.objects) for f in blind if f.rule == "shorting_items"]
+    assert sorted(shorts) == [["pad"], ["pad", "track"]]
+
+
+def item(description: str, x: float, y: float, uuid: str = "ffffffff-ffff-4fff-8fff-ffffffffffff") -> dict:
+    return {"description": description, "pos": {"x": x, "y": y}, "uuid": uuid}
+
+
+def violations(*items: dict) -> dict:
+    return {"violations": [{"type": "clearance", "severity": "error", "description": "d", "items": [i]} for i in items]}
+
+
+def test_a_kicad_5_board_gets_objects_too():
+    """The items are written as KiCad 9.0.6 words them; those of the tracks and R1 are from its report on this file."""
+    old = parse_pcb(FIXTURES / "via_legacy_v5.kicad_pcb")
+    gnd, line = old.tracks[0], old.outline.graphics[0]
+    pad1 = old.components[0].pads[0]
+    cases = [
+        (item("Track [GND] on B.Cu, length 10.0000 mm", 10.0, 10.0), ("track", gnd.id)),
+        (item("Track [GND] on B.Cu, length 9.0000 mm", 10.0, 10.0), None),  # not that long
+        (item("Track [SIG] on B.Cu, length 10.0000 mm", 10.0, 10.0), None),  # another net
+        (item("PTH pad 1 [GND] of R1", 10.0, 10.0), ("pad", pad1.id)),
+        (item("Reference field of R1", 12.0, 8.0), ("component", "5F000001")),
+        (item("Footprint R1", 10.0, 10.0, "00000000-0000-0000-0000-00005f000001"), ("component", "5F000001")),
+        (item("Segment on Edge.Cuts", 0.0, 0.0), ("graphic", line.id)),
+        (item("Arc on Edge.Cuts", 35.0, 5.0), ("outline", "Edge.Cuts")),  # KiCad gives its centre
+        (item("Segment on F.SilkS", 0.0, 0.0), None),
+        (item("Zone [GND] on B.Cu, priority 0", 1.0, 1.0), None),
+    ]
+    findings = {f.evidence[-1].value: f for f in run(old, report=violations(*(i for i, _ in cases))).findings}
+    got = [findings[f"{i['description']} at ({i['pos']['x']:g}, {i['pos']['y']:g}) mm"].objects for i, _ in cases]
+    assert [(o[0].kind.value, o[0].id) if o else None for o in got] == [want for _, want in cases]
+    assert findings["PTH pad 1 [GND] of R1 at (10, 10) mm"].components == ["R1"]
+
+
+def test_an_object_added_to_a_kicad_5_board_is_known_by_its_timestamp():
+    """VIA writes the first eight digits of its UUID, and KiCad reports those behind zeros."""
+    old = parse_pcb(FIXTURES / "via_legacy_v5.kicad_pcb")
+    old.tracks[0].id = old.tracks[0].uuid = "aabbccdd-0000-4000-8000-000000000000"
+    stamped = item("Zone [GND] on B.Cu, priority 0", 1.0, 1.0, "00000000-0000-0000-0000-0000aabbccdd")
+    (finding,) = run(old, report=violations(stamped)).findings
+    assert [o.id for o in finding.objects] == [old.tracks[0].uuid]
+
+
+def test_drawings_and_texts_of_the_board_are_objects_too(design):
+    text = design.texts[0]
+    here = item(f"PCB Text '{text.text}' on {text.layer}", text.position.x, text.position.y, text.uuid)
+    (finding,) = run(design, report=violations(here)).findings
+    (found,) = finding.objects
+    assert (found.kind.value, found.id, found.label) == ("text", text.id, f"Text \u201c{text.text}\u201d")
 
 
 @pytest.mark.parametrize(

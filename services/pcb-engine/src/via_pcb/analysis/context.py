@@ -4,13 +4,34 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from via_pcb.models import Component, Pad, PCBDesign
+from via_pcb.models import Component, Pad, PCBDesign, Point, Track, Via
 
 if TYPE_CHECKING:
     from via_pcb.analysis.profiles import ManufacturingProfile
     from via_pcb.analysis.shapes import Grid, Hole, Shape
+
+
+def _track_label(t: Track) -> str:
+    kind = "Arc track" if t.kind == "arc" else "Track"
+    return f"{kind} on {t.layer}{f' [{t.net}]' if t.net else ''}, {t.length:.2f} mm"
+
+
+def _via_label(v: Via) -> str:
+    return "Via" + (f" [{v.net}]" if v.net else "")
+
+
+class Placed(NamedTuple):
+    """An object at the point where KiCad says it is."""
+
+    kind: str
+    id: str
+    label: str
+    at: Point
+    net: str | None = None
+    layer: str | None = None
+    length: float | None = None
 
 
 @dataclass
@@ -37,12 +58,10 @@ class AnalysisContext:
                     out.setdefault(p.uuid, ("pad", p.id, f"{c.reference} pad {p.number}"))
         for t in self.design.tracks:
             if t.uuid and t.id:
-                kind = "Arc track" if t.kind == "arc" else "Track"
-                net = f" [{t.net}]" if t.net else ""
-                out.setdefault(t.uuid, ("track", t.id, f"{kind} on {t.layer}{net}, {t.length:.2f} mm"))
+                out.setdefault(t.uuid, ("track", t.id, _track_label(t)))
         for v in self.design.vias:
             if v.uuid and v.id:
-                out.setdefault(v.uuid, ("via", v.id, "Via" + (f" [{v.net}]" if v.net else "")))
+                out.setdefault(v.uuid, ("via", v.id, _via_label(v)))
         for z in self.design.zones:
             if z.uuid and z.id:
                 out.setdefault(z.uuid, ("zone", z.id, z.name or ("Keep-out" if z.keepout else f"Zone [{z.net or ''}]")))
@@ -57,6 +76,32 @@ class AnalysisContext:
                 if p.id:
                     out.setdefault((c.reference, p.number), (p.id, f"{c.reference} pad {p.number}"))
         return out
+
+    @cached_property
+    def placed(self) -> list[Placed]:
+        """Tracks, vias, and the board's own drawings and texts: for tools that name an object only by where it is."""
+        d = self.design
+        out = [Placed("track", t.id, _track_label(t), t.start, t.net, t.layer, t.length) for t in d.tracks if t.id]
+        out += [Placed("via", v.id, _via_label(v), v.position, v.net) for v in d.vias if v.id]
+        for g in (*d.graphics, *d.outline.graphics):
+            if g.id and g.points:
+                out.append(Placed("graphic", g.id, f"Drawing on {g.layer}", g.points[0], g.net, g.layer))
+        for x in d.texts:
+            if x.id:
+                out.append(Placed("text", x.id, f"Text \u201c{x.text[:60]}\u201d", x.position, None, x.layer))
+        return out
+
+    @cached_property
+    def drawings_by_uuid(self) -> dict[str, tuple[str, str, str]]:
+        """Source UUID -> (object kind, stable id, label) for the board's own drawings and texts."""
+        d = self.design
+        ids = {g.id: g.uuid for g in (*d.graphics, *d.outline.graphics)} | {t.id: t.uuid for t in d.texts}
+        return {u: (p.kind, p.id, p.label) for p in self.placed if p.kind in {"graphic", "text"} and (u := ids[p.id])}
+
+    @cached_property
+    def by_stamp(self) -> dict[str, tuple[str, str, str]]:
+        """``by_uuid`` for a KiCad 5 file, by timestamp. An object VIA added has the start of its UUID for one."""
+        return {uuid.replace("-", "")[:8].upper(): hit for uuid, hit in self.by_uuid.items()}
 
     @cached_property
     def pads_with_component(self) -> list[tuple[Component, Pad]]:

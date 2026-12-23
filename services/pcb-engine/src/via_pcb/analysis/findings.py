@@ -77,6 +77,8 @@ class ObjectKind(StrEnum):
     TRACK = "track"
     VIA = "via"
     ZONE = "zone"
+    GRAPHIC = "graphic"
+    TEXT = "text"
     NET = "net"
     OUTLINE = "outline"
     LAYER = "layer"
