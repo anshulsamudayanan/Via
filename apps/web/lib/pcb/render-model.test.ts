@@ -81,7 +81,9 @@ describe("buildRenderModel (reference board)", () => {
 
   it("includes vias, zones and graphics", () => {
     expect(model.vias).toEqual([{ x: 118, y: 110, r: 0.3, width: 0.15 }]);
-    expect(layer("B.Cu").zones).toHaveLength(1);
+    expect(layer("B.Cu").zones).toMatchObject({ filled: [expect.any(Array)], empty: [], keepouts: [] });
+    expect(layer("B.Cu").pours).toHaveLength(1);
+    expect(layer("F.SilkS").texts.map((t) => t.text)).toEqual(["VIA REF A"]);
     expect(layer("Edge.Cuts").drawings.strokes[0]!.segments.length / 4).toBe(4);
     expect(layer("F.SilkS").drawings.circles).toHaveLength(1); // board-level silk circle
     expect(layer("F.Fab").parts.circles).toHaveLength(1); // J1's fab circle

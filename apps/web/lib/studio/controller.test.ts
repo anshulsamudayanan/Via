@@ -738,7 +738,7 @@ describe("editing", () => {
     const texts: Record<string, string[]> = { base: [], over: [] };
     const canvas = (on: string) => {
       const ctx = new Proxy({ canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
-        get: (t, k: string) => (k in t ? t[k] : (text: string) => void (k === "fillText" && texts[on]!.push(text))),
+        get: (t, k: string) => (k in t ? t[k] : (text: string) => (k === "fillText" && texts[on]!.push(text), { width: 1, actualBoundingBoxAscent: 1 })),
         set: (t, k: string, v) => ((t[k] = v), true),
       });
       return { width: 0, height: 0, getContext: () => ctx } as unknown as HTMLCanvasElement;

@@ -1,13 +1,14 @@
 import path from "node:path";
 
-import type { PCBDesign, PcbLayerDef } from "@via/types";
+import type { PCBDesign } from "@via/types";
 import { describe, expect, it } from "vitest";
 
-import type { StrokeGroup } from "@/lib/pcb/render-model";
+import type { LayerPrims, StrokeGroup } from "@/lib/pcb/render-model";
 import { engine, ownBoards, realBoards } from "@/test/engine";
 import fixture from "@/test/fixtures/reference-board.json";
 import { openBoard } from "@/test/studio-board";
 
+import { movesCopper } from "./board-objects";
 import { takesNet } from "./component-state";
 import { Connectivity } from "./connectivity";
 import { type Edit, EditHistory } from "./edits";
@@ -16,17 +17,19 @@ import { exists, KIND, type Scene } from "./scene";
 
 /*
  * Every part of every board is moved, turned, flipped, renamed, rewired and copied twice: by the engine that writes
- * the file when a draft is saved, and by Studio, which shows the edit at once. So are tracks and vias from all over it.
- * What people see has to be what they get.
+ * the file when a draft is saved, and by Studio, which shows the edit at once. So are tracks and vias from all over it,
+ * and the board's zones, drawings, outline, texts and layers. What people see has to be what they get.
  */
-type Objects = Pick<PCBDesign, "components" | "tracks" | "vias" | "zones">;
+type Objects = Pick<PCBDesign, "components" | "tracks" | "vias" | "zones" | "graphics" | "texts" | "outline" | "layers">;
 interface Result {
-  layers: PcbLayerDef[];
+  source: { format_version: string };
   nets: string[];
   before: Objects;
   takes_net: boolean[][];
   edits: Edit[];
   after: Objects;
+  /** Whether each edit by itself may change the copper of zones. */
+  moves_copper: boolean[];
 }
 
 /** Paths where two values differ. Numbers may differ by a rounding in the last of six decimals, and a net's length by that of each of its tracks. */
@@ -39,12 +42,12 @@ function differences(a: unknown, b: unknown, at = ""): string[] {
   return a === b ? [] : [`${at}: ${JSON.stringify(a)} != ${JSON.stringify(b)}`];
 }
 
-/** Compares what exists in two scenes, object by object. New tracks and vias are behind everything else in one that was edited. */
+/** Compares what exists in two scenes, object by object. New ones are behind everything else in one that was edited, except for components. */
 function sceneDifferences(a: Scene, b: Scene): string[] {
-  const isCopper = (s: Scene, i: number) => s.kind[i] === KIND.track || s.kind[i] === KIND.via;
+  const inOrder = (s: Scene, i: number) => s.kind[i] === KIND.component || s.kind[i] === KIND.pad;
   const objects = (s: Scene) => {
     const all = s.ids.flatMap((id, i) => (exists(s, i) ? [{
-      id, label: s.labels[i], kind: s.kind[i], shape: s.shape[i], source: isCopper(s, i) ? null : s.source[i], locked: s.locked[i], parent: s.ids[s.parent[i]!], net: s.nets[s.net[i]!]?.name, layers: s.layerSets[s.layers[i]!],
+      id, label: s.labels[i], kind: s.kind[i], shape: s.shape[i], source: inOrder(s, i) ? s.source[i] : null, locked: s.locked[i], parent: s.ids[s.parent[i]!], net: s.nets[s.net[i]!]?.name, layers: s.layerSets[s.layers[i]!],
       bounds: [...s.bounds.subarray(4 * i, 4 * i + 4)], geom: [...s.geom.subarray(s.geomStart[i], s.geomStart[i + 1])],
     }] : []));
     return Object.fromEntries(all.map((o) => [o.id, o]));
@@ -71,20 +74,33 @@ function connections(live: LiveBoard, connectivity = new Connectivity(live)) {
   return { missing: missing.filter(([, count]) => count), shorts: connectivity.shorts.map(({ a, b }) => [ids[a]!, ids[b]!].sort().join()).sort() };
 }
 
-const empty: PCBDesign = { ...(fixture as unknown as PCBDesign), tracks: [], vias: [], zones: [], graphics: [], outline: { graphics: [], closed: false, bbox: null, area: null } };
+/** What the board itself has on each layer as it is drawn, whatever its order. */
+function drawings({ model }: Pick<LiveBoard, "model">) {
+  const text = (v: unknown): string => JSON.stringify(v, (_, x: unknown) => (typeof x === "number" ? Number(x.toFixed(5)) : ArrayBuffer.isView(x) ? Array.from(x as Float64Array).slice(0, 8) : x));
+  const sorted = (rows: readonly unknown[]) => rows.map(text).sort();
+  const textOf = ({ text: value, x, y, rotation, width, height, thickness, bold, italic, align, valign, mirrored }: LayerPrims["texts"][number]) => [value, x, y, rotation, width, height, thickness, bold, italic, align, valign, mirrored];
+  return model.layers.map((l) => [
+    l.name, l.side, l.order, l.innerIndex,
+    { filled: sorted(l.zones.filled), empty: sorted(l.zones.empty), keepouts: sorted(l.zones.keepouts), pours: sorted(l.pours.map((p) => [p.corners.length, p.corners, p.reach])) },
+    { strokes: sorted(l.drawings.strokes.flatMap((g) => [...g.polylines.map((p) => [g.width, p]), ...Array.from({ length: g.segments.length / 4 }, (_, k) => [g.width, g.segments.slice(4 * k, 4 * k + 4)])])), fills: sorted(l.drawings.fills), circles: sorted(l.drawings.circles) },
+    sorted(l.texts.map(textOf)),
+  ]);
+}
+
+const empty: PCBDesign = { ...(fixture as unknown as PCBDesign), tracks: [], vias: [], zones: [], graphics: [], texts: [], outline: { graphics: [], closed: false, bbox: null, area: null } };
 const boards = [...ownBoards, ...realBoards];
 const named = boards.length ? boards.map((b) => [path.basename(b), b] as const) : [["(no engine)", ""] as const];
 
-function edited(file: string, what: "parts" | "copper") {
+function edited(file: string, what: "parts" | "copper" | "board") {
   const result = engine<Result>([path.join(process.cwd(), "test/edit_parity.py"), file, what]);
-  const board = (objects: Objects) => openBoard({ ...empty, ...objects, layers: result.layers, nets: result.nets.map((name, code) => ({ code, name })) });
+  const board = (objects: Objects) => openBoard({ ...empty, ...objects, source: { ...empty.source, ...result.source }, nets: result.nets.map((name, code) => ({ code, name })) });
   const live = new LiveBoard(board(result.before));
   return { ...result, live, history: new EditHistory(), was: board(result.before), fresh: board(result.after) };
 }
 
 describe.skipIf(!boards.length)("Studio and the engine edit a part the same way", () => {
   it.each(named)("%s", (_name, file) => {
-    const { layers, before, after, takes_net, edits, live, history, was, fresh } = edited(file, "parts");
+    const { before, after, takes_net, edits, live, history, was, fresh } = edited(file, "parts");
     live.update(history.set([{ label: "Everything", changes: edits }], 1), history);
     expect(live.components()).toHaveLength(after.components.length);
     expect(live.components().flatMap((c, i) => differences(c.source, after.components[i], c.reference)).slice(0, 5)).toEqual([]);
@@ -99,8 +115,45 @@ describe.skipIf(!boards.length)("Studio and the engine edit a part the same way"
     expect(sceneDifferences(live.scene, was.scene)).toEqual([]);
     expect(differences(live.model.layers, was.model.layers).slice(0, 5)).toEqual([]);
 
-    const copper = new Set(layers.filter((l) => l.kind === "copper").map((l) => l.name));
+    const copper = new Set(before.layers.filter((l) => l.kind === "copper").map((l) => l.name));
     expect(before.components.map((c) => c.pads.map((p) => takesNet(p, (l) => copper.has(l))))).toEqual(takes_net);
+  }, 60_000);
+});
+
+/** Edits in four steps, so what is kept up to date from one to the next is put to the test as well. */
+function steps(edits: readonly Edit[]) {
+  const size = Math.ceil(edits.length / 4) || 1;
+  return [0, 1, 2, 3].map((k) => ({ label: `${k}`, changes: edits.slice(k * size, (k + 1) * size) }));
+}
+
+describe.skipIf(!boards.length)("Studio and the engine edit zones, drawings, texts and layers the same way", () => {
+  it.each(named)("%s", (_name, file) => {
+    const { before, after, edits, moves_copper, live, history, was, fresh } = edited(file, "board");
+    const connectivity = new Connectivity(live);
+    void connectivity.missing;
+    const transactions = steps(edits);
+    for (const cursor of [1, 2, 3, 4]) {
+      live.update(history.set(transactions, cursor), history);
+      void connectivity.missing;
+      void live.model;
+    }
+    expect(sceneDifferences(live.scene, fresh.scene)).toEqual([]);
+    expect(drawings(live)).toEqual(drawings(fresh));
+    expect(differences(live.model.layers.map((l) => l.parts), fresh.model.layers.map((l) => l.parts)).slice(0, 5)).toEqual([]);
+    expect(strokes(live)).toEqual(strokes(fresh));
+    expect(live.layers).toEqual(after.layers);
+    expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(fresh)));
+
+    const layer = new Map([...before.graphics, ...before.outline.graphics, ...(before.texts ?? [])].map((o) => [o.id, o.layer]));
+    expect(edits.map((e) => movesCopper([e], before.layers, (id) => [layer.get(id)]))).toEqual(moves_copper);
+
+    live.update(history.set(history.transactions, 0), history);
+    expect(sceneDifferences(live.scene, was.scene)).toEqual([]);
+    expect(drawings(live)).toEqual(drawings(was));
+    expect(differences(live.model.layers.map((l) => l.parts), was.model.layers.map((l) => l.parts)).slice(0, 5)).toEqual([]);
+    expect(live.layers).toEqual(before.layers);
+    expect(live.filling).toEqual({ by: null, outdated: false });
+    expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(was)));
   }, 60_000);
 });
 
@@ -109,9 +162,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit tracks and vias the 
     const { edits, live, history, was, fresh } = edited(file, "copper");
     const connectivity = new Connectivity(live);
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(was)));
-    // In several steps, so what is kept up to date from one to the next is put to the test as well.
-    const size = Math.ceil(edits.length / 4) || 1;
-    const transactions = [0, 1, 2, 3].map((k) => ({ label: `${k}`, changes: edits.slice(k * size, (k + 1) * size) }));
+    const transactions = steps(edits);
     for (const cursor of [1, 2, 3, 4]) {
       live.update(history.set(transactions, cursor), history);
       void connectivity.missing;

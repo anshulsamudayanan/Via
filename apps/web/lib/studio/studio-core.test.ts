@@ -170,7 +170,7 @@ describe("spatial index", () => {
     }
   });
   it("handles an empty board", () => {
-    const empty = { ...design, components: [], tracks: [], vias: [], zones: [], graphics: [], outline: { ...design.outline, graphics: [] } };
+    const empty = { ...design, components: [], tracks: [], vias: [], zones: [], graphics: [], texts: [], outline: { ...design.outline, graphics: [] } };
     const e = make(empty);
     expect(e.scene.count).toBe(0);
     expect(objectsAt(e.scene, e.index, 0, 0, 1, any)).toEqual([]);
