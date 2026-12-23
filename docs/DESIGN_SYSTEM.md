@@ -257,7 +257,7 @@ library; no second framework. Changes are restyles plus a few new primitives.
 | `CommandMenu` | **new** | Global search (projects via `q`, pages, actions) on Radix Dialog with listbox semantics. No new dependency |
 | `Sheet` | **new** | Mobile navigation drawer on Radix Dialog |
 | `NavItem` | **new (web app)** | Sidebar entry with active, disabled and "Soon" states and a collapsed tooltip |
-| `ToastProvider` / `useToast` | **new** | Our own (no dependency): bottom-right stack (bottom-centre on phones), at most three, `status` role (errors `alert`), pauses on hover or focus, 5 s (errors 8 s). Use for results of an action the user started (upload finished, project created), never for page state |
+| `ToastProvider` / `useToast` | **new** | Our own (no dependency): stack at the top right (top centre on phones, below what `--toasts-top` leaves free), at most three, `status` role (errors `alert`), pauses on hover or focus, 5 s (errors 8 s). Use for results of an action the user started (upload finished, project created), never for page state |
 
 ### State conventions
 
@@ -375,5 +375,7 @@ Studio (`components/studio/*`) is a tool window, not a page, so it departs from 
 - **Accent:** Save while there are unsaved edits, the active canvas tool, the selected row, the active layer, the open tab, checked boxes and links. Toggles that are on (grid, labels, panels) use `bg-surface-hover`, so those two stay the only purple buttons.
 - **Fields** have a border only where the value can be changed; what can't be changed is plain text, so nobody has to try. A value is checked when it is entered, and what is wrong with it is said under the field, before it reaches the board.
 - **Notices** that need a decision (another tab, a failed save) are a line under the toolbar with the choices in it, not a dialog: the board stays visible, because the decision is about the board.
+- **Why something can't be done** is a toast below the toolbars. A new reason replaces the last one, so clicking on doesn't pile them up over the board.
+- **The Route and Via tools** have a second bar for layer, sizes and corners. While a track is drawn, its buttons stay in reach there, also when the bar scrolls sideways on a phone.
 - **On the canvas**, colours come from `lib/pcb/palette.ts`: selection is blue and a highlighted net yellow, because purple is one of the layer colours.
 - **Not built yet** is a dimmed button that stays focusable and says which milestone brings it (`ToolButton planned`). It never opens an empty dialog.

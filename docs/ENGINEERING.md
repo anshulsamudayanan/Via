@@ -75,7 +75,7 @@ The web viewer renders `GET /api/v1/pcb/{design_id}/normalized` through its own 
 | Pads | Rotated outlines on every copper layer they're on: `circle` as a circle, `oval` as a stadium (a circle when its sides are equal), `roundrect` with its real corner radius (schema 1.1+). `rect` is exact; `trapezoid`, `chamfered_rect`, `custom`, and `roundrect` without a stored ratio are drawn as their rotated bounding rectangle, because their exact outlines aren't in the normalized model |
 | Drills | Round and slotted (oval) holes, punched out in the background colour |
 | Vias | Annular ring + drill |
-| Zones | Outline polygon at low opacity. Filled copper isn't stored, so pours are not shown as filled areas (stated in the viewer) |
+| Zones | Outline polygon at low opacity, not the filled copper (stated in the viewer). The copper is in the model since schema 1.2 and counts in connections; drawing it comes with zone filling in Studio 5.4 |
 | Silkscreen, fab, courtyard, mask, paste, user layers | Their graphics; text is not parsed, so it isn't drawn |
 | Components | Selection box from the courtyard (falls back to fab/silk graphics, then pads) |
 
@@ -113,9 +113,13 @@ process's max RSS. The machine is the development container (x86-64, shared CPU)
 
 | Board | Size | Tracks | Parse | Analysis (all checks without KiCad DRC) | Optimization (area, manufacturability, placement) | Export (patch + verify) |
 |---|---|---|---|---|---|---|
-| KiCad `pic_programmer` 9.0 | 0.7 MB | 370 | 0.1 s | 0.06 s | 0.15 s | 0.45 s |
-| KiCad `video` 7.0 | 8.5 MB | 7,951 | 1.7 s, 182 MB | 0.4 s | 3.7 s | 3.5 s, 266 MB |
-| Stress board | 49.7 MB | 356,940 | 23–28 s, 1.9 GB | 12 s | 61 s, 2.4 GB | 65 s |
+| KiCad `pic_programmer` 9.0 | 0.7 MB | 370 | 0.2 s | 0.06 s | 1.4 s | 0.6 s |
+| KiCad `video` 7.0 | 8.5 MB | 7,951 | 2.0 s, 206 MB | 0.6 s | 8.8 s | 4.2 s, 290 MB |
+| Stress board | 49.7 MB | 356,940 | 23–27 s, 1.9 GB | 37 s | 135 s, 2.6 GB | 64 s |
+
+Measured again with Studio 5.3. Optimization includes the placement search that came with Phase 3. The analysis now works
+out connections with the filled copper, by KiCad's rules; that is most of its time on the stress board (12 s before),
+whose nets are in thousands of pieces. A real board takes a second at most, also with nothing routed yet.
 
 - **Stress board.** `scripts/bench_stage2.py --make-stress 47 out.kicad_pcb` builds it by repeating
   the `video` board's tracks and vias 44 times beside the original. It's for timing only; its
@@ -124,14 +128,14 @@ process's max RSS. The machine is the development container (x86-64, shared CPU)
   - Before the M8 work: 83 s and 4.7 GB, which failed inside the sandbox's 3 GB limit.
   - The verifier now parses the original once, and the patcher shares that tree with the adapter.
   - It keeps only a compact digest of the expected result before re-parsing the patched file.
-  - Run through the real sandbox (`run_exporter`, 3 GB address-space limit), it succeeds in 54 s.
+  - Run through the real sandbox (`run_exporter`, 3 GB address-space limit), it succeeds in 55 s with 2.2 GB.
   - The export job gets twice the parser time limit (120 s by default).
 - **Limits in production.**
   - Parser: 60 s and 3 GB per file (`VIA_PARSER_TIMEOUT_SECONDS`, `VIA_PARSER_MEMORY_LIMIT_MB`).
   - Analysis and optimization jobs: up to parser time + `VIA_ANALYSIS_TIMEOUT_SECONDS` (300 s) +
     120 s; a heartbeat lets the reaper recover a run whose worker died.
   - Uploads: 50 MB.
-  - At the upload limit, the slowest step is optimization on dense boards (about 1 minute). It runs
+  - At the upload limit, the slowest step is optimization on dense boards (about 2 minutes). It runs
     in the worker, never in a request.
 - **Load test.** `scripts/load_test.py`, run against the Docker Compose stack with one worker:
   - 6 concurrent uploads of the 6.5 MB KiCad 8 `video` board: all accepted in under 2 s each;

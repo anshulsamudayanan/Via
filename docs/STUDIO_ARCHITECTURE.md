@@ -25,7 +25,7 @@ Measured on the real KiCad 9 `video` demo (189 components, 2118 pads, 7932 track
 | In the file | In VIA's model |
 |---|---|
 | 1052 text items (silkscreen, fab, properties) | Property values only; text is not placed or drawn |
-| 8 filled copper areas, 119,163 points | A `filled` flag only |
+| 8 filled copper areas, 119,163 points | A `filled` flag only. Stored since 5.3 (schema 1.2) |
 | Custom pad primitives, chamfers, trapezoid deltas | The bounding size only |
 | Dimensions, groups, images, 3D models | Nothing |
 
@@ -33,8 +33,8 @@ Two consequences:
 
 1. **Studio must never save by regenerating a board from the model.** That would silently delete all of
    the above. Saving stays "patch the original file, then verify by re-parsing".
-2. **Connectivity through copper pours can't be computed yet.** Until fills are stored, a pad that is
-   connected only by a pour must be reported as "unknown", never as unconnected.
+2. **Connectivity through copper pours needs the filled copper.** It is stored since 5.3. In a revision stored
+   before that, a net with a filled zone is reported as "unknown", never as unconnected.
 
 ## 2. Boundaries
 
@@ -42,16 +42,16 @@ Two consequences:
 |---|---|---|---|
 | 1 | PCB data model | `services/pcb-engine` `via_pcb.models`; mirrored in `packages/types` | exists |
 | 2 | Rendering engine | `apps/web/lib/pcb` (render model, batches) and `apps/web/lib/studio` (scene, overlay) | 5.1 |
-| 3 | Editing engine | Operations in `via_opt.changes`, written to the file by `via_pcb.patch` and `via_pcb.footprint_edit`; client document in `apps/web/lib/studio` | 5.2 |
-| 4 | Connectivity engine | `via_pcb` (deterministic, server and tests), with a client copy for live feedback | 5.3 |
-| 5 | Routing engine | `apps/web/lib/studio` for interaction; the server validates the result | 5.3 |
+| 3 | Editing engine | Operations in `via_opt.changes`, written to the file by `via_pcb.patch`, `footprint_edit` and `track_edit`; client document in `apps/web/lib/studio` | 5.2, 5.3 |
+| 4 | Connectivity engine | `via_pcb.analysis.connectivity`, with a copy in `apps/web/lib/studio/connectivity.ts` for live feedback; both are held to KiCad's own counts | 5.3 |
+| 5 | Routing engine | `apps/web/lib/studio` (`route.ts`, `routing.ts`, `clearance.ts`); the server validates what comes out like any other edit | 5.3 |
 | 6 | Validation engine | `via_pcb.analysis` and KiCad DRC (`eda-runner`) | exists, wired in 5.5 |
 | 7 | Optimization engine | `services/optimization` | exists, wired in 5.5 |
 | 8 | AI integration | `services/ai-engine`; may only produce *proposed* changes | exists, wired in 5.5 |
 
 No new service, queue or database is needed.
 
-## 3. Editing (5.2)
+## 3. Editing (5.2 and 5.3)
 
 **One operation type.** An edit is a `Change`: it names an object by its stable id and says what its state *is*
 afterwards. The server reads the value before from the parsed design. A client value is never trusted.
@@ -70,26 +70,63 @@ save -> one change per object -> patch the original file -> parse it again and c
 | **Undo moves a cursor** | The board is always the revision plus the transactions up to the cursor, worked out per object. No inverse operations to get wrong |
 | **The draft is on the server, one per person and revision** | A crash or a closed tab loses nothing that was sent. Every write names the version it started from, so two tabs can't overwrite each other. Rules: [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts) |
 | **Saving is a change set** | Lineage, comparison, roll-back, follow-up analysis and the download come with it. A board file is stored per save, never per edit |
-| **The browser works out an edit by itself** | Dragging can't wait for a server. `component-state.ts` is the counterpart of `footprint_edit.py`; `edit-parity.test.ts` holds both to the same result on every part of every test board. What is written is the server's result alone |
+| **The browser works out an edit by itself** | Dragging can't wait for a server. `component-state.ts` is the counterpart of `footprint_edit.py` and `track_edit.py`; `edit-parity.test.ts` holds both to the same result on every part, track and via of every test board. What is written is the server's result alone |
 | **Objects keep their place in the scene** | New parts get places behind the others, and removed ones keep theirs. Selection and undo never have to look for an object that has moved in the list |
 
 ### What moves with a part
 
 Pads and drawings follow their footprint ([rules, checked against KiCad](CHANGE_MANAGEMENT.md#editing-footprints)).
-The copper attached to it can follow too ("Tracks follow moved parts", on by default): vias centred in one of its
-pads, and the ends of straight tracks that lie in one of its pads or in such a via, on the same net. They stay
-behind when they are locked, are arcs, or are on a layer that the pad leaves in a flip. Nothing is re-routed: a
+The copper attached to it can follow too ("Connected tracks follow what is moved", on by default): vias centred in
+one of its pads, and the ends of straight tracks that lie in one of its pads or in such a via, on the same net. They
+stay behind when they are locked, are arcs, or are on a layer that the pad leaves in a flip. Nothing is re-routed: a
 track that follows is stretched in a straight line, and can end up crossing other copper.
+
+**What is attached halfway along a track stays connected.** KiCad splits a track where a via or another track joins
+it, but Studio's Route tool doesn't, and older boards have many tracks that simply run through a pad or a via. When one
+end of such a track is moved, or what it runs through, it gets a corner at that place: the same track, now in pieces.
+On KiCad's `video` board 5 of 183 parts would lose a connection otherwise.
+
+### Tracks and vias
+
+A finished route, a dragged track or a changed width is one transaction like any other. It is made of `add_track`,
+`add_via`, `edit_track`, `edit_via`, `remove_track` and `remove_via`, each saying what the object is afterwards
+([what is written to the file](CHANGE_MANAGEMENT.md#editing-tracks-and-vias)).
+
+- **Drawing (Route, X).** A route begins on a pad, via or track, in a pour, or anywhere with a net highlighted. Clicks
+  place corners, at 45°, 90° or freely; `/` goes the other way round. V puts a via at the next click and goes on on the
+  other side; choosing another layer does the same for that layer. A click on copper of the same net, or a second click
+  at one place, finishes. Backspace takes back the last click; Esc and "Finish" keep what was clicked, "Cancel" keeps
+  nothing. The whole route is one undo step.
+- **Sizes.** A width that was typed comes first, then that of the track the route begins on, the net class, the most
+  used on the net and on the board, and KiCad's own default. Vias likewise. The bar above the board says which it was,
+  and warns below the board's minimum.
+- **Editing.** A track is slid sideways: its neighbours are lengthened or shortened, so all angles stay. A single track
+  has a handle at each end. Width, layer, net, lock, and a via's position, diameter and drill are fields, for one track
+  or many at once. T selects the whole way up to the next pads.
+- **The Via tool (V)** places vias by themselves, on the net of the copper under them.
 
 ### Connections
 
-After each edit Studio compares the nets it touched with the revision, by the exact shapes of pads, tracks and
-vias, and lists what came apart and what touches copper of another net now. It looks at nothing else:
+Studio works out what hangs together by the rules KiCad uses (written down in `via_pcb/analysis/connectivity.py`),
+pours included: for the whole board when it is opened, and after each edit for the nets that it changed. So all counts
+are those of the board on the screen, saved or not.
 
-- copper pours are left out, because VIA doesn't keep the fill and KiCad has to fill again anyway;
-- clearances aren't checked. That is what DRC is for, after saving.
+- **What is missing** is drawn as the shortest lines that would join a net, which are sides of the triangles of a
+  Delaunay triangulation (`delaunator`, as in KiCad). What the edits took apart is marked and listed first.
+- **Short circuits** are where copper of two nets touches. Those with a pour aren't looked for, because KiCad fills
+  pours again around the new copper.
+- **Pours are as KiCad left them in the file.** VIA doesn't fill zones, so near a pour the picture is only right again
+  after pressing B in KiCad. Studio says so in its messages.
 
-The connectivity of the whole board is Milestone 5.3.
+### Clearances
+
+While a track is drawn, and after something was moved, the new copper is checked the way KiCad 9's DRC does it: copper
+to copper by net classes, pads and board minimum, holes to copper, hole to hole, the board edge, and keep-out areas.
+With "Keep clearance" on, a click that would come too close is refused and the reason is shown; off, the place is only
+marked. A part or track that is moved isn't refused, since it may be on its way somewhere: the conflict is reported.
+
+Not looked at: pours, which KiCad clears when it fills them, and custom rules (`.kicad_dru`). KiCad's own DRC, run
+after saving, has the last word.
 
 ### Placing footprints
 
@@ -102,8 +139,7 @@ can't be placed: VIA has no footprint library, and importing `.kicad_mod` files 
 
 | Gap | Milestone |
 |---|---|
-| Insert and delete of tracks and vias in the file | 5.3 |
-| Ids for board graphics and outline segments; stored zone fills and text (additive schema 1.2) | 5.4 |
+| Filling zones; ids for board graphics and outline segments; text | 5.4 |
 | Proposals from Optimize and the AI in a draft, each with an explicit accept | 5.5 |
 
 These need API, database and schema changes, so each is confirmed with the project owner first.
@@ -147,14 +183,17 @@ check runs after the edit is on screen (`useDeferredValue`).
   (the KiCad and AutoCAD convention).
 - **Snapping** affects the crosshair, the coordinates shown and parts that are being moved. The part under the pointer
   is put on the grid by its anchor, and the others keep their distance to it. Nothing else is ever rounded.
-- **Moving:** drag a part that is selected, or press M and click where it goes. Dragging from anywhere else draws a
-  selection box. Esc or a right click puts everything back. On a touch screen one finger pans, so parts are moved with
+- **Moving:** drag what is selected, or press M and click where it goes. Dragging from anywhere else draws a
+  selection box. Esc or a right click puts everything back. On a touch screen one finger pans, so things are moved with
   the Move button and then a finger.
+- **Routing** goes by clicks, not by holding the button, so that it works by touch and with the keyboard alone (Enter
+  clicks, arrow keys move the end by a grid step). The end snaps to pads, vias and track ends of its net before it snaps
+  to the grid.
 - **Turning and flipping** go around the anchor of a single part, and around the middle of several. They work while
   moving too.
 - **A pad stands for its component**: it can't leave its footprint. Pads with the same number are one pin and share
   their net; pads without a number are each their own.
-- **Locked parts** aren't moved, turned, flipped or deleted.
+- **What is locked** isn't moved, turned, flipped or deleted, and doesn't follow.
 
 ## 5. Known limits
 
@@ -163,10 +202,15 @@ check runs after the edit is on screen (`useDeferredValue`).
 - **Custom, trapezoid and chamfered pads** are drawn and picked by their bounding rectangle.
 - Board drawings are selected by position in the file, because they have no stable id.
 - Revisions stored with schema 1.0 have no object ids. They can be viewed. To edit one, upload the board again.
-- **Only components can be edited**, with the tracks and vias attached to them. Tracks, vias, zones, drawings and the
-  outline by themselves follow in 5.3 and 5.4.
+- **Zones, drawings and the outline can't be edited yet**: 5.4.
+- **Routing draws what you click.** It doesn't push other tracks aside, look for a way around, remove loops, or tune
+  lengths and differential pairs.
+- New tracks are straight and new vias go through the whole board. Arcs, and blind, buried and micro vias of a board are
+  kept, shown and checked; an arc's ends can't be moved, so arcs don't follow either.
+- Custom, trapezoid and chamfered pads count as their bounding rectangle in connections and clearances too. Pads and vias
+  with a different size per layer, removed unused rings, and text or drawings on copper inside footprints aren't modelled.
 - **The schematic isn't changed.** *Update PCB from Schematic* in KiCad sets references, values and nets back.
-- **Copper pours are out of date after a move** until they are filled again in KiCad (B).
+- **Copper pours are out of date after a move or a new track** until they are filled again in KiCad (B).
 - Only footprints that the board uses can be placed (section 3).
 - Some edits are refused when saving, with the reason, because VIA would have to guess: see
   [Editing footprints](CHANGE_MANAGEMENT.md#editing-footprints). The draft is kept.
@@ -203,25 +247,39 @@ KiCad 9's demo board. The stress board is that board's tracks and vias copied 44
 Above 40,000 tracks and pads, or 3,000 selected objects, moving the view shows the last full frame scaled, and
 the exact drawing follows 140 ms after the movement stops.
 
-### Editing (5.2)
+### Editing (5.2, measured again with 5.3)
 
-The same browser and boards, Next.js production build. The part is U20, with the board around it in view.
+The same browser and boards, Next.js production build. The part is U20 (24 pads), with the board around it in
+view. The times include working out the connections again.
 
 | | `video` (KiCad 9) | Stress, 49.7 MB |
 |---|---|---|
-| Carry a part, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
-| Pick up a part, once | 70 ms | 350 ms |
-| Turn it on the way, once | under 50 ms | 280 ms |
-| Put it down, once | 60 ms | 400 ms for the longest step, 900 ms until all is drawn |
-| Undo, redo or a nudge | 50 to 57 ms | about 400 ms |
-| Work out what it did to connections, after it is on screen | under 50 ms | 220 ms |
-| Delete | 52 ms | 330 ms |
-| Save, until the next revision exists | 5.5 s | 85 s |
+| Open Studio, all connections known | 0.8 s | 5.5 s |
+| Carry a part or slide a track, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
+| Pick up a part, once | 70 ms | 375 ms |
+| Turn it on the way, once | under 50 ms | 260 ms |
+| Put it down, once | 83 ms | 1.1 s the first time |
+| Undo, redo, a nudge or a deletion | up to 67 ms | 0.6 to 0.85 s |
+| Pick up a track, put it down | 33 ms, 33 ms | 0.3 s, 0.4 s |
+| Save, until the next revision exists (5.2) | 5.5 s | 85 s |
 
-On the stress board nearly all of an edit's time is the browser drawing the 100,000 and more tracks of a layer
-again. Drawing the board in tiles would avoid that; it is left for 5.6, because boards of that size are rare.
-Saving parses three times (the original, the edited file to verify it, and once more to import it), in the
-background worker.
+### Routing (5.3)
+
+A track is drawn across the densest part of the board, with "Keep clearance" off.
+
+| | `video` (KiCad 9) | Stress, 49.7 MB |
+|---|---|---|
+| Draw, with the clearance check on every move, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
+| Begin, once | 33 ms | 0.5 s |
+| Corner | 17 ms | 93 ms |
+| Via | 33 ms | 0.4 s |
+| Finish | 67 ms | 1.0 s |
+| Undo, redo | 33 ms | 0.7 s, 0.6 s |
+
+On the stress board an edit's time is split between the browser drawing the 100,000 and more tracks of a layer again,
+and the connections of nets that are in thousands of pieces there. Drawing the board in tiles would help with the
+first; it is left for 5.6, because boards of that size are rare. Saving parses three times (the original, the edited
+file to verify it, and once more to import it), in the background worker.
 
 Real graphics hardware wasn't available to measure.
 
@@ -231,7 +289,7 @@ Real graphics hardware wasn't available to measure.
 |---|---|---|
 | 5.1 | Studio foundation: workspace, canvas, layers, navigation, object selection, rendering architecture | done |
 | 5.2 | Component editing: move, turn, flip, copy, place, delete, properties, fields, nets; draft with undo and redo; saving into the original file | done |
-| 5.3 | Routing: ratsnest, tracks, vias, connectivity | planned |
+| 5.3 | Routing: drawing tracks, vias, editing both, what is connected and what is missing, clearances | done |
 | 5.4 | Outline, zones and fills, more object editing | planned |
 | 5.5 | Analysis, Optimize, Learn and AI inside Studio, with approvals | planned |
 | 5.6 | Version history, export validation in KiCad, performance, shortcuts, documentation | planned |
@@ -272,3 +330,22 @@ No API, database, authorization or parser change.
    engine's results on 14 boards; `editing.test.ts`, `controller.test.ts`, `draft-sync.test.ts` and `studio.test.tsx`
    cover history, attached tracks, connections, lost answers, two tabs and the panels;
    `tests/integration/test_drafts_api.py` covers the API; `e2e/studio.spec.ts` goes from a drag to the KiCad file.
+
+### What 5.3 consists of
+
+1. Engine: `via_pcb/track_edit.py` (tracks and vias in the file, in the style of the KiCad version that wrote it),
+   `via_opt/changes.py` (`add_`, `edit_` and `remove_` for `track` and `via`), `analysis/connectivity.py` (KiCad's rules for
+   what hangs together), model schema 1.2 (filled copper of zones, nets of drawings on copper).
+2. API: the new kinds of edits in drafts and change sets. No migration, no new route, no change to access rules.
+3. Browser, no React: `copper.ts` and `shapes.ts` (what is copper, and in what shape), `connectivity.ts`, `clearance.ts`
+   (KiCad's spacing rules), `route.ts` (a track being drawn, and its sizes), `routing.ts` (the Route and Via tools),
+   `track-drag.ts` (sliding a track), `carry.ts` (what follows what, and the corners that keep it connected).
+4. Interface: Route and Via tools with their bar of sizes and layers (`route-options.tsx`), properties of tracks and vias
+   (`copper-properties.tsx`), the Connectivity panel, missing connections on the board, counts per net.
+5. One new dependency, `delaunator` 5.1.0 (ISC): the lines of a ground net in thousands of pieces take 0.1 s with it,
+   and took over 2 s without.
+6. Tests: `scripts/kicad_connectivity.py` and `scripts/kicad_clearance.py` ask KiCad 9.0.6 itself what is unconnected (10
+   boards, 6 variants each) and what is too close (8 boards, 3 variants each); engine and browser must give the same
+   numbers. `edit-parity.test.ts` compares every kind of edit of tracks and vias in the browser with the file that the
+   engine writes. `real-boards.test.ts` moves every part of two boards and checks that nothing comes apart. A net is
+   drawn, saved, downloaded and compared in `e2e/studio.spec.ts`.

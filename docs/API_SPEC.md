@@ -213,7 +213,8 @@ See docs/CHANGE_MANAGEMENT.md.
 
 ### Studio drafts (Stage 5, Milestone 5.2)
 Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else can read it. See
-[CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts).
+[CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts). `kind` is `add_`, `edit_` or `remove_` followed by `component`,
+`track` or `via` (tracks and vias since 5.3); what `after` may hold is checked for each.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|

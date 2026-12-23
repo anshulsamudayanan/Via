@@ -100,7 +100,7 @@ Findings are grouped by net, via size or component, with up to 100 objects and 5
 `board_outline`, `design_rules_source`, `import_warnings` (see docs/FINDINGS_SYSTEM.md).
 
 ## Not analysed (yet)
-- **Zone fills:** not stored. Zone clearance, fill islands and thermal reliefs come from KiCad DRC.
+- **Zone fills** are stored and count in `copper_islands`. Zone clearance and thermal reliefs come from KiCad DRC.
 - **Stripline impedance, differential pairs, length matching:** not implemented.
 - **Thermal simulation; current density in planes:** not implemented. IPC-2221 applies to tracks only.
 - **Text and silkscreen-over-pad:** VIA doesn't parse text; KiCad DRC covers silkscreen over copper.

@@ -73,7 +73,8 @@ via/
       lib/pcb/                    viewer: render model, viewport math, Canvas renderer, palette
       components/viewer/          BoardViewer (canvas, layers, components, info panel)
       lib/studio/                 VIA Studio core, no React: scene, spatial index, hit tests, controller, overlays,
-                                  editing (editor, carry, component-state, live-board), edit history and draft sync
+                                  editing (editor, carry, component-state, live-board), routing, connectivity and
+                                  clearances, edit history and draft sync
       components/studio/          VIA Studio workspace (docs/STUDIO_ARCHITECTURE.md)
       proxy.ts                    signed-out page-load redirect (UX only; API is the boundary)
   packages/
@@ -233,6 +234,7 @@ be at least two weeks old at the time of pinning.
 | @testing-library/user-event (dev) | Realistic interaction in form tests |
 | anthropic (optional extra of via-ai-engine) | Anthropic provider adapter; not installed by default or in images |
 | lucide-react | Icons |
+| delaunator (with robust-predicates) | Studio: the shortest missing connections of a net, from a Delaunay triangulation as in KiCad. Over 20 times faster than searching on a net in thousands of pieces |
 | vitest, vite, jsdom, @testing-library/react (dev) | Frontend unit/component tests |
 | @playwright/test (dev) | End-to-end browser tests against the running stack |
 | eslint 9 + eslint-config-next | Linting (ESLint 10 is not yet supported by Next's plugins) |

@@ -221,7 +221,8 @@ def ratsnest(groups: list[list[Piece]]) -> list[tuple[float, Vec, Vec]]:
     Borůvka's algorithm: every group but the largest looks for its nearest neighbour, they merge, and so on. A grid
     answers "nearest", so a power net with thousands of pads takes a moment, not minutes.
     """
-    nodes = [(p, i) for i, group in enumerate(groups) for piece in group for p in piece.anchors]
+    # Every place once: where a track ends, the next one begins.
+    nodes = list(dict.fromkeys((p, i) for i, group in enumerate(groups) for piece in group for p in piece.anchors))
     if len(groups) < 2:
         return []
     xs, ys = [p[0] for p, _ in nodes], [p[1] for p, _ in nodes]

@@ -255,7 +255,12 @@ Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITE
   original KiCad file as the next revision. Migration `0012` and four draft endpoints. Checked against KiCad itself
   ([CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#checked-against-kicad)). Also corrects pads with a drill offset in the
   checks and the board view: the offset moves the copper, not the hole.
-- **5.3 Routing**, **5.4 Advanced editing**, **5.5 Intelligence**, **5.6 Professionalization**: planned.
+- **5.3 Routing ✅** draw tracks at 45°, 90° or freely, on any copper layer and through vias; place vias; slide, reshape,
+  widen, re-layer and delete both, with everything attached staying connected; missing connections and short circuits of
+  the whole board, live and with its pours; clearances by KiCad's rules while drawing. Model schema 1.2 (filled copper),
+  new kinds of edits in the existing draft endpoints, no migration. Connections and clearances give KiCad 9.0.6's own
+  numbers on the real boards.
+- **5.4 Advanced editing**, **5.5 Intelligence**, **5.6 Professionalization**: planned.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 
