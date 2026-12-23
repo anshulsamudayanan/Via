@@ -110,12 +110,12 @@ def test_layer_changes_have_their_limits():
 def test_layers_keep_names_of_their_own():
     d = board()
     rename = [ch("edit_layer", "F.Cu", user_name="B.Cu"), ch("edit_layer", "B.Cu", user_name="F.Cu")]
-    with pytest.raises(ValueError, match="B.Cu is already the name of another layer"):
+    with pytest.raises(ValueError, match=r"B\.Cu is already the name of another layer"):
         resolve(d, rename[:1])
     resolve(d, rename)  # two that swap theirs
     with pytest.raises(ValueError, match="Ground is already the name of another layer"):
         resolve(d, [ch("edit_layer", "F.Cu", user_name="Ground"), ch("edit_layer", "B.Cu", user_name="Ground")])
-    with pytest.raises(ValueError, match="B.Cu is already"):  # without a name it is called B.Cu
+    with pytest.raises(ValueError, match=r"B\.Cu is already"):  # without a name it is called B.Cu
         resolve(d, [ch("edit_layer", "F.Cu", user_name="B.Cu"), ch("edit_layer", "B.Cu", user_name="")])
 
 
