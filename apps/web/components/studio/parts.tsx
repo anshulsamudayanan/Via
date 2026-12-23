@@ -16,27 +16,30 @@ interface ToolButtonProps {
   tool?: boolean;
   /** Nothing to act on right now. */
   disabled?: boolean;
-  /** Not built yet: the button stays focusable so the reason can be read, and does nothing. */
-  planned?: string;
+  /** Why it can't be used, when that isn't plain to see. The button stays focusable so the reason can be read. */
+  cant?: string | null;
 }
 
-export function ToolButton({ label, keys, icon, onClick, pressed, tool, disabled, planned }: ToolButtonProps) {
-  const off = disabled || Boolean(planned);
+export const toolStyle = (off: boolean, pressed: boolean | undefined, tool = false) =>
+  cn(
+    "flex h-7 min-w-7 shrink-0 items-center justify-center rounded-[4px] [&>svg]:size-4",
+    off ? "cursor-not-allowed text-subtle/50" : pressed ? (tool ? "bg-accent text-accent-foreground" : "bg-surface-hover text-foreground") : "text-muted hover:bg-surface-hover hover:text-foreground",
+  );
+
+export function ToolButton({ label, keys, icon, onClick, pressed, tool, disabled, cant }: ToolButtonProps) {
+  const off = disabled || Boolean(cant);
   return (
     <Tooltip
       side="bottom"
-      content={planned ? `${label}: ${planned}` : <>{label}{keys ? <span className="ml-1.5 font-mono text-subtle">{keys}</span> : null}</>}
+      content={cant ? `${label}: ${cant}` : <>{label}{keys ? <span className="ml-1.5 font-mono text-subtle">{keys}</span> : null}</>}
     >
       <button
         type="button"
-        aria-label={planned ? `${label} (not available yet)` : label}
+        aria-label={cant ? `${label}. ${cant}` : label}
         aria-pressed={pressed}
         aria-disabled={off || undefined}
         onClick={off ? undefined : onClick}
-        className={cn(
-          "flex size-7 shrink-0 items-center justify-center rounded-[4px] [&>svg]:size-4",
-          off ? "cursor-not-allowed text-subtle/50" : pressed ? (tool ? "bg-accent text-accent-foreground" : "bg-surface-hover text-foreground") : "text-muted hover:bg-surface-hover hover:text-foreground",
-        )}
+        className={toolStyle(off, pressed, tool)}
       >
         {icon}
       </button>

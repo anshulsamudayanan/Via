@@ -4,8 +4,11 @@ import { useEffect } from "react";
 
 import type { StudioController } from "@/lib/studio/controller";
 import type { DraftSync } from "@/lib/studio/draft-sync";
+import type { DrawTool } from "@/lib/studio/drawing";
 
 const PAN_PX = 60;
+/** The tools for zones, shapes and texts, by the key that takes them. */
+export const DRAW_KEYS: Record<DrawTool, string> = { zone: "P", keepout: "K", line: "D", rect: "E", circle: "C", arc: "A", polygon: "Y", text: "I" };
 
 const TYPING = "input:not([type=checkbox]), select, textarea, [contenteditable=true], [role=menu], [role=dialog]";
 
@@ -19,10 +22,10 @@ function keyName(e: KeyboardEvent): string {
 /** Keyboard shortcuts for the whole workspace, except while typing or inside a menu or dialog. */
 export function useShortcuts(c: StudioController, sync: DraftSync | null, setHelp: (open: boolean) => void) {
   useEffect(() => {
-    const { editor, routing } = c;
-    /** Moves the end of the route or what is selected by a grid step, or the view when there is neither. */
+    const { editor, routing, drawing } = c;
+    /** Moves the end of what is drawn or what is selected by a grid step, or the view when there is neither. */
     const arrow = (dx: number, dy: number) => () => {
-      if (!routing.nudge(dx, dy) && !editor.nudge(dx, dy)) c.pan(-dx * PAN_PX, -dy * PAN_PX);
+      if (!routing.nudge(dx, dy) && !drawing.nudge(dx, dy) && !editor.nudge(dx, dy)) c.pan(-dx * PAN_PX, -dy * PAN_PX);
     };
     const actions: Record<string, () => void> = {
       s: () => c.setTool("select"),
@@ -56,6 +59,8 @@ export function useShortcuts(c: StudioController, sync: DraftSync | null, setHel
     };
     /** These act once, however long the key is held. */
     const once: Record<string, () => void> = {
+      ...Object.fromEntries(Object.entries(DRAW_KEYS).map(([tool, key]) => [key.toLowerCase(), () => c.setTool(tool as DrawTool)])),
+      b: () => void sync?.fill(),
       m: () => editor.pickUp(),
       r: () => editor.rotate(90),
       "Shift+R": () => editor.rotate(-90),
@@ -70,10 +75,10 @@ export function useShortcuts(c: StudioController, sync: DraftSync | null, setHel
         if (from !== undefined && editor.selected().length === 1) c.selectChain(from);
       },
       w: () => document.querySelector<HTMLInputElement>("[data-track-width]")?.select(),
-      Enter: () => (routing.route ? routing.fix() : editor.drop()),
+      Enter: () => (routing.route ? routing.fix() : drawing.tool ? drawing.fix() : editor.drop()),
       Delete: () => editor.remove(),
       Backspace: () => {
-        if (!routing.back()) editor.remove();
+        if (!routing.back() && !drawing.back()) editor.remove();
       },
       "Ctrl+D": () => editor.duplicate(),
       "Ctrl+S": () => void sync?.save(),

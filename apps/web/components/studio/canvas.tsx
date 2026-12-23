@@ -1,15 +1,17 @@
 "use client";
 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, useToast } from "@via/ui";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 
 import type { PointerInput, StudioController, StudioState } from "@/lib/studio/controller";
 import { formatLength } from "@/lib/studio/grid";
-import { KIND, KIND_NAMES } from "@/lib/studio/scene";
+import { KIND } from "@/lib/studio/scene";
 import { screenToWorld } from "@/lib/pcb/viewport";
 import { useTheme } from "@/lib/use-theme";
 
-import { useStudio } from "./context";
+import { useFilling, useStudio } from "./context";
+import { DRAW_LABELS } from "./draw-options";
+import { words } from "./parts";
 
 interface MenuAt {
   x: number;
@@ -18,8 +20,15 @@ interface MenuAt {
 }
 
 /** What to call an object in menus and announcements. */
-export function describe({ scene }: StudioController, i: number): string {
+export function describe({ live, scene }: StudioController, i: number): string {
   const label = scene.labels[i]!;
+  const own = live.ownAt(i);
+  if (own?.kind === "text") return `Text “${label}”`;
+  if (own?.kind === "graphic") return `${words(own.now.shape === "rect" ? "rectangle" : own.now.shape)} on ${own.now.layer}`;
+  if (own) {
+    const { keepout, name, net, layers } = own.now;
+    return `${keepout ? "Keep-out area" : "Zone"}${name ? ` ${name}` : ""}${net ? `, ${net}` : keepout ? "" : ", no net"}, on ${layers.length > 2 ? `${layers.length} layers` : layers.join(" and ")}`;
+  }
   switch (scene.kind[i]) {
     case KIND.component:
       return label || "Component without a reference";
@@ -27,12 +36,8 @@ export function describe({ scene }: StudioController, i: number): string {
       return `Pad ${label}`;
     case KIND.via:
       return label ? `Via, ${label}` : "Via, no net";
-    case KIND.track:
-      return `Track on ${scene.layerSets[scene.layers[i]!]![0]}${label ? `, ${label}` : ", no net"}`;
-    case KIND.zone:
-      return `Zone ${label}`;
     default:
-      return `Drawing on ${label}`;
+      return `Track on ${scene.layerSets[scene.layers[i]!]![0]}${label ? `, ${label}` : ", no net"}`;
   }
 }
 
@@ -40,6 +45,13 @@ export function describe({ scene }: StudioController, i: number): string {
 function routeText({ net, via, clicks }: NonNullable<StudioState["route"]>, layer: string | null): string {
   const what = `Routing ${net ?? "a track without a net"} on ${layer}${via ? `, a via to ${via} next` : ""}.`;
   return clicks ? `${what} ${clicks} ${clicks === 1 ? "corner" : "corners"} placed` : `${what} Move the end with the pointer or the arrow keys. Enter places a corner, twice at one place it finishes. V for a via, Escape to stop`;
+}
+
+/** The same for a shape or a text. */
+function drawText({ drawing: { tool, layer } }: StudioController, { placed, pen }: StudioState): string {
+  const what = tool === "text" ? `Placing the text ${pen.text.trim() || "that you type"} on ${layer}.` : `Drawing: ${DRAW_LABELS[tool!].toLowerCase()} on ${layer}.`;
+  if (placed) return `${what} ${placed} ${placed === 1 ? "corner" : "corners"} placed`;
+  return `${what} Move with the pointer or the arrow keys, Enter places ${tool === "text" ? "it" : "a corner"}, Escape to stop`;
 }
 
 export function StudioCanvas({ designName }: { designName: string }) {
@@ -88,11 +100,12 @@ export function StudioCanvas({ designName }: { designName: string }) {
   }, [controller]);
 
   const carrying = state.carrying !== null;
-  const routing = state.route !== null;
+  const { tool } = controller.drawing;
+  const drawing = state.route !== null || state.placed > 0 ? "begun" : tool === "text" ? null : tool; // the text has to be typed first
   // Enter and Escape are for what is being carried or drawn now, not for the button that was pressed before.
   useEffect(() => {
-    if (carrying || routing) wrap.current?.focus({ preventScroll: true });
-  }, [carrying, routing]);
+    if (carrying || drawing) wrap.current?.focus({ preventScroll: true });
+  }, [carrying, drawing]);
 
   const input = (e: PointerEvent): PointerInput => {
     const r = wrap.current!.getBoundingClientRect();
@@ -100,7 +113,7 @@ export function StudioCanvas({ designName }: { designName: string }) {
   };
 
   const { selection } = state;
-  const announced = carrying ? `${state.carrying}. Move with the pointer or the arrow keys, Enter to put down, Escape to put back` : state.route ? routeText(state.route, state.activeLayer) : selection.length === 1 ? `Selected ${describe(controller, selection[0]!)}` : selection.length ? `${selection.length} objects selected` : "Nothing selected";
+  const announced = carrying ? `${state.carrying}. Move with the pointer or the arrow keys, Enter to put down, Escape to put back` : state.route ? routeText(state.route, state.activeLayer) : tool ? drawText(controller, state) : selection.length === 1 ? `Selected ${describe(controller, selection[0]!)}` : selection.length ? `${selection.length} objects selected` : "Nothing selected";
   return (
     <div className="relative h-full w-full">
       <div
@@ -147,10 +160,11 @@ const Keys = ({ children }: { children: string }) => <span aria-hidden="true" cl
 
 function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => void; focusCanvas: () => void }) {
   const leftByClick = useRef(false);
-  const { controller, state } = useStudio();
+  const { controller, state, sync } = useStudio();
   const { push } = useToast();
   const { scene, editor } = controller;
   const { selection } = state;
+  const { filling, why } = useFilling();
   const items = state.editable ? editor.selected() : [];
   const locked = items.length > 0 && items.every((i) => scene.locked[i]);
   const single = selection.length === 1 ? selection[0]! : null;
@@ -159,6 +173,18 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
   const parent = single !== null && scene.kind[single] === KIND.pad ? scene.parent[single]! : null;
   const others = at.found.filter((i) => !selection.includes(i)).slice(0, 6);
   const layer = single !== null && scene.kind[single] !== KIND.component ? scene.layerSets[scene.layers[single]!]! : [];
+  const own = single === null ? null : controller.live.ownAt(single);
+  const name = own?.kind === "text" ? own.now.text : single !== null && own?.kind !== "graphic" ? scene.labels[single] : null;
+  const spot = useMemo(() => {
+    const [x, y] = screenToWorld(controller.viewport!, at.x, at.y);
+    const edge = own ? editor.cornerSpot(single!, { x, y }) : null;
+    const corner = controller.handleAt(at.x, at.y);
+    return {
+      add: edge && Math.hypot(edge.at.x - x, edge.at.y - y) <= 2 * controller.tolerance && !(corner && typeof corner.grip !== "string" && corner.grip.what === "corner") ? edge : null,
+      remove: corner && typeof corner.grip !== "string" && corner.grip.what === "corner" ? editor.withoutCorner(corner.i, corner.grip) : null,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- where the menu was opened, not where the board is by now
+  }, []);
 
   const copy = async (text: string) => {
     try {
@@ -208,6 +234,9 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
         ) : null}
         {isCopper ? <DropdownMenuItem className={item} onSelect={() => controller.selectChain(single!)}>Select all of it, up to its pads<Keys>T</Keys></DropdownMenuItem> : null}
         {isCopper ? <DropdownMenuSeparator /> : null}
+        {spot.add ? <DropdownMenuItem className={item} onSelect={() => editor.addCorner(single!, spot.add!)}>Add a corner here</DropdownMenuItem> : null}
+        {spot.remove ? <DropdownMenuItem className={item} onSelect={spot.remove}>Remove this corner</DropdownMenuItem> : null}
+        {own?.kind === "zone" && !own.now.keepout && state.editable && !filling && !why ? <DropdownMenuItem className={item} onSelect={() => void sync?.fill()}>Fill all zones<Keys>B</Keys></DropdownMenuItem> : null}
         {items.length ? (
           <>
             {locked ? null : (
@@ -217,8 +246,8 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
                 <DropdownMenuItem className={item} onSelect={() => editor.flip()}>Flip to the other side<Keys>Shift+F</Keys></DropdownMenuItem>
               </>
             )}
-            {items.some((i) => scene.kind[i] === KIND.component) ? <DropdownMenuItem className={item} onSelect={() => editor.duplicate()}>Duplicate<Keys>Ctrl+D</Keys></DropdownMenuItem> : null}
-            <DropdownMenuItem className={item} onSelect={() => editor.lock(!locked)}>{locked ? "Unlock" : "Lock"}</DropdownMenuItem>
+            {items.some((i) => scene.kind[i] === KIND.component || controller.live.ownAt(i)) ? <DropdownMenuItem className={item} onSelect={() => editor.duplicate()}>Duplicate<Keys>Ctrl+D</Keys></DropdownMenuItem> : null}
+            {items.some(editor.canLock) ? <DropdownMenuItem className={item} onSelect={() => editor.lock(!locked)}>{locked ? "Unlock" : "Lock"}</DropdownMenuItem> : null}
             {locked ? null : <DropdownMenuItem className={item} onSelect={() => editor.remove()}>Delete<Keys>Del</Keys></DropdownMenuItem>}
             <DropdownMenuSeparator />
           </>
@@ -231,7 +260,7 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
           </>
         ) : null}
         {selection.length ? <DropdownMenuItem className={item} onSelect={() => controller.zoomTo(selection)}>Zoom to selection</DropdownMenuItem> : null}
-        {single !== null && scene.labels[single] ? <DropdownMenuItem className={item} onSelect={() => void copy(scene.labels[single]!)}>Copy {KIND_NAMES[scene.kind[single]!] === "component" ? "reference" : "name"}</DropdownMenuItem> : null}
+        {name ? <DropdownMenuItem className={item} onSelect={() => void copy(name)}>Copy {scene.kind[single!] === KIND.component ? "reference" : own?.kind === "text" ? "text" : "name"}</DropdownMenuItem> : null}
         <DropdownMenuItem className={item} onSelect={() => void copy(position())}>Copy position</DropdownMenuItem>
         {layer.length === 1 ? (
           <>

@@ -195,7 +195,8 @@ function drawParts(ctx: CanvasRenderingContext2D, parts: PartShapes, pads: boole
   drawShapes(ctx, parts, px);
 }
 
-function drawPours(ctx: CanvasRenderingContext2D, pours: LayerPrims["pours"], px: number): void {
+/** In the current colour. `px`: one pixel in mm. Callers keep the same array while the copper is unchanged. */
+export function drawPours(ctx: CanvasRenderingContext2D, pours: LayerPrims["pours"], px: number): void {
   if (!pours.length) return;
   const { islands, pens } = (px >= 2 * ROUGH ? roughPours : finePours)(pours);
   ctx.fill(islands, "nonzero");

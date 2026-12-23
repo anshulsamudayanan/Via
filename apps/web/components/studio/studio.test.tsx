@@ -1,5 +1,5 @@
 import { ApiError } from "@via/api-client";
-import type { PCBDesign } from "@via/types";
+import type { DraftFill, PCBDesign } from "@via/types";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,8 +27,8 @@ const properties = () => within(screen.getByRole("region", { name: "Properties" 
 const row = (list: string, name: RegExp) => within(screen.getByRole("list", { name: list })).getByRole("button", { name });
 /** What a property says: the text in its field when it can be edited. */
 const value = (label: string) => {
-  const shown = properties().getAllByText(label)[0]!.closest("dt")!.nextElementSibling!;
-  return shown.querySelector<HTMLInputElement | HTMLSelectElement>("input, select")?.value ?? shown.textContent;
+  const shown = properties().getAllByText(label).find((l) => l.closest("dt"))!.closest("dt")!.nextElementSibling!;
+  return shown.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>("input, select, textarea")?.value ?? shown.textContent;
 };
 
 // jsdom does no layout; give the canvas a size so there is a viewport.
@@ -37,6 +37,13 @@ const size = { clientWidth: 1000, clientHeight: 600 };
 const onScreen = (x: number, y: number) => {
   const scale = Math.min(880 / 50.05, 528 / 30.05);
   return { clientX: 500 + (x - 125) * scale, clientY: 300 + (y - 115) * scale };
+};
+const tap = (x: number, y: number, more: object = {}) => {
+  const canvas = screen.getByRole("application");
+  const at = { ...onScreen(x, y), button: 0, pointerId: 1, pointerType: "mouse", ...more };
+  fireEvent.pointerMove(canvas, at);
+  fireEvent.pointerDown(canvas, at);
+  fireEvent.pointerUp(canvas, at);
 };
 const original = Object.fromEntries(Object.keys(size).map((k) => [k, Object.getOwnPropertyDescriptor(Element.prototype, k)!]));
 beforeAll(() => {
@@ -56,6 +63,21 @@ describe("Studio", () => {
     expect(value("Pads")).toBe("7");
     expect(screen.getByRole("list", { name: "Components" }).querySelectorAll("li")).toHaveLength(4);
     expect(screen.getByRole("list", { name: "Messages" }).textContent).toContain("Texts are drawn in a plain typeface");
+  });
+
+  it("shows what zones, drawings and texts are, without fields for people who can't edit", async () => {
+    await open(client({ projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) } }));
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(101, 118)); // the edge of the GND zone on the back
+    expect((await screen.findByRole("menu")).textContent).toContain("Zone, GND, on B.Cu");
+    expect([value("Type"), value("Net"), value("Layers"), value("Pads"), value("Clearance"), value("Priority"), value("Locked")]).toEqual(["Copper zone", "GND", "B.Cu", "Thermal spokes", "0.500 mm", "0", "No"]);
+    expect(value("Area")).toBe("1344.0 mm²"); // from (101, 101) to (149, 129)
+    expect(properties().getByText(/^Filled as in the file\./)).toBeTruthy();
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(105, 124)); // the circle on the silkscreen, r = 1 around (105, 125)
+    expect([value("Shape"), value("Layer"), value("Diameter"), value("Filled")]).toEqual(["Circle", "F.SilkS", "2.000 mm", "No"]);
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(125, 127));
+    expect([value("Text"), value("Layer"), value("Height"), value("Line width"), value("Style"), value("Rotation")]).toEqual(["VIA REF A", "F.SilkS", "1.000 mm", "0.150 mm", "Plain", "0°"]);
+    expect(properties().queryAllByRole("textbox")).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Edit layers" })).toBeNull();
   });
 
   it("shows a component's properties, and its pads' nets", async () => {
@@ -157,7 +179,7 @@ describe("Studio", () => {
 
   it("says which tools don't exist yet, and doesn't pretend to have results", async () => {
     await open();
-    expect(screen.getByRole("button", { name: "Validate (not available yet)" }).getAttribute("aria-disabled")).toBe("true");
+    expect(screen.getByRole("button", { name: "Validate. runs inside Studio from Milestone 5.5" }).getAttribute("aria-disabled")).toBe("true");
     await userEvent.click(screen.getByRole("tab", { name: "Design rules" }));
     expect(screen.getByRole("link", { name: "Analysis" }).getAttribute("href")).toBe("/projects/p1/designs/d1?tab=analysis");
   });
@@ -369,14 +391,6 @@ describe("editing in Studio", () => {
   });
 
   /** A click on the board, in mm. */
-  const tap = (x: number, y: number, more: object = {}) => {
-    const canvas = screen.getByRole("application");
-    const at = { ...onScreen(x, y), button: 0, pointerId: 1, pointerType: "mouse", ...more };
-    fireEvent.pointerMove(canvas, at);
-    fireEvent.pointerDown(canvas, at);
-    fireEvent.pointerUp(canvas, at);
-  };
-
   it("draws a track with the keyboard alone, and puts it on the board as one edit", async () => {
     await open(editing());
     tap(115, 110); // the SIG track from R1.2 to the via at (118, 110)
@@ -482,6 +496,258 @@ describe("editing in Studio", () => {
     expect(server.transactions.map((t) => [t.label, t.changes.length])).toEqual([["Edit a track: width", 1], ["Move a track's end", 3], ["Edit 4 tracks: width", 4], ["Edit 5 objects: locked", 5]]);
   });
 
+  it("draws a zone on a net, has KiCad fill it, and says when its copper is out of date", async () => {
+    await open(editing());
+    expect(screen.queryByText(/without copper|out of date/)).toBeNull();
+    press("p");
+    const options = within(screen.getByRole("toolbar", { name: "Zone options" }));
+    await userEvent.selectOptions(options.getByLabelText("Layer"), "F.Cu");
+    await userEvent.selectOptions(options.getByLabelText("Net"), "VCC");
+    for (const [x, y] of [[125, 107], [135, 107], [135, 113]] as const) tap(x, y);
+    expect(screen.getByRole("application").textContent).toContain("Drawing: zone on F.Cu. 3 corners placed");
+    await userEvent.click(options.getByRole("button", { name: "Close" }));
+    press("Escape");
+    expect([value("Type"), value("Net"), value("Area")]).toEqual(["Copper zone", "VCC", "30.0 mm²"]); // it is selected
+    expect(field("F.Cu").checked).toBe(true);
+    expect(properties().getByText(/^Not filled\. KiCad makes the copper\./)).toBeTruthy();
+    expect(names("Messages").join()).toContain("One zone has no copper yet");
+    await settled();
+    const { id } = server.transactions[0]!.changes[0]!.target;
+    // From (126, 107.2) to (134.8, 107.2) and (134.8, 112.6), in steps of 0.1 µm. KiCad leaves the other zone without copper.
+    const island = { layer: "F.Cu", path: [1_260_000, 1_072_000, 88_000, 0, 0, 54_000], stroke: 0 };
+    server.fills = [{ status: "done", kicad_version: "9.0.6", rules: "defaults", ids: [id, normalized.zones[0]!.id!], copper: [[island], []] } satisfies DraftFill];
+    await userEvent.click(screen.getByRole("button", { name: "Zones out of date" })); // the other one may have to keep clear of it
+    expect(await screen.findByRole("button", { name: "Undo: Fill zones" }, { timeout: 5000 })).toBeTruthy();
+    expect(properties().getByText(/^Filled by KiCad 9\.0\.6, with its own default clearances/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /without copper|out of date/ })).toBeNull();
+    tap(101, 118);
+    expect(properties().getByText(/^KiCad filled it, and no copper was left\./)).toBeTruthy();
+    tap(130, 107);
+    await change("Clearance", "0.3"); // its copper would be different now, so it is gone
+    expect(properties().getByText(/^Not filled\./)).toBeTruthy();
+    press("z", { ctrlKey: true });
+    tap(115, 110); // the SIG track
+    press("Delete");
+    expect(names("Messages").join()).toContain("is from before your last edits");
+    expect(screen.getByRole("button", { name: "Zones out of date" })).toBeTruthy();
+    await settled();
+    expect(server.transactions.map((t) => t.changes.map((c) => c.kind))).toEqual([["add_zone"], ["fill_zones"], ["remove_track"]]);
+  }, 15_000);
+
+  it("says why zones can't be filled", async () => {
+    const d = structuredClone(normalized);
+    d.zones = [];
+    const first = renderWith(<Studio />, editing({ pcb: { normalized: vi.fn().mockResolvedValue(d) } }));
+    await screen.findByRole("application");
+    expect(button("Fill all zones with KiCad. This board has no copper zone.").getAttribute("aria-disabled")).toBe("true");
+    first.unmount();
+    const { get } = server.drafts;
+    await open(editing({ drafts: { ...server.drafts, get: async () => ({ ...(await get()), kicad: false }) } }));
+    expect(button("Fill all zones with KiCad. KiCad isn't connected to this VIA, so zones can't be filled here.")).toBeTruthy();
+  });
+
+  it("edits a zone: its net, layers and how it is filled, within what KiCad takes", async () => {
+    await open(editing());
+    tap(101, 118);
+    expect(value("Net")).toBe("GND");
+    await change("Net", "NOPE");
+    expect(properties().getByRole("alert").textContent).toBe("There is no net with this name on the board.");
+    await change("Net", "VCC");
+    await change("Name", "Power");
+    expect(field("B.Cu").matches(":disabled")).toBe(true); // the only layer
+    await userEvent.click(field("F.Cu"));
+    await change("Priority", "1.5");
+    expect(properties().getByRole("alert").textContent).toMatch(/^A whole number up to 10000/);
+    await change("Priority", "2");
+    await change("Min. width", "0.6"); // the spokes are 0.5 wide
+    expect(properties().getByRole("alert").textContent).toBe("Not wider than the spokes.");
+    await change("Min. width", "0.4");
+    await userEvent.selectOptions(field("Pads"), "Solid");
+    expect(properties().queryByLabelText("Spoke width")).toBeNull();
+    await change("Min. width", "0.6");
+    await userEvent.selectOptions(field("Pads"), "Thermal spokes"); // makes the spokes as wide as the zone needs
+    expect(value("Spoke width")).toBe("0.6");
+    await userEvent.selectOptions(field("Islands"), "Remove small ones");
+    expect(value("Smaller than")).toBe("10");
+    await userEvent.selectOptions(field("Smoothing"), "Fillet");
+    await change("Radius", "1");
+    await userEvent.click(field("Locked: can't be moved or deleted"));
+    await settled();
+    expect(server.transactions.map((t) => t.changes[0]!.after)).toEqual([
+      { net: "VCC" }, { name: "Power" }, { layers: ["F.Cu", "B.Cu"] }, { priority: 2 }, { min_thickness: 0.4 }, { pad_connection: "solid" }, { min_thickness: 0.6 },
+      { pad_connection: "thermal", thermal_bridge: 0.6 }, { islands: "below_area", island_area: 10 }, { smoothing: "fillet" }, { smoothing_radius: 1 }, { locked: true },
+    ]);
+  });
+
+  it("draws a keep-out area from the menu, and changes what it keeps out", async () => {
+    await open(editing());
+    await userEvent.click(button("Draw"));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Keep-out area/ }));
+    for (const [x, y] of [[125, 107], [135, 107], [135, 113], [125, 107]] as const) tap(x, y); // closed at its first corner
+    press("Escape");
+    expect(value("Type")).toBe("Keep-out area");
+    expect(["Tracks", "Vias", "Pads", "Copper of zones", "Footprints"].map((l) => field(l).checked)).toEqual([true, true, true, false, false]); // as KiCad begins
+    await userEvent.click(field("Copper of zones"));
+    await userEvent.click(field("Tracks"));
+    await settled();
+    expect(server.transactions.slice(1).map((t) => t.changes[0]!.after)).toEqual([
+      { keepout: { tracks: false, vias: false, pads: false, copper_pour: false, footprints: true } },
+      { keepout: { tracks: true, vias: false, pads: false, copper_pour: false, footprints: true } },
+    ]);
+  });
+
+  it("draws with the keyboard alone, and edits a shape by its measures", async () => {
+    await open(editing());
+    press("e");
+    const options = within(screen.getByRole("toolbar", { name: "Rectangle options" }));
+    await userEvent.selectOptions(options.getByLabelText("Layer"), "F.SilkS");
+    fireEvent.change(options.getByLabelText("Line width"), { target: { value: "0.2" } });
+    fireEvent.blur(options.getByLabelText("Line width"));
+    const canvas = screen.getByRole("application");
+    canvas.focus();
+    await userEvent.keyboard("{ArrowRight}{Enter}{ArrowRight>4/}{ArrowDown>2/}{Enter}"); // from the middle of the view, by 2 x 1 mm
+    expect(button("Undo: Draw a rectangle")).toBeTruthy();
+    press("Escape");
+    expect([value("Left"), value("Top"), value("Width"), value("Height"), value("Line width")]).toEqual(["125", "115", "2", "1", "0.2"]);
+    await change("Width", "5");
+    await change("Left", "120");
+    await change("Height", "0");
+    expect(properties().getByRole("alert")).toBeTruthy();
+    await userEvent.click(field("Filled"));
+    await userEvent.selectOptions(field("Layer"), "F.Cu");
+    await change("Net", "GND");
+    await userEvent.selectOptions(field("Layer"), "B.SilkS"); // there are no nets there
+    await settled();
+    expect(server.transactions.map((t) => t.changes[0]!.after)).toEqual([
+      { shape: "rect", points: [[125, 115], [127, 116]], width: 0.2, layer: "F.SilkS" },
+      { points: [[125, 115], [130, 116]] }, { points: [[120, 115], [125, 116]] }, { filled: true }, { layer: "F.Cu" }, { net: "GND" }, { layer: "B.SilkS", net: "" },
+    ]);
+  });
+
+  it("measures circles, lines and polygons, and lets their corners be typed", async () => {
+    await open(editing());
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(105, 124)); // the circle around (105, 125)
+    await userEvent.keyboard("{Escape}");
+    await change("Diameter", "3");
+    await change("Centre X", "106");
+    press("y"); // a polygon
+    await userEvent.selectOptions(within(screen.getByRole("toolbar", { name: "Polygon options" })).getByLabelText("Layer"), "F.SilkS");
+    for (const [x, y] of [[125, 107], [135, 107], [135, 113], [125, 107]] as const) tap(x, y);
+    press("Escape");
+    expect(value("Area")).toBe("30.0 mm²");
+    await change("Corner 3 Y", "111");
+    expect(value("Area")).toBe("20.0 mm²");
+    tap(125, 100, { ctrlKey: true }); // nothing but the outline is there
+    press("Escape");
+    tap(125, 100);
+    expect([value("Shape"), value("Layer"), value("Length")]).toEqual(["Line", "Edge.Cuts", "50.000 mm"]);
+    await change("End X", "155"); // the right edge comes along
+    press("Escape");
+    expect(value("Outline")).toBe("Closed, 1575.0 mm²"); // (50 + 55) / 2 x 30
+    tap(125, 100);
+    press("Delete");
+    expect(value("Outline")).toContain("Open at");
+    const [first] = properties().getAllByTitle("Show this place");
+    expect(properties().getAllByTitle("Show this place").map((b) => b.textContent).sort()).toEqual(["100.000, 100.000", "155.000, 100.000"]);
+    const zoom = screen.getByTitle("Zoom, relative to the whole board");
+    expect(zoom.textContent).toBe("100%");
+    await userEvent.click(first!);
+    expect(zoom.textContent).not.toBe("100%");
+    await settled();
+    expect(server.transactions.map((t) => t.changes[0]!.after)).toMatchObject([
+      { points: [[105, 125], [106.5, 125]] }, { points: [[106, 125], [107.5, 125]] }, { shape: "polygon" }, { points: [[125, 107], [135, 107], [135, 111]] }, { points: [[100, 100], [155, 100]] }, {},
+    ]);
+  });
+
+  it("writes on the board and edits what is written", async () => {
+    await open(editing());
+    press("i");
+    const options = within(screen.getByRole("toolbar", { name: "Text options" }));
+    const text = options.getByLabelText("Text");
+    expect(document.activeElement).toBe(text);
+    await userEvent.selectOptions(options.getByLabelText("Layer"), "B.SilkS");
+    await userEvent.type(text, "Rev B{Enter}");
+    tap(130, 120);
+    press("Escape");
+    expect([value("Text"), value("Layer"), value("X"), value("Height"), field("Mirrored").checked]).toEqual(["Rev B", "B.SilkS", "130", "1", true]); // reads from behind
+    await userEvent.click(field("Mirrored"));
+    expect(properties().getByText("It reads mirrored when you look at its side of the board.")).toBeTruthy();
+    press("z", { ctrlKey: true });
+    const box = properties().getByLabelText("Text");
+    await userEvent.clear(box);
+    await userEvent.type(box, "Rev C{Enter}2026{Control>}{Enter}{/Control}");
+    await userEvent.click(field("Bold"));
+    await change("Rotation", "-90");
+    await userEvent.selectOptions(field("Across"), "Left");
+    await userEvent.clear(box);
+    fireEvent.blur(box);
+    expect(properties().getByRole("alert").textContent).toBe("A text can't be empty. Delete it instead.");
+    await settled();
+    expect(server.transactions.slice(1).map((t) => t.changes[0]!.after)).toEqual([{ text: "Rev C\n2026" }, { bold: true }, { rotation: 270 }, { align: "left" }]);
+  });
+
+  it("adds and removes corners where the menu is opened", async () => {
+    await open(editing());
+    const canvas = screen.getByRole("application");
+    const menu = async (x: number, y: number, name: string) => {
+      fireEvent.contextMenu(canvas, onScreen(x, y));
+      await userEvent.click(await screen.findByRole("menuitem", { name }));
+    };
+    tap(101, 115); // the left edge of the GND zone
+    expect(value("Type")).toBe("Copper zone");
+    await menu(101, 115, "Add a corner here");
+    fireEvent.contextMenu(canvas, onScreen(135, 125)); // in the middle there is no edge
+    expect(within(await screen.findByRole("menu")).queryByRole("menuitem", { name: /corner/ })).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    await menu(101, 101, "Remove this corner");
+    await settled();
+    expect(server.transactions.map((t) => (t.changes[0]!.after as { outline: unknown }).outline)).toEqual([
+      [[101, 101], [149, 101], [149, 129], [101, 129], [101, 115]],
+      [[149, 101], [149, 129], [101, 129], [101, 115]],
+    ]);
+  });
+
+  it("changes how many copper layers there are, and what they are called", async () => {
+    await open(editing());
+    await userEvent.click(button("Edit layers"));
+    const dialog = within(await screen.findByRole("dialog", { name: "Layers" }));
+    await userEvent.selectOptions(dialog.getByLabelText("Copper layers"), "4");
+    const name = dialog.getByLabelText("Name of In1.Cu");
+    await userEvent.type(name, "a/b{Enter}");
+    expect(dialog.getByRole("alert").textContent).toContain("in the name of a layer");
+    await userEvent.clear(name);
+    await userEvent.type(name, "Ground{Enter}");
+    await userEvent.type(dialog.getByLabelText("Name of In2.Cu"), "Ground{Enter}");
+    expect(dialog.getByRole("alert").textContent).toBe("Another layer is called Ground already.");
+    await userEvent.selectOptions(dialog.getByLabelText("Type of In1.Cu"), "Power");
+    await userEvent.keyboard("{Escape}");
+    expect(value("Copper layers")).toBe("4");
+    await userEvent.click(screen.getByRole("tab", { name: "Layers" }));
+    expect(names("Layers").slice(0, 4).map((l) => l!.replace("Active", ""))).toEqual(["F.Cu", "In1.CuGround", "In2.Cu", "B.Cu"]);
+    // What is on a layer keeps it.
+    press("x");
+    tap(140, 115);
+    await userEvent.selectOptions(within(screen.getByRole("toolbar", { name: "Route options" })).getByLabelText("Layer"), "In1.Cu");
+    press("Escape");
+    await settled();
+    expect(server.transactions.map((t) => t.changes[0])).toMatchObject([
+      { kind: "set_copper_layer_count", after: { count: 4 } }, { kind: "edit_layer", target: { id: "In1.Cu" }, after: { user_name: "Ground" } }, { kind: "edit_layer", after: { type: "power" } },
+    ]);
+  });
+
+  it("tells after a save what KiCad did with the zones", async () => {
+    const next = revision({ id: "r2", revision_number: 2 });
+    const get = vi.fn().mockResolvedValueOnce(design()).mockResolvedValue(design({ current_revision: next, latest_revision: next, revisions: [next, revision()] }));
+    await open(editing({ designs: { get, list: vi.fn().mockResolvedValue([]) } }));
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    server.statuses = [{ status: "applied", result_revision_id: "r2", result: { zones: { filled: false, message: "KiCad didn't answer in time." } } }];
+    await userEvent.click(button("Save 1 unsaved edit"));
+    Object.assign(server, { version: null, transactions: [], cursor: 0 });
+    expect(await screen.findByText("Saved as r2", undefined, { timeout: 5000 })).toBeTruthy();
+    expect(screen.getByText("KiCad didn't answer in time.")).toBeTruthy();
+  });
+
   it("places one more of a footprint with the keyboard alone", async () => {
     await open(editing());
     await userEvent.click(screen.getByRole("tab", { name: "Footprints" }));
@@ -553,7 +819,7 @@ describe("editing in Studio", () => {
     await userEvent.click(row("Components", /R1/));
     await change("X", "111");
     const canvas = screen.getByRole("application");
-    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2" }];
+    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2", result: { zones: null } }];
     await userEvent.click(button("Save 1 unsaved edit"));
     expect(button("Saving")).toBeTruthy();
     expect(button("Rotate").getAttribute("aria-disabled")).toBe("true"); // nothing changes under way

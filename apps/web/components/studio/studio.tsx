@@ -1,7 +1,7 @@
 "use client";
 
 import { ApiError, type ViaClient } from "@via/api-client";
-import type { DesignDetail, DesignDraft, Project, Revision } from "@via/types";
+import type { ChangeSet, DesignDetail, DesignDraft, Project, Revision } from "@via/types";
 import { Button, cn, EmptyState, ErrorState, Spinner, useToast } from "@via/ui";
 import { FolderX } from "lucide-react";
 import Link from "next/link";
@@ -20,6 +20,7 @@ import { BottomPanel } from "./bottom-panel";
 import { BrowserPanel } from "./browser-panel";
 import { StudioCanvas } from "./canvas";
 import { StudioContext } from "./context";
+import { DrawOptions } from "./draw-options";
 import { Inspector } from "./inspector";
 import { Notices } from "./notices";
 import { Resizer } from "./parts";
@@ -123,13 +124,20 @@ interface Opened {
   from: View | null;
 }
 
+/** What a person should know about the zones of a board that was saved. Nothing when all is as they would expect. */
+function aboutZones(zones: ChangeSet["result"]["zones"]): string | null {
+  if (!zones) return null;
+  if (!zones.filled) return zones.message;
+  return zones.rules === "defaults" ? "KiCad filled the zones with its default clearances, because the board came without its project." : null;
+}
+
 /** Loads a revision with the person's unsaved edits. The one on screen stays until the next is there. */
 function BoardGate(props: OpenProps) {
   const client = useApi();
   const { push } = useToast();
   const { project, design, revision } = props;
   const shown = useRef<StudioController | null>(null);
-  const savedFrom = useRef<string | null>(null);
+  const saved = useRef<{ from: string; zones: ChangeSet["result"]["zones"] } | null>(null);
   const editor = project.my_role !== "viewer" && !project.archived_at;
   const opened = useAsync(async (signal): Promise<Opened> => {
     if (editor && revision.outdated) await readAgain(client, revision.id, signal);
@@ -142,8 +150,11 @@ function BoardGate(props: OpenProps) {
       board.value.dispose();
       throw draft.reason;
     }
-    if (savedFrom.current && savedFrom.current !== revision.id) push({ title: `Saved as r${revision.revision_number}`, tone: "success" });
-    savedFrom.current = null;
+    if (saved.current && saved.current.from !== revision.id) {
+      const about = aboutZones(saved.current.zones);
+      push({ title: `Saved as r${revision.revision_number}`, tone: "success", ...(about ? { description: about, duration: 0 } : {}) });
+    }
+    saved.current = null;
     return { revision, board: board.value, draft: draft.value, from: shown.current?.view() ?? null };
   }, [client, design.id, revision.id, editor]);
   useEffect(() => () => opened.data?.board.dispose(), [opened.data]);
@@ -158,8 +169,8 @@ function BoardGate(props: OpenProps) {
     );
   }
   if (!opened.data) return <Centred><Spinner label="Loading the board" /></Centred>;
-  const onSaved = () => {
-    savedFrom.current = revision.id;
+  const onSaved: WorkspaceProps["onSaved"] = (_, zones) => {
+    saved.current = { from: revision.id, zones };
     props.openCurrent();
   };
   return <Workspace key={opened.data.revision.id} {...props} {...opened.data} next={revision} onShow={onShow} onSaved={onSaved} />;
@@ -178,7 +189,7 @@ interface WorkspaceProps extends OpenProps, Opened {
   /** The revision that was asked for. Another one than `revision` while that is still loading. */
   next: Revision;
   onShow: (c: StudioController) => void;
-  onSaved: () => void;
+  onSaved: (revisionId: string, zones: ChangeSet["result"]["zones"]) => void;
 }
 
 function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
@@ -228,6 +239,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
       <main id="main" data-studio="" className="flex h-dvh flex-col overflow-hidden bg-background text-foreground">
         <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={leaving} />
         <RouteOptions />
+        <DrawOptions />
         <Notices />
         <div className="relative flex min-h-0 flex-1">
           {panels.left ? (

@@ -18,6 +18,7 @@ import { useTheme } from "@/lib/use-theme";
 
 import { useBoard, useStudio } from "./context";
 import { missingByNet } from "./inspector";
+import { EditLayers } from "./layers-dialog";
 import { byName, PanelTabs, Row, VirtualList } from "./parts";
 
 const LABELS = { project: "Project", parts: "Components", footprints: "Footprints", nets: "Nets" };
@@ -211,6 +212,7 @@ const OBJECTS: { kind: KindName; label: string; show?: "tracks" | "pads" | "vias
   { kind: "via", label: "Vias", show: "vias" },
   { kind: "zone", label: "Zones", show: "zones" },
   { kind: "graphic", label: "Drawings" },
+  { kind: "text", label: "Texts" },
 ];
 
 function LayersAndObjects() {
@@ -230,20 +232,27 @@ function EyeButton({ on, label, onClick }: { on: boolean; label: string; onClick
   );
 }
 
+/** The layers with their names, copper first. Draw order is back to front; people read a stack from the front. */
+function stackOf({ live }: StudioController) {
+  const order = (k: string) => (k === "copper" ? 0 : k === "edge" ? 1 : 2);
+  const names = new Map(live.layers.map((l) => [l.name, l.user_name]));
+  return live.model.layers.map((l) => ({ ...l, called: calledSo(l.name, names.get(l.name)) })).reverse().sort((a, b) => order(a.kind) - order(b.kind));
+}
+
+/** What the board calls a layer, unless that is only KiCad's longer word for its own name: F.Silkscreen for F.SilkS. */
+const calledSo = (name: string, called: string | null | undefined) => (!called || /^[FB]\.(Adhesive|Silkscreen|Courtyard)$|^User\.(Drawings|Comments|Eco1|Eco2)$/.test(called) ? null : called);
+
 function Layers() {
   const { controller, state } = useStudio();
   const theme = useTheme();
-  // Draw order is back to front; people read a stack from the front.
-  const layers = useMemo(() => {
-    const order = (k: string) => (k === "copper" ? 0 : k === "edge" ? 1 : 2);
-    return [...controller.board.model.layers].reverse().sort((a, b) => order(a.kind) - order(b.kind));
-  }, [controller]);
+  const layers = useBoard(stackOf);
   return (
     <>
       <div className="flex h-7 shrink-0 items-center gap-0.5 border-b border-border px-1.5" role="group" aria-label="Layer presets">
         {PRESETS.map(([id, label]) => (
           <button key={id} type="button" onClick={() => controller.applyPreset(id)} className="rounded-[4px] px-1.5 py-0.5 text-[11px] text-muted hover:bg-surface-hover hover:text-foreground">{label}</button>
         ))}
+        <EditLayers />
       </div>
       <ul aria-label="Layers" className="min-h-0 flex-1 overflow-y-auto py-0.5">
         {layers.map((l) => {
@@ -258,7 +267,8 @@ function Layers() {
                 className={cn("flex h-full min-w-0 flex-1 items-center gap-2 px-3 text-left font-mono text-xs focus-visible:outline-offset-[-2px]", visible ? "text-foreground" : "text-subtle")}
               >
                 <span aria-hidden="true" className="size-2.5 shrink-0" style={{ background: layerColor(l.name, l.kind, l.side, l.innerIndex, theme) }} />
-                <span className="truncate">{l.name}</span>
+                <span className="shrink-0">{l.name}</span>
+                {l.called ? <span className="truncate font-sans text-muted" title={l.called}>{l.called}</span> : null}
                 {active ? <span className="ml-auto font-sans text-[11px] text-muted">Active</span> : null}
               </button>
               <EyeButton on={visible} label={`Show ${l.name}`} onClick={() => controller.toggleLayer(l.name)} />

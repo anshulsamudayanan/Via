@@ -325,6 +325,7 @@ def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
                 before = {k: now[k] for k in a if k in now}
         out.append(ch.model_copy(update={"before": before}))
     _check_references(design, out)
+    _check_layer_names(layers, out)
     if gone:  # after everything else that happens to the board
         rest = apply(design, [ch for ch in out if ch.kind != ChangeKind.SET_COPPER_LAYER_COUNT])
         if users := users_of(rest, gone):
@@ -441,6 +442,20 @@ def _check_references(design: PCBDesign, changes: list[Change]) -> None:
     taken = next((r for r in new if used[r] > 1), None)
     if taken is not None:
         raise ValueError(f"{taken} is already used by another component")
+
+
+def _check_layer_names(layers: list[Layer], changes: list[Change]) -> None:
+    """KiCad takes a layer by its name, so no two may be called the same."""
+    names = {la.name: la.user_name or la.name for la in layers}
+    new = {
+        ch.target.id: ch.after["user_name"] or ch.target.id
+        for ch in changes
+        if ch.kind == ChangeKind.EDIT_LAYER and "user_name" in ch.after and ch.target.id in names
+    }
+    used = Counter({**names, **new}.values())
+    taken = next((n for n in new.values() if used[n] > 1), None)
+    if taken is not None:
+        raise ValueError(f"{taken} is already the name of another layer")
 
 
 # ------------------------------------------------------------------- apply to the model

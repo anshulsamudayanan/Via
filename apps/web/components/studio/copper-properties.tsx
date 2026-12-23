@@ -20,7 +20,7 @@ import { byName, Prop, SectionTitle, words } from "./parts";
 const MAX_COORDINATE = 2000;
 const [MIN_SIZE, MAX_SIZE] = [0.001, 100];
 
-const NOT_A_LENGTH = "Type a length, like 0.25 or 10 mil.";
+export const NOT_A_LENGTH = "Type a length, like 0.25 or 10 mil.";
 /** What is wrong with a width or diameter that was typed, or null. */
 export const sizeProblem = (mm: number | null) => (mm === null ? NOT_A_LENGTH : mm < MIN_SIZE || mm > MAX_SIZE ? `Between ${MIN_SIZE} and ${MAX_SIZE} mm.` : null);
 export const positionProblem = (mm: number | null) => (mm === null ? NOT_A_LENGTH : Math.abs(mm) > MAX_COORDINATE ? `Between -${MAX_COORDINATE} and ${MAX_COORDINATE} mm.` : null);
@@ -28,7 +28,7 @@ export const positionProblem = (mm: number | null) => (mm === null ? NOT_A_LENGT
 export const netNames = (c: StudioController) => c.scene.nets.map((n) => n.name).sort(byName);
 
 /** What all of them have, or undefined when they differ. */
-function shared<T>(values: readonly T[]): T | undefined {
+export function shared<T>(values: readonly T[]): T | undefined {
   return values.every((v) => v === values[0]) ? values[0] : undefined;
 }
 

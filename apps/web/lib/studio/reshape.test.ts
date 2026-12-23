@@ -175,7 +175,7 @@ describe("zones and other drawings", () => {
     expect(c.scene.pours).toHaveLength(1);
     select("e1");
     c.editor.nudge(1, 0);
-    expect([c.scene.pours.length, c.live.unfilled(), c.live.filling.outdated]).toEqual([0, [at("e1")], true]);
+    expect([c.scene.pours.length, c.live.unfilled(), c.live.filling.outdated]).toEqual([0, [at("e1")], false]); // there is no copper left that could be out of date
     c.editor.undo();
     expect([c.scene.pours.length, c.live.unfilled(), c.live.filling.outdated]).toEqual([1, [], false]);
   });

@@ -70,6 +70,8 @@ export class LiveBoard {
   /** What the board's file can store. */
   readonly can: Abilities;
   filling: Filling = { by: null, outdated: false };
+  /** Zones in which the last filling left no copper. */
+  leftEmpty: ReadonlySet<number> = new Set();
   /** Scene index of each of `parts`. */
   readonly partAt: number[] = [];
 
@@ -81,7 +83,7 @@ export class LiveBoard {
   /** Zones, drawings and texts by their place in the design, like `parts`. */
   private readonly own: { [K in Own["kind"]]: (Extract<Own, { kind: K }>["now"] | null)[] };
   /** The copper that KiCad made of the zones, by the edit that asked for it. A draft doesn't keep it. */
-  private readonly fills = new WeakMap<Edit, { by: NonNullable<Filling["by"]>; pours: readonly Pour[] }>();
+  private readonly fills = new WeakMap<Edit, { by: NonNullable<Filling["by"]>; pours: readonly Pour[]; empty: readonly number[] }>();
   /** Parts as the revision has them, but with pads on the copper layers that there are now. */
   private relayered = new WeakMap<Footprint, Footprint>();
   private ids: Map<string, number> | null = null;
@@ -374,7 +376,8 @@ export class LiveBoard {
       const zone = this.byId.get(id);
       return zone === undefined ? [] : copper[k]!.map((f): Pour => ({ zone, layers: this.writer.layerSet([f.layer]), corners: fillCorners(f), reach: f.stroke / 2 }));
     });
-    this.fills.set(edit, { by: { kicad_version, rules }, pours });
+    const empty = ids.flatMap((id, k) => (copper[k]!.length ? [] : (this.byId.get(id) ?? [])));
+    this.fills.set(edit, { by: { kicad_version, rules }, pours, empty });
   }
 
   /** The copper of the zones after the edits in effect. */
@@ -389,7 +392,8 @@ export class LiveBoard {
       const i = this.byId.get(id);
       return i !== undefined && i < this.original.count ? this.original.layerSets[this.original.layers[i]!]![0] : undefined;
     };
-    const outdated = all.length > 0 && (since.some((e) => e.kind === "fill_zones") || movesCopper(since, board.info.layers, (id) => [layerOf(id), ...history.editsOf(id).map((e) => (e.after as { layer?: string }).layer)]));
+    this.leftEmpty = new Set(made?.empty.filter((i) => !gone.has(i)));
+    const outdated = now.length > 0 && (since.some((e) => e.kind === "fill_zones") || movesCopper(since, board.info.layers, (id) => [layerOf(id), ...history.editsOf(id).map((e) => (e.after as { layer?: string }).layer)]));
     this.filling = { by: made ? made.by : null, outdated };
     if (now.length === s.pours.length && now.every((p, k) => p === s.pours[k])) return;
     const [before, after] = [new Set(s.pours), new Set(now)];
@@ -401,12 +405,12 @@ export class LiveBoard {
     s.pours = now;
   }
 
-  /** Copper zones that have no copper. */
+  /** Copper zones that have no copper, except where KiCad has filled them as they are and none was left. */
   unfilled(): number[] {
     const { scene: s } = this;
     const poured = new Set(s.pours.map((p) => p.zone));
     const out: number[] = [];
-    for (let i = 0; i < s.count; i++) if (s.kind[i] === KIND.zone && exists(s, i) && !poured.has(i) && !this.zone(i).keepout && this.copper.mask(s.layers[i]!)) out.push(i);
+    for (let i = 0; i < s.count; i++) if (s.kind[i] === KIND.zone && exists(s, i) && !poured.has(i) && !this.leftEmpty.has(i) && !this.zone(i).keepout && this.copper.mask(s.layers[i]!)) out.push(i);
     return out;
   }
 

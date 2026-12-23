@@ -232,9 +232,19 @@ class NewText(TextState):
 # ------------------------------------------------------------------------------ layers
 
 
+#: Not in the name of a layer, which becomes part of file names: KiCad's own rule.
+_NOT_IN_LAYER_NAMES = set('*?\\/:"<>|%')
+
+
+def _layer_name(s: str) -> str:
+    if s == "signal" or not _NOT_IN_LAYER_NAMES.isdisjoint(s):
+        raise ValueError(f"can't be 'signal' or have one of {' '.join(sorted(_NOT_IN_LAYER_NAMES))} in it")
+    return s
+
+
 class LayerState(After):
     #: Shown instead of the layer's own name; empty for none.
-    user_name: Annotated[Line, StringConstraints(max_length=64)] | None = None
+    user_name: Annotated[Line, StringConstraints(max_length=64), AfterValidator(_layer_name)] | None = None
     type: Literal["signal", "power", "mixed", "jumper"] | None = None
 
 

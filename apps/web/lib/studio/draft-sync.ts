@@ -7,7 +7,7 @@
  */
 
 import { ApiError, type ViaClient } from "@via/api-client";
-import type { DesignDraft, DraftFill, DraftUpdate } from "@via/types";
+import type { ChangeSet, DesignDraft, DraftFill, DraftUpdate } from "@via/types";
 
 import { errorMessage } from "@/lib/errors";
 import { uuid } from "@/lib/uuid";
@@ -70,8 +70,8 @@ export class DraftSync {
     private readonly revisionId: string,
     private readonly c: StudioController,
     readonly draft: DesignDraft,
-    /** The edits are in a new revision now. */
-    private readonly onSaved: (revisionId: string) => void,
+    /** The edits are in a new revision now. `zones`: what happened to their copper. */
+    private readonly onSaved: (revisionId: string, zones: ChangeSet["result"]["zones"]) => void,
   ) {
     this.take(draft);
     const save = draft.save;
@@ -331,7 +331,7 @@ export class DraftSync {
       try {
         const set = await this.api.changes.status(id);
         if (set.status === "applying") continue;
-        if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id);
+        if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id, set.result.zones);
         const { save } = await this.api.drafts.get(this.designId, this.revisionId);
         return this.saveFailed(set.error_message ?? "The board couldn't be saved.", save?.refused);
       } catch (err) {

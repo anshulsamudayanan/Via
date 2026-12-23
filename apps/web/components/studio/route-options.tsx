@@ -17,10 +17,55 @@ import { ToolSeparator } from "./parts";
 
 const CORNER_LABELS: [Corners, string, string][] = [[45, "45°", "Corners of 45°"], [90, "90°", "Right angles"], [0, "Free", "Any angle"]];
 
+/** The row under the toolbar, for the tool that is on. */
+export const Options = ({ label, children }: { label: string; children: ReactNode }) => (
+  <div role="toolbar" aria-label={label} className="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b border-border bg-surface-sunken px-3 text-xs whitespace-nowrap [scrollbar-width:none]">{children}</div>
+);
+
+/** What can be done with what is being drawn. Stays in reach when the row scrolls sideways on a small screen. */
+export const Acts = ({ children }: { children: ReactNode }) => (
+  // The row's colour is translucent, so the page's is under it.
+  <div className="sticky -right-3 flex h-full shrink-0 items-center gap-1 bg-background bg-[linear-gradient(var(--color-surface-sunken),var(--color-surface-sunken))] pr-3"><ToolSeparator />{children}</div>
+);
+
+/** The active layer, of those that the tool can use. */
+export function LayerChoice({ value, layers }: { value: string; layers: readonly string[] }) {
+  const { controller } = useStudio();
+  const theme = useTheme();
+  const layer = controller.live.model.layers.find((l) => l.name === value);
+  return (
+    <label className="flex shrink-0 items-center gap-1.5">
+      {layer ? <span aria-hidden="true" className="size-2.5 shrink-0" style={{ background: layerColor(layer.name, layer.kind, layer.side, layer.innerIndex, theme) }} /> : null}
+      <span className="sr-only">Layer</span>
+      <select value={value} onChange={(e) => controller.setActiveLayer(e.target.value)} className="h-6 cursor-pointer rounded-[4px] border border-border bg-background px-1 font-mono text-xs">
+        {layers.includes(value) ? null : <option value={value}>{value}</option>}
+        {layers.map((l) => <option key={l} value={l}>{l}</option>)}
+      </select>
+    </label>
+  );
+}
+
+/** The angles that tracks, zones and lines turn at. */
+export function CornerChoice() {
+  const { controller, state } = useStudio();
+  return (
+    <div role="radiogroup" aria-label="Corners" className="flex shrink-0 rounded-[4px] border border-border">
+      {CORNER_LABELS.map(([value, label, title]) => (
+        <button
+          key={value} type="button" role="radio" aria-checked={state.corners === value} title={title}
+          onClick={() => controller.setPrefs({ corners: value })}
+          className={cn("h-5.5 px-1.5 first:rounded-l-[3px] last:rounded-r-[3px]", state.corners === value ? "bg-surface-hover text-foreground" : "text-muted hover:text-foreground")}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** What the Route and Via tools make. Under the toolbar while one of them is on; how the track is doing is in the status bar. */
 export function RouteOptions() {
   const { controller, state } = useStudio();
-  const theme = useTheme();
   const { routing, live, board } = controller;
   const { tool, route, units, editable } = state;
   if (!editable || (tool !== "route" && tool !== "via")) return null;
@@ -28,26 +73,13 @@ export function RouteOptions() {
   const width = routing.width(net);
   const via = routing.viaSize(net);
   const { constraints } = board.info;
-  const goesOnOn = route?.via ?? state.activeLayer ?? "";
-  const layer = board.model.layers.find((l) => l.name === goesOnOn);
   const number = (text: string) => parseLength(text, units)!;
   const check = (text: string) => sizeProblem(parseLength(text, units));
   return (
-    <div role="toolbar" aria-label={tool === "route" ? "Route options" : "Via options"} className="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b border-border bg-surface-sunken px-3 text-xs whitespace-nowrap [scrollbar-width:none]">
+    <Options label={tool === "route" ? "Route options" : "Via options"}>
       {tool === "route" ? (
         <>
-          <label className="flex shrink-0 items-center gap-1.5">
-            {layer ? <span aria-hidden="true" className="size-2.5 shrink-0" style={{ background: layerColor(layer.name, layer.kind, layer.side, layer.innerIndex, theme) }} /> : null}
-            <span className="sr-only">Layer</span>
-            <select
-              value={goesOnOn}
-              onChange={(e) => controller.setActiveLayer(e.target.value)}
-              className="h-6 cursor-pointer rounded-[4px] border border-border bg-background px-1 font-mono text-xs"
-            >
-              {live.stack.includes(state.activeLayer ?? "") ? null : <option value={state.activeLayer ?? ""}>{state.activeLayer}</option>}
-              {live.stack.map((l) => <option key={l} value={l}>{l}</option>)}
-            </select>
-          </label>
+          <LayerChoice value={route?.via ?? state.activeLayer ?? ""} layers={live.stack} />
           <Sized label="Width" from={width.from} warning={sizeWarning(constraints, { width: width.width }, units)} typed={state.trackWidth !== null} onReset={() => controller.setSizes({ trackWidth: null })}>
             <SmallField data-track-width="" label="Track width" unit={units} value={exactLength(width.width, units)} check={check} onCommit={(t) => controller.setSizes({ trackWidth: number(t) })} />
           </Sized>
@@ -68,50 +100,36 @@ export function RouteOptions() {
           />
         </Sized>
       ) : null}
-      {tool === "route" ? (
-        <div role="radiogroup" aria-label="Corners" className="flex shrink-0 rounded-[4px] border border-border">
-          {CORNER_LABELS.map(([value, label, title]) => (
-            <button
-              key={value} type="button" role="radio" aria-checked={state.corners === value} title={title}
-              onClick={() => controller.setPrefs({ corners: value })}
-              className={cn("h-5.5 px-1.5 first:rounded-l-[3px] last:rounded-r-[3px]", state.corners === value ? "bg-surface-hover text-foreground" : "text-muted hover:text-foreground")}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      {tool === "route" ? <CornerChoice /> : null}
       <label className="flex shrink-0 items-center gap-1.5" title="On: nothing is placed where it would be too close to something else. Off: it is only marked.">
         <input type="checkbox" checked={state.keepClear} onChange={(e) => controller.setPrefs({ keepClear: e.target.checked })} className="accent-[var(--color-accent)]" />
         Keep clearance
       </label>
       {route ? (
-        // Stays in reach when the bar scrolls sideways on a small screen. The bar's colour is translucent, so the page's is under it.
-        <div className="sticky -right-3 flex h-full shrink-0 items-center gap-1 bg-background bg-[linear-gradient(var(--color-surface-sunken),var(--color-surface-sunken))] pr-3">
-          <ToolSeparator />
+        <Acts>
           {live.stack.length > 1 ? <Act label="Place via" keys="V" pressed={route.via !== null} icon={<CircleDot />} onClick={() => routing.toggleVia()} /> : null}
           <Act label="Back" keys="Backspace" icon={<CornerUpLeft />} onClick={() => routing.back()} />
           <Act label="Finish" onClick={() => routing.finish()} disabled={!route.clicks} />
           <Act label="Cancel" icon={<X />} onClick={() => routing.cancel()} />
-        </div>
+        </Acts>
       ) : null}
-    </div>
+    </Options>
   );
 }
 
 /** Sizes, where they come from, and the way back to that once something else was typed. */
-function Sized({ label, from, warning, typed, onReset, children }: { label: string; from: string; warning: string | null; typed: boolean; onReset: () => void; children: ReactNode }) {
+export function Sized({ label, from, warning, typed, onReset, children }: { label: string; from: string; warning?: string | null; typed: boolean; onReset: () => void; children: ReactNode }) {
   return (
     <span className="flex shrink-0 items-center gap-1.5">
       <span className="text-muted">{label}</span>
       {children}
       {warning ? <span title={warning}><AlertTriangle className="size-3.5 text-warning" aria-label={warning} /></span> : null}
-      {typed ? <button type="button" onClick={onReset} title="Go by the net's class or the rest of the board again" className="text-accent hover:underline">Reset</button> : <span className="max-w-40 truncate text-subtle" title={from}>{from}</span>}
+      {typed ? <button type="button" onClick={onReset} title="Go by the rest of the board again" className="text-accent hover:underline">Reset</button> : <span className="max-w-40 truncate text-subtle" title={from}>{from}</span>}
     </span>
   );
 }
 
-function Act({ label, keys, icon, onClick, pressed, disabled }: { label: string; keys?: string; icon?: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean }) {
+export function Act({ label, keys, icon, onClick, pressed, disabled }: { label: string; keys?: string; icon?: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean }) {
   return (
     <button
       type="button" aria-pressed={pressed} disabled={disabled} onClick={onClick} title={keys ? `${label} (${keys})` : undefined}

@@ -174,7 +174,7 @@ describe("storing edits", () => {
 
 describe("saving", () => {
   it("stores what is left first, holds still meanwhile, and hands over the new revision", async () => {
-    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2" }];
+    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2", result: {} }];
     to(111);
     void sync.save();
     expect([sync.state.saving, c.state.editable]).toEqual([true, false]);
@@ -184,7 +184,7 @@ describe("saving", () => {
     expect(labels()).toEqual(["Move R1"]);
     expect(savedAs).not.toHaveBeenCalled();
     await pass(2000);
-    expect(savedAs).toHaveBeenCalledExactlyOnceWith("r2");
+    expect(savedAs).toHaveBeenCalledExactlyOnceWith("r2", undefined);
     expect(sync.state.saving).toBe(true); // until the new revision is on screen
   });
 
@@ -212,10 +212,10 @@ describe("saving", () => {
     expect(sync.state).toMatchObject({ saving: false, failure: null, problem: expect.stringContaining("can't be reached") });
     expect(c.state.editable).toBe(true);
     // Asked again, it tries at once instead of waiting for its turn.
-    server.statuses = [{ status: "applied", result_revision_id: "r2" }];
+    server.statuses = [{ status: "applied", result_revision_id: "r2", result: {} }];
     void sync.save();
     await pass(1000);
-    expect(savedAs).toHaveBeenCalledWith("r2");
+    expect(savedAs).toHaveBeenCalledWith("r2", undefined);
   });
 
   it("asks which edits count when another tab has added some", async () => {
@@ -250,12 +250,12 @@ describe("saving", () => {
 
   it("goes on waiting for a save that was under way when the page was opened", async () => {
     server.lastSave = { change_set_id: "cs1", status: "applying", error_code: null, error_message: null, refused: [] };
-    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2" }];
+    server.statuses = [{ status: "applying" }, { status: "applied", result_revision_id: "r2", result: {} }];
     stop();
     await open();
     expect([sync.state.saving, c.state.editable]).toEqual([true, false]);
     await pass(3000);
-    expect(savedAs).toHaveBeenCalledWith("r2");
+    expect(savedAs).toHaveBeenCalledWith("r2", undefined);
   });
 });
 
@@ -287,6 +287,7 @@ describe("filling the zones", () => {
     to(112);
     expect(c.live.filling.outdated).toBe(true); // R1 has copper
     c.editor.undo();
+    expect(c.live.unfilled()).toEqual([]);
     c.editor.undo();
     expect([corners(), c.live.filling.by]).toEqual([before, null]);
     expect(notices).toEqual([]);
@@ -301,11 +302,11 @@ describe("filling the zones", () => {
     await pass(400);
     expect([notices, sync.state.filling, c.live.filling.by]).toEqual([["KiCad is busy.", expect.stringContaining("was changed while KiCad")], false, null]);
     // Saving fills the zones too.
-    server.statuses = [{ status: "applied", result_revision_id: "r2" }];
+    server.statuses = [{ status: "applied", result_revision_id: "r2", result: {} }];
     await pass(600);
     void sync.fill();
     void sync.save();
     await pass(1000);
-    expect([savedAs.mock.calls, labels(), notices.length, sync.state.filling]).toEqual([[["r2"]], ["Move R1"], 2, false]);
+    expect([savedAs.mock.calls, labels(), notices.length, sync.state.filling]).toEqual([[["r2", undefined]], ["Move R1"], 2, false]);
   });
 });

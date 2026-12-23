@@ -2,7 +2,8 @@
 
 import type { Pad } from "@via/types";
 
-import { type ComponentState, copperStack, type Flag, isEditableField, type Placement, takesNet } from "@/lib/studio/component-state";
+import { KICAD5_NO_PLACE } from "@/lib/studio/board-objects";
+import { type ComponentState, type Flag, isEditableField, type Placement, takesNet } from "@/lib/studio/component-state";
 import { exactLength, formatLength, parseAngle, parseLength } from "@/lib/studio/grid";
 
 import { netNames, positionProblem } from "./copper-properties";
@@ -67,7 +68,7 @@ export function ComponentProperties({ index }: { index: number }) {
         {position("X", "x")}
         {position("Y", "y")}
         <TextField label="Rotation" value={degrees(c.rotation)} shown={`${Number(c.rotation.toFixed(3))}°`} unit="°" editable={loose} check={checkAngle} onCommit={(t) => place({ rotation: parseAngle(t)! })} />
-        {loose && copperStack(board.info.layers).length > 1 ? (
+        {loose && live.stack.length > 1 ? (
           <SelectField label="Side" value={c.side === "bottom" ? "bottom" : "top"} options={[["top", "Front"], ["bottom", "Back"]]} onChange={(side) => place({ side })} />
         ) : null}
         <Prop label="Layer" value={c.layer} />
@@ -80,7 +81,7 @@ export function ComponentProperties({ index }: { index: number }) {
             {FLAG_LABELS.map(([flag, label]) => (
               <CheckField
                 key={flag} label={label} checked={c.attributes.includes(flag)} onChange={(on) => set({ flags: { [flag]: on } }, label.toLowerCase())}
-                cant={format < FIELDS_SINCE ? "KiCad 5 files have no place for this." : flag === "dnp" && format < DNP_SINCE ? "Files from before KiCad 8 have no place for this." : undefined}
+                cant={format < FIELDS_SINCE ? KICAD5_NO_PLACE : flag === "dnp" && format < DNP_SINCE ? "Files from before KiCad 8 have no place for this." : undefined}
               />
             ))}
           </div>

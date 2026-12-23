@@ -2,7 +2,7 @@
 
 import { AlertTriangle, Info, Unplug } from "lucide-react";
 import Link from "next/link";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { errorMessage } from "@/lib/errors";
 import { type Missing, missingText, type Short, shortText } from "@/lib/studio/connectivity";
@@ -27,7 +27,7 @@ export const useConnections = () => useBoard(connections);
 
 export function BottomPanel({ designHref, tab, onTab }: { designHref: string; tab: PanelPrefs["results"]; onTab: (tab: PanelPrefs["results"]) => void }) {
   const { controller } = useStudio();
-  const messages = useMemo(() => boardMessages(controller.board), [controller]);
+  const messages = useBoard(boardMessages);
   const { apart, shorts, open } = useConnections();
   const join = designHref.includes("?") ? "&" : "?";
   const link = (to: string, label: string) => <Link href={`${designHref}${join}tab=${to}`} className="text-accent hover:underline">{label}</Link>;
@@ -70,13 +70,13 @@ const Note = ({ children }: { children: ReactNode }) => <p className="max-w-3xl 
 
 function Connectivity() {
   const { controller, state: { units } } = useStudio();
-  const { board, scene, editor: { connectivity, history } } = controller;
+  const { live, scene, editor: { connectivity, history } } = controller;
   const { apart, shorts, open } = useConnections();
   const items = [...apart, ...shorts, ...open];
   const unknown = scene.unknownPours.length;
   const limits = [
     unknown ? `${unknown} net${unknown === 1 ? " is" : "s are"} left out: this revision was stored without the copper of its zones. Analyse it once, and VIA reads it again.` : null,
-    board.model.counts.zones ? "Zones are filled as in the file: after routing, fill them again in KiCad (B)." : null,
+    live.filling.outdated ? "The zones count with the copper they had before your last edits. Fill them again (B)." : null,
   ].filter(Boolean).join(" ");
   if (!items.length) return <Note>{unknown ? "All other nets are connected, and no two nets touch." : "Everything is connected, and no two nets touch."} {limits}</Note>;
   return (

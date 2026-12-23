@@ -9,7 +9,7 @@ import type { Point } from "@via/types";
 import type { Bounds } from "@/lib/pcb/geometry";
 import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
-import { drawLayers, type LayerOptions } from "@/lib/pcb/renderer";
+import { drawLayers, drawPours, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
 
 import type { Missing } from "./connectivity";
@@ -20,7 +20,7 @@ import { circleOf, type LiveBoard } from "./live-board";
 import type { Motion } from "./motion";
 import type { Leg } from "./route";
 import type { Routing } from "./routing";
-import { KIND, SHAPE, type Scene } from "./scene";
+import { KIND, type Pour, SHAPE, type Scene } from "./scene";
 
 /** Shapes of a group of objects, traced once and replayed every frame. */
 interface GroupPaths {
@@ -142,11 +142,31 @@ function solid(ctx: CanvasRenderingContext2D, p: GroupPaths, color: string, alph
   ctx.stroke(p.boxes);
 }
 
-/** A highlighted net, painted into the board itself (over the copper, under the labels). */
-export function drawNet(ctx: CanvasRenderingContext2D, s: Scene, items: readonly number[], vp: Viewport, dpr: number, theme: Theme): void {
-  if (!items.length) return;
+/** A highlighted net with the copper of its zones, painted into the board itself (over the copper, under the labels). */
+export function drawNet(ctx: CanvasRenderingContext2D, s: Scene, items: readonly number[], pours: readonly Pour[], vp: Viewport, dpr: number, theme: Theme): void {
+  if (!items.length && !pours.length) return;
   ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty);
-  solid(ctx, pathsOf(s, items), VIEWER_COLORS[theme].highlight, 0.85, 1 / vp.scale);
+  const color = VIEWER_COLORS[theme].highlight;
+  ctx.fillStyle = ctx.strokeStyle = color;
+  ctx.globalAlpha = 0.35; // what lies in the copper stays visible
+  drawPours(ctx, pours, 1 / vp.scale);
+  solid(ctx, pathsOf(s, items), color, 0.85, 1 / vp.scale);
+}
+
+const GAP_PX = 7;
+
+/** Rings around the places where the board's outline is open. */
+export function drawGaps(ctx: CanvasRenderingContext2D, gaps: readonly (readonly [number, number])[], { viewport: vp, dpr, theme }: Frame): void {
+  if (!gaps.length) return;
+  ctx.setTransform(dpr * vp.scale, 0, 0, dpr * vp.scale, dpr * vp.tx, dpr * vp.ty);
+  ctx.strokeStyle = VIEWER_COLORS[theme].severity.high;
+  ctx.lineWidth = 2 / vp.scale;
+  ctx.beginPath();
+  for (const [x, y] of gaps) {
+    ctx.moveTo(x + GAP_PX / vp.scale, y);
+    ctx.arc(x, y, GAP_PX / vp.scale, 0, Math.PI * 2);
+  }
+  ctx.stroke();
 }
 
 /** A missing connection that is shorter than this on screen is marked with a cross. */

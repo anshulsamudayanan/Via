@@ -15,6 +15,7 @@ import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { drawBoard, type LayerOptions, type ObjectToggles } from "@/lib/pcb/renderer";
 import { fitViewport, focusOn, panBy, screenToWorld, type Viewport, zoomAt } from "@/lib/pcb/viewport";
 
+import { EDGE } from "./board-objects";
 import { chainOf, type End, type Missing, objectsOf } from "./connectivity";
 import { type DrawTool, Drawing, NEW_PEN, type Pen } from "./drawing";
 import { Editor, type Handle } from "./editor";
@@ -23,10 +24,10 @@ import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
 import { LiveBoard } from "./live-board";
 import type { Motion } from "./motion";
-import { drawCarried, drawHandles, drawMissing, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
+import { drawCarried, drawGaps, drawHandles, drawMissing, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
 import type { Corners, ViaSize } from "./route";
 import { Routing } from "./routing";
-import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Scene } from "./scene";
+import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Pour, type Scene } from "./scene";
 import type { SpatialIndex } from "./spatial-index";
 
 export type Tool = "select" | "pan" | "route" | "via" | DrawTool;
@@ -101,7 +102,10 @@ const CLICK_SLOP_PX = 3;
 const PICK_TOLERANCE_PX = 4;
 const HANDLE_REACH_PX = 7;
 const ZOOM_STEP = 1.3;
+/** How much is shown around a place that somebody goes to. */
+const NEARBY_MM = 2;
 const NOTHING: readonly number[] = [];
+const NO_POURS: readonly Pour[] = [];
 /** Kinds with their own on/off switch. The rest are shown and hidden by layer alone. */
 const SWITCH: Partial<Record<number, keyof ObjectToggles>> = { [KIND.pad]: "pads", [KIND.via]: "vias", [KIND.track]: "tracks", [KIND.zone]: "zones" };
 
@@ -167,6 +171,7 @@ export class StudioController {
   private layerSetVisible: boolean[] = [];
   private selectionPads: readonly number[] = NOTHING;
   private netItems: readonly number[] = NOTHING;
+  private netPours: readonly Pour[] = NO_POURS;
 
   constructor(
     readonly board: StudioBoard,
@@ -206,7 +211,7 @@ export class StudioController {
       this.state = { ...this.state, tool, filter, visibleLayers, show, activeLayer, net: net < 0 ? null : net };
     }
     this.layerSetVisible = this.visibleSets();
-    this.netItems = this.visibleNet(this.state.net);
+    this.showNet(this.state.net);
     this.select((from?.selected ?? []).flatMap((id) => this.live.find(id) ?? []).filter(this.drawn));
   }
 
@@ -353,9 +358,10 @@ export class StudioController {
       dim: s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1,
       dimActive: s.net !== null && !s.route, // what a track has to keep clear of stays in full view
     });
-    drawNet(ctx, this.scene, this.netItems, vp, dpr, this.theme);
+    drawNet(ctx, this.scene, this.netItems, this.netPours, vp, dpr, this.theme);
     const { live } = this;
     if (s.missing) drawMissing(ctx, this.editor.connectivity.missing.filter((m) => !live.isHidden(m.from.piece) && !live.isHidden(m.to.piece)), s.net, { viewport: vp, dpr, theme: this.theme });
+    if (s.visibleLayers.has(EDGE)) drawGaps(ctx, live.outline.gaps, { viewport: vp, dpr, theme: this.theme });
     if (s.labels) drawLabels(ctx, { scene: this.scene, index: this.index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: this.inPlace });
     if (this.heavy) {
       const snap = this.snapshot?.canvas ?? document.createElement("canvas");
@@ -536,19 +542,22 @@ export class StudioController {
   private setVisibility(patch: Partial<Pick<StudioState, "visibleLayers" | "show">>): void {
     this.state = { ...this.state, ...patch };
     this.layerSetVisible = this.visibleSets();
-    this.netItems = this.visibleNet(this.state.net);
+    this.showNet(this.state.net);
     this.invalidate("base");
     this.select(this.state.selection.filter(this.drawn));
   }
 
-  private visibleNet(net: number | null): readonly number[] {
-    return net === null ? NOTHING : netObjects(this.scene, net).filter(this.inPlace);
+  /** What is drawn of the highlighted net. */
+  private showNet(net: number | null): void {
+    const { scene: s, state } = this;
+    this.netItems = net === null ? NOTHING : netObjects(s, net).filter(this.inPlace);
+    this.netPours = net === null || !state.show.zones ? NO_POURS : s.pours.filter((p) => s.net[p.zone] === net && this.layerSetVisible[p.layers]);
   }
 
   /** The board was changed. What is gone is no longer selected, and what is worked out from the board is out of date. */
   refresh(): void {
     this.layerSetVisible = this.visibleSets();
-    this.netItems = this.visibleNet(this.state.net);
+    this.showNet(this.state.net);
     this.lastPick = null;
     this.overMovable = false;
     if (this.cursor) this.cursor = { ...this.cursor, hover: null };
@@ -560,7 +569,7 @@ export class StudioController {
   /** Parts were picked up or put down, or turned on their way: what is left out of the drawing is different now. */
   carried(): void {
     const { carrying } = this.editor;
-    this.netItems = this.visibleNet(this.state.net);
+    this.showNet(this.state.net);
     this.overMovable = false;
     this.set({ carrying: carrying?.label ?? null, tool: carrying ? "select" : this.state.tool }, "base");
   }
@@ -829,8 +838,14 @@ export class StudioController {
     if (width && height) this.setViewport(focusOn(boxOf([from.x, from.y], [to.x, to.y]), width, height, 0.5, this.fitScale * 40));
   }
 
+  /** Moves the view to a place on the board. */
+  goTo(x: number, y: number): void {
+    const { width, height } = this.size;
+    if (width && height) this.setViewport(focusOn(boxOf([x - NEARBY_MM, y - NEARBY_MM], [x + NEARBY_MM, y + NEARBY_MM]), width, height, 0.5, this.fitScale * 40));
+  }
+
   highlightNet(net: number | null, zoom = false): void {
-    this.netItems = this.visibleNet(net);
+    this.showNet(net);
     this.set({ net }, "base");
     if (zoom && net !== null) this.zoomTo(netObjects(this.scene, net));
   }
@@ -890,6 +905,7 @@ export class StudioController {
     this.invalidate("selection"); // with or without its handles
     if (!this.drawing.tool) return this.drawing.leave();
     if (tool === "zone" && this.state.net === null) this.highlightNet(this.selectedNet());
+    if ((tool === "zone" || tool === "keepout") && !this.state.show.zones) this.setShow("zones", true);
     this.showLayer(this.drawing.layer);
     if (this.cursor) this.drawing.aim(this.cursor.x, this.cursor.y);
   }

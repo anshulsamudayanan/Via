@@ -1,6 +1,6 @@
 /**
  * Reference designators, pad numbers and pad nets, drawn at a readable size once there is room.
- * These are labels made by Studio from the parsed data. The board's own silkscreen text isn't parsed.
+ * These are labels made by Studio. Texts of the board itself are part of its layers (`TextPlace`).
  */
 
 import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";

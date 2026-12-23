@@ -5,6 +5,9 @@
 import { cn } from "@via/ui";
 import { type KeyboardEvent, useId, useState } from "react";
 
+import { exactLength, parseLength } from "@/lib/studio/grid";
+
+import { useLength, useStudio } from "./context";
 import { Prop } from "./parts";
 
 const LABEL = "w-24 shrink-0 text-muted";
@@ -31,10 +34,13 @@ interface TextFieldProps extends Typed {
 }
 
 /** On one line and without what can't be seen, which KiCad's files have no place for. `_one_line` in via_opt/changes.py refuses it. */
-const clean = (text: string) => text.replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim();
+const oneLine = (text: string) => text.replace(/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]+/gu, " ").trim();
+
+/** The same for a text that may have several lines. */
+const cleanLines = (text: string) => text.replace(/\r\n?/g, "\n").replace(/[^\P{Cc}\n]|[\p{Cs}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+$/, "");
 
 /** Takes the text over on Enter or when the field is left. Escape puts the old one back. */
-function useTyped({ value, check, onCommit }: Typed) {
+function useTyped({ value, check, onCommit }: Typed, clean = oneLine) {
   /** What is being typed. Null: nothing, the field shows the board's value. */
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +68,7 @@ function useTyped({ value, check, onCommit }: Typed) {
         setError(null);
       },
       onBlur: take,
-      onKeyDown: (e: KeyboardEvent<HTMLInputElement>) => {
+      onKeyDown: (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
         if (e.key === "Enter") {
           const problem = wrong();
           if (problem) setError(problem);
@@ -101,6 +107,56 @@ export function TextField({ label, value, editable, shown, check, onCommit, unit
       </div>
       {error ? <p id={`${id}-error`} role="alert" className="pb-0.5 pl-27 text-danger">{error}</p> : null}
     </div>
+  );
+}
+
+/** A length in the chosen unit. `value` undefined: several objects have different ones. `check` gets null for what isn't a length. */
+export function LengthField({ label, value, editable, check, onSet }: { label: string; value: number | null | undefined; editable: boolean; check: (mm: number | null) => string | null; onSet: (mm: number) => void }) {
+  const { units } = useStudio().state;
+  const len = useLength();
+  return (
+    <TextField
+      label={label} unit={units} editable={editable} value={typeof value === "number" ? exactLength(value, units) : ""} shown={value === undefined ? "Different" : len(value)}
+      placeholder={value === undefined ? "Different" : "Not set"} check={(t) => check(parseLength(t, units))} onCommit={(t) => onSet(parseLength(t, units)!)}
+    />
+  );
+}
+
+/** A text of several lines. Enter begins a new one; Ctrl+Enter takes it over, like leaving the field. */
+export function LinesField({ label, value, editable, check, onCommit, placeholder }: Typed & { label: string; editable: boolean; placeholder?: string }) {
+  const id = useId();
+  const { error, input } = useTyped({ value, check, onCommit }, cleanLines);
+  if (!editable) return <Prop label={label} value={<span className="whitespace-pre-wrap">{value || placeholder}</span>} mono={false} />;
+  return (
+    <div className="px-3 py-0.5 text-xs">
+      <div className="flex items-start gap-3">
+        <dt className={cn(LABEL, "pt-1")}><label htmlFor={id}>{label}</label></dt>
+        <dd className="min-w-0 flex-1">
+          <textarea
+            {...input}
+            id={id}
+            rows={Math.min(Math.max(input.value.split("\n").length, 1), 6)}
+            placeholder={placeholder}
+            aria-describedby={error ? `${id}-error` : undefined}
+            onKeyDown={(e) => (e.key !== "Enter" || e.ctrlKey || e.metaKey) && input.onKeyDown(e)}
+            className={cn(INPUT, "h-auto resize-y py-1 leading-snug placeholder:text-subtle", error ? "border-danger" : "border-border hover:border-border-strong")}
+          />
+        </dd>
+      </div>
+      {error ? <p id={`${id}-error`} role="alert" className="pb-0.5 pl-27 text-danger">{error}</p> : null}
+    </div>
+  );
+}
+
+/** A name in a table. */
+export function NameField({ label, placeholder, ...typed }: Typed & { label: string; placeholder: string }) {
+  const id = useId();
+  const { error, input } = useTyped(typed);
+  return (
+    <>
+      <input {...input} aria-label={label} aria-describedby={error ? `${id}-error` : undefined} placeholder={placeholder} className={cn(INPUT, "h-7 placeholder:text-subtle", error ? "border-danger" : "border-border hover:border-border-strong")} />
+      {error ? <span id={`${id}-error`} role="alert" className="block pt-0.5 text-danger">{error}</span> : null}
+    </>
   );
 }
 
@@ -173,7 +229,7 @@ export function AddField({ label, check, onAdd }: { label: string; check: (name:
       className="space-y-1 px-3 py-1 text-xs"
       onSubmit={(e) => {
         e.preventDefault();
-        const [name, value] = [clean(typed.name), clean(typed.value)];
+        const [name, value] = [oneLine(typed.name), oneLine(typed.value)];
         const problem = check(name) ?? (value ? null : "Give it a value.");
         setError(problem);
         if (problem) return;

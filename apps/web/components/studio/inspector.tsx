@@ -1,21 +1,24 @@
 "use client";
 
 import type { NetClassInfo } from "@via/types";
-import type { ReactNode } from "react";
+import { Fragment } from "react";
 
 import type { StudioController } from "@/lib/studio/controller";
-import { formatLength } from "@/lib/studio/grid";
+import { STACKUP } from "@/lib/studio/edits";
+import { formatArea, formatLength } from "@/lib/studio/grid";
 import { exists, KIND, KIND_NAMES, objectBounds } from "@/lib/studio/scene";
 
 import { ComponentProperties, PadProperties } from "./component-properties";
 import { CopperProperties } from "./copper-properties";
 import { useBoard, useLength, useStudio } from "./context";
+import { OwnProperties } from "./own-properties";
 import { Prop, SectionTitle, words } from "./parts";
 
 const TITLES = { pad: "Pad", via: "Via", track: "Track", text: "Text", graphic: "Drawing", component: "Component", zone: "Zone" } as const;
+const MAX_GAPS = 6;
 const PLURALS = { pad: "Pads", via: "Vias", track: "Tracks", text: "Texts", graphic: "Drawings", component: "Components", zone: "Zones" } as const;
 
-/** Properties of what is selected, or of the board when nothing is. Those of components, tracks and vias can be edited. */
+/** Properties of what is selected, or of the board when nothing is. */
 export function Inspector() {
   const { controller, state } = useStudio();
   const { selection } = state;
@@ -44,53 +47,8 @@ function SingleObject({ index }: { index: number }) {
     case KIND.via:
       return <CopperProperties items={[index]} />;
     default:
-      return <OwnFacts index={index} />;
+      return <OwnProperties items={[index]} />;
   }
-}
-
-/** Zones, drawings and texts of the board. */
-function OwnFacts({ index }: { index: number }) {
-  const { live } = useStudio().controller;
-  const own = live.ownAt(index)!;
-  const len = useLength();
-  let rows: ReactNode = null;
-  if (own.kind === "zone") {
-    const z = own.now;
-    const rules = Object.entries(z.keepout ?? {}).filter(([, allowed]) => !allowed).map(([k]) => words(k));
-    rows = (
-      <>
-        {z.name ? <Prop label="Name" value={z.name} /> : null}
-        <Prop label="Type" value={z.keepout ? "Keep-out area" : "Copper zone"} mono={false} />
-        {rules.length ? <Prop label="Keeps out" value={rules.join(", ")} mono={false} /> : null}
-        <Prop label="Layers" value={z.layers.join(", ")} />
-        {z.keepout ? null : (
-          <>
-            <Prop label="Priority" value={z.priority} />
-            <Prop label="Clearance" value={len(z.clearance)} />
-            <Prop label="Min. width" value={len(z.min_thickness)} />
-          </>
-        )}
-      </>
-    );
-  } else if (own.kind === "graphic") {
-    const g = own.now;
-    rows = (
-      <>
-        <Prop label="Shape" value={words(g.shape)} mono={false} />
-        <Prop label="Layer" value={g.layer} />
-        <Prop label="Line width" value={len(g.width)} />
-        <Prop label="Filled" value={g.filled ? "Yes" : "No"} mono={false} />
-      </>
-    );
-  } else {
-    rows = (
-      <>
-        <Prop label="Text" value={own.now.text} />
-        <Prop label="Layer" value={own.now.layer} />
-      </>
-    );
-  }
-  return <dl className="py-1">{rows}</dl>;
 }
 
 function Many() {
@@ -105,6 +63,8 @@ function Many() {
   }
   const b = objectBounds(scene, state.selection);
   const copper = state.selection.filter((i) => scene.kind[i] === KIND.track || scene.kind[i] === KIND.via);
+  const own = ([KIND.zone, KIND.graphic, KIND.text] as const).map((kind) => state.selection.filter((i) => scene.kind[i] === kind)).filter((items) => items.length);
+  const title = (items: readonly number[], one: string, many: string) => (items.length === state.selection.length ? "All of them" : items.length === 1 ? `The ${one}` : `The ${items.length} ${many}`);
   return (
     <>
       <dl className="py-1">
@@ -119,10 +79,19 @@ function Many() {
       </dl>
       {copper.length ? (
         <>
-          <SectionTitle>{copper.length === state.selection.length ? "All of them" : `The ${copper.length} tracks and vias`}</SectionTitle>
+          <SectionTitle>{title(copper, "track or via", "tracks and vias")}</SectionTitle>
           <CopperProperties key={copper.join()} items={copper} />
         </>
       ) : null}
+      {own.map((items) => {
+        const kind = KIND_NAMES[scene.kind[items[0]!]!]!;
+        return (
+          <Fragment key={items.join()}>
+            <SectionTitle>{title(items, TITLES[kind].toLowerCase(), PLURALS[kind].toLowerCase())}</SectionTitle>
+            <OwnProperties items={items} />
+          </Fragment>
+        );
+      })}
     </>
   );
 }
@@ -200,20 +169,37 @@ function counted({ live, scene }: StudioController) {
   return { front: parts.length - back, back, pads: parts.reduce((n, c) => n + c.source.pads.length, 0), tracks, vias, length, width, drill };
 }
 
+/** The places where the outline doesn't close, each a way to go there. */
+function OpenOutline() {
+  const { controller, state } = useStudio();
+  const { gaps } = controller.live.outline;
+  return (
+    <>
+      <span className="text-warning">Open at</span>
+      {gaps.slice(0, MAX_GAPS).map(([x, y], k) => (
+        <button key={k} type="button" onClick={() => controller.goTo(x, y)} title="Show this place" className="block font-mono text-accent hover:underline">{formatLength(x, state.units)}, {formatLength(y, state.units)}</button>
+      ))}
+      {gaps.length > MAX_GAPS ? <span className="block text-muted">and {gaps.length - MAX_GAPS} more</span> : null}
+    </>
+  );
+}
+
 function BoardFacts() {
   const { controller, state } = useStudio();
   const len = useLength();
   const now = useBoard(counted);
   const { info } = controller.board;
   const { stats, constraints, source } = info;
+  const { bounds, closed, area } = controller.live.outline;
   const rules = Object.entries(constraints.rules ?? {}).filter((e): e is [string, number] => typeof e[1] === "number");
   return (
     <>
       <dl className="py-1">
         {info.title ? <Prop label="Title" value={info.title} mono={false} /> : null}
-        <Prop label="Size" value={stats.board_width === null || stats.board_height === null ? "No outline" : `${formatLength(stats.board_width, state.units, 2)} × ${len(stats.board_height, 2)}`} />
+        <Prop label="Size" value={bounds ? `${formatLength(bounds.maxX - bounds.minX, state.units, 2)} × ${len(bounds.maxY - bounds.minY, 2)}` : "No outline"} />
+        {bounds ? <Prop label="Outline" mono={false} value={closed ? `Closed, ${formatArea(area!, state.units)}` : <OpenOutline />} /> : null}
         <Prop label="Thickness" value={len(stats.board_thickness)} />
-        <Prop label="Copper layers" value={stats.copper_layer_count} />
+        <Prop label="Copper layers" value={controller.live.stack.length} />
         <Prop label="Components" value={`${now.front} front, ${now.back} back`} />
         <Prop label="Pads" value={now.pads} />
         <Prop label="Nets" value={stats.net_count} />
@@ -243,7 +229,12 @@ function BoardFacts() {
           <dl className="py-1">{constraints.custom_rules.map((r, i) => <Prop key={i} label={r.name || "(unnamed)"} value={r.constraints?.map((c) => c.raw).join(" ") || "No constraint"} />)}</dl>
         </>
       ) : null}
-      {info.stackup?.layers.length ? (
+      {info.stackup?.layers.length && controller.editor.history.of(STACKUP) ? (
+        <>
+          <SectionTitle>Stackup</SectionTitle>
+          <p className="px-3 py-1 text-xs text-muted">You have changed the number of copper layers. The new stackup is here once the board is saved.</p>
+        </>
+      ) : info.stackup?.layers.length ? (
         <>
           <SectionTitle>Stackup</SectionTitle>
           <dl className="py-1">{info.stackup.layers.map((l, i) => <Prop key={i} label={l.name} value={[l.material, l.thickness === null ? null : len(l.thickness)].filter(Boolean).join(", ") || words(l.type)} />)}</dl>

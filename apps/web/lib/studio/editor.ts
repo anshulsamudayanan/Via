@@ -7,7 +7,7 @@
 
 import type { Point } from "@via/types";
 
-import { graphicProblem, type GraphicState, type TextState, zoneProblem, type ZoneState } from "./board-objects";
+import { type GraphicNow, graphicProblem, type GraphicState, type TextNow, type TextState, type ZoneNow, zoneProblem, type ZoneState } from "./board-objects";
 import { Carry, type Load, type Passenger } from "./carry";
 import { Clearance, type Conflict } from "./clearance";
 import { type ComponentState, type Placement, placementOf, takesNet } from "./component-state";
@@ -17,7 +17,7 @@ import { type Edit, EditHistory, MAX_DRAFT_CHANGES, MAX_SAVED_CHANGES, MAX_TRANS
 import type { LiveBoard, Own } from "./live-board";
 import type { Motion } from "./motion";
 import { anotherOf, copies, duplicates } from "./new-parts";
-import { cornerAdded, cornerRemoved, edgeAt, endsAt, type Grip, gripsOf, lineGrip, Reshape } from "./reshape";
+import { cornerAdded, cornerRemoved, edgeAt, endsAt, type Grip, gripsOf, lineGrip, ownEdits, Reshape } from "./reshape";
 import { exists, KIND, SHAPE } from "./scene";
 import { disc } from "./shapes";
 import { TrackDrag } from "./track-drag";
@@ -28,6 +28,7 @@ const SAME_NUDGE_MS = 1000;
 const MAX_CHECKED = 500;
 
 export type TrackEnd = "start" | "end";
+type OwnState = ZoneState | GraphicState | TextState;
 
 /** Where the selected object can be taken hold of to change its shape: an end of a track, or a corner or edge of a zone or drawing. */
 export interface Handle {
@@ -497,7 +498,7 @@ export class Editor {
     if (items.length) this.commit(this.label(locked ? "Lock" : "Unlock", items), items.map((i) => this.edited(i, { locked })));
   }
 
-  private edited(i: number, after: ComponentState | TrackState | ViaState | ZoneState | GraphicState | TextState): Edit {
+  private edited(i: number, after: ComponentState | TrackState | ViaState | OwnState): Edit {
     const target = this.live.target(i);
     return { kind: `edit_${target.kind}`, target, after } as Edit;
   }
@@ -532,15 +533,22 @@ export class Editor {
     if (this.enabled && items.length) this.commit(`${this.label("Edit", items)}: ${what}`, items.map((i) => this.edited(i, after)));
   }
 
-  /** Sets properties of zones, of drawings or of texts. An impossible shape is refused. */
-  editOwn(items: readonly number[], after: ZoneState | GraphicState | TextState, what: string): void {
-    if (!this.enabled || !items.length) return;
+  /** Sets properties of zones, of drawings or of texts: the same on all of them, or what `after` makes of each. An impossible shape is refused. */
+  editOwn<T extends ZoneNow | GraphicNow | TextNow>(items: readonly number[], after: OwnState | ((now: T) => OwnState), what: string): void {
+    if (!this.enabled) return;
+    const changed: number[] = [];
+    const edits: Edit[] = [];
     for (const i of items) {
-      const { kind, now } = this.live.ownAt(i)!;
-      const problem = kind === "zone" && ("outline" in after || "holes" in after) ? zoneProblem({ ...now, ...after }) : kind === "graphic" && "points" in after ? graphicProblem({ ...now, ...after }) : null;
+      const own = this.live.ownAt(i)!;
+      const next = { ...own, now: { ...own.now, ...(typeof after === "function" ? after(own.now as unknown as T) : after) } } as Own;
+      const [edit] = ownEdits(this.live, i, next);
+      if (!edit) continue;
+      const problem = next.kind === "zone" && ("outline" in edit.after || "holes" in edit.after) ? zoneProblem(next.now) : next.kind === "graphic" && "points" in edit.after ? graphicProblem(next.now) : null;
       if (problem) return this.refuse(problem);
+      changed.push(i);
+      edits.push(edit);
     }
-    this.commit(`${this.label("Edit", items)}: ${what}`, items.map((i) => this.edited(i, after)));
+    this.commit(`${this.label("Edit", changed)}: ${what}`, edits);
   }
 
   /** Puts a corner of a zone or drawing, or an end of a line, exactly where it was typed to be. What is joined to it goes along. */

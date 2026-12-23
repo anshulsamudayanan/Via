@@ -17,6 +17,9 @@ export function formatLength(mm: number, units: Units, digits?: number): string 
   return units === "mm" ? `${mm.toFixed(digits ?? 3)}` : `${(mm / MM_PER_MIL).toFixed(digits ?? 1)}`;
 }
 
+/** Square millimetres, or square inches beside mils. */
+export const formatArea = (mm2: number, units: Units): string => (units === "mm" ? `${mm2.toFixed(mm2 < 10 ? 2 : 1)} mm²` : `${(mm2 / 25.4 ** 2).toFixed(3)} in²`);
+
 /** A length to edit: as exact as the file, without padding. */
 export function exactLength(mm: number, units: Units): string {
   return String(Number(units === "mm" ? mm.toFixed(6) : (mm / MM_PER_MIL).toFixed(4)));

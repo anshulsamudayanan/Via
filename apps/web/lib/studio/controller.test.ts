@@ -782,6 +782,38 @@ describe("drawing options", () => {
     expect(alphas).toContain(0.9); // Edge.Cuts, undimmed
   });
 
+  it("fills the pours of a highlighted net, and rings the places where the outline is open", () => {
+    const calls: string[] = [];
+    const canvas = () => {
+      const ctx = new Proxy({ canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
+        get: (t, k: string) => (k in t ? t[k] : (...a: number[]) => (k === "arc" && calls.push(`ring at ${a[0]}, ${a[1]}`), k === "fill" && calls.push(`fill ${String(t.fillStyle)} ${String(t.globalAlpha)}`), { width: 1, actualBoundingBoxAscent: 1 })),
+        set: (t, k: string, v) => ((t[k] = v), true),
+      });
+      return { width: 0, height: 0, getContext: () => ctx } as unknown as HTMLCanvasElement;
+    };
+    let paint: (() => void) | null = null;
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((fn) => ((paint = () => fn(0)), 1));
+    const detach = c.attach(canvas(), canvas(), canvas());
+    c.resize(1000, 600, 1);
+    const drawn = () => {
+      calls.length = 0;
+      paint!();
+      return calls.filter((k) => k.startsWith("ring") || k === "fill #ffd84a 0.35").sort();
+    };
+    expect(drawn()).toEqual([]);
+    c.highlightNet(c.scene.nets.findIndex((n) => n.name === "GND"));
+    expect(drawn()).toEqual(["fill #ffd84a 0.35"]);
+    c.highlightNet(null);
+    c.setEditable(true);
+    click(125, 100);
+    c.editor.remove();
+    expect(drawn()).toEqual(["ring at 100, 100", "ring at 150, 100"]);
+    c.toggleLayer("Edge.Cuts");
+    expect(drawn()).toEqual([]);
+    detach();
+    frame.mockRestore();
+  });
+
   it("outlines a selected part's pads, or tints them when they are only a few pixels wide", () => {
     const last = (scale: number) => {
       const calls: string[] = [];
@@ -799,16 +831,19 @@ describe("drawing options", () => {
 });
 
 describe("board messages", () => {
+  const messages = (d?: PCBDesign) => boardMessages(d ? new StudioController(studioBoard(d), { ...DEFAULT_PREFS }) : c);
+  const about = (d?: PCBDesign) => messages(d).map((m) => m.about);
+
   it("reports parser warnings and what is not exact, and nothing that doesn't apply", () => {
-    expect(boardMessages(studioBoard()).map((m) => m.about)).toEqual(["Zones", "Text", "Rules"]);
+    expect(about()).toEqual(["Zones", "Text", "Rules"]);
     const d = structuredClone(design);
     d.warnings = [{ code: "unknown_token", message: "Skipped one" }];
-    d.outline.closed = false;
+    d.outline.graphics.pop();
     d.zones = [];
     d.vias[0]!.id = null;
     d.components[0]!.pads[0]!.shape = "custom";
     d.constraints.rules_source = "project_file";
-    const m = boardMessages(studioBoard(d));
+    const m = messages(d);
     expect(m.map((x) => x.about)).toEqual(["Unknown token", "Outline", "Identity", "Pads", "Text"]);
     expect(m[3]!.text).toMatch(/^1 custom.* is drawn/);
   });
@@ -816,9 +851,29 @@ describe("board messages", () => {
   it("doesn't ask for the project of a KiCad 5 board, which carries its own net classes", () => {
     const d = structuredClone(design);
     d.source.format_version = "20171130";
-    expect(boardMessages(studioBoard(d)).map((m) => m.about)).toEqual(["Zones", "Text"]);
+    expect(about(d)).toEqual(["Zones", "Text"]);
     d.source.format_version = null;
-    expect(boardMessages(studioBoard(d)).map((m) => m.about)).toEqual(["Zones", "Text", "Rules"]);
+    expect(about(d)).toEqual(["Zones", "Text", "Rules"]);
+  });
+
+  it("follows the edits: an outline that opens, copper that is out of date, zones without any", () => {
+    const said = () => messages().filter((m) => m.about === "Zones" || m.about === "Outline").map((m) => `${m.tone}: ${m.text.split(".")[0]}`);
+    expect(said()).toEqual(["info: The zones show the copper that KiCad gave them in the file"]);
+    c.setEditable(true);
+    click(115, 110); // the SIG track on the front, which the GND zone on the back has nothing to do with
+    c.editor.remove();
+    expect(said()).toEqual(["warning: The copper of the zones is from before your last edits"]);
+    c.editor.undo();
+    const zone = c.scene.kind.findIndex((k) => KIND_NAMES[k] === "zone");
+    c.editor.editOwn([zone], { layers: ["F.Cu"] }, "layers"); // KiCad 8: one zone, so nothing is out of date
+    expect(said()).toEqual(["warning: One zone has no copper yet"]);
+    c.editor.undo();
+    click(125, 100); // the outline's upper edge
+    c.editor.remove(); // KiCad fills a zone up to the edge of the board
+    expect(said()).toEqual(["warning: The board outline isn't closed, so its area and edge distances can't be relied on", "warning: The copper of the zones is from before your last edits"]);
+    c.select(Array.from(c.scene.kind, (k, i) => (KIND_NAMES[k] === "graphic" && exists(c.scene, i) && c.live.graphic(i).layer === "Edge.Cuts" ? i : -1)).filter((i) => i >= 0));
+    c.editor.remove();
+    expect(said()[0]).toBe("warning: The board has no outline");
   });
 });
 

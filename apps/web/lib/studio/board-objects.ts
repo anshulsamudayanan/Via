@@ -183,6 +183,7 @@ export interface Abilities {
 const [V6, V7_TEXT_LOCK, V8_NETS] = [20211014, 20220308, 20230730];
 /** KiCad 5's file version. Up to it the board file carries the net classes; later they are in the .kicad_pro. */
 export const KICAD5_FILE_VERSION = 20171130;
+export const KICAD5_NO_PLACE = "KiCad 5 files have no place for this.";
 
 export function abilities(version: string | number | null | undefined): Abilities {
   const v = Number(version) || Infinity; // unknown: the server will say
@@ -274,6 +275,45 @@ export function withCopperLayers(layers: readonly PcbLayerDef[], count: number):
     return { index: back === 2 ? 2 * n + 2 : n, name: `In${n}.Cu`, kind: "copper", side: "inner", source_type: "signal", user_name: null };
   });
   return [...layers.slice(0, at), ...added, ...layers.slice(at)].filter((l) => !gone.has(l));
+}
+
+/** As thick as KiCad makes the copper of an inner layer. */
+const COPPER_THICKNESS = 0.035;
+
+/**
+ * Why the board as it was read can't have this many copper layers, or null. They come and go in the last sheet of the
+ * stackup, so the reasons are those of via_pcb/layer_edit.py.
+ */
+export function copperCountProblem({ layers, stackup }: Pick<PCBDesign, "layers" | "stackup">, count: number): string | null {
+  const copper = layers.filter((l) => l.kind === "copper");
+  if (!copper.some((l) => l.side === "bottom")) return "The board has no back copper layer.";
+  const inner = copper.filter((l) => l.side === "inner");
+  const more = count - 2 - inner.length;
+  if (!more || !stackup) return null;
+  const sheets = stackup.layers;
+  const at = sheets.flatMap((l, i) => (l.type === "copper" ? [i] : []));
+  if (more > 0) {
+    if (at.length < 2 || at.at(-1)! - at.at(-2)! !== 2) return "The stackup has several sheets above its back layer. Change the layer count in KiCad.";
+    const { thickness } = sheets[at.at(-1)! - 1]!;
+    if (thickness === null) return "The stackup doesn't say how thick its last dielectric is. Enter that in KiCad first.";
+    return Math.round(((thickness - COPPER_THICKNESS * more) / (more + 1)) * 1e6) <= 0 ? "The stackup's last dielectric is too thin for that many copper layers. Change it in KiCad first." : null;
+  }
+  const gone = new Set(inner.slice(count - 2).map((l) => l.name));
+  const first = at.find((i) => gone.has(sheets[i]!.name));
+  if (first === undefined) return null;
+  const merged = sheets.slice(first - 1, at.at(-1));
+  return first === 0 || sheets[first - 1]!.type === "copper" || merged.some((l) => l.thickness === null) ? "The stackup doesn't say how thick its layers are. Change the layer count in KiCad." : null;
+}
+
+/** What KiCad doesn't allow in a layer's name, which becomes part of file names. */
+const NOT_IN_LAYER_NAMES = /[*?\\/:"<>|%]/;
+
+/** Why a layer can't be called this, or null. Empty: by its own name again. */
+export function layerNameProblem(layers: readonly PcbLayerDef[], layer: string, name: string): string | null {
+  if (name.length > 64) return "A layer's name can have up to 64 characters.";
+  if (NOT_IN_LAYER_NAMES.test(name)) return 'KiCad doesn\'t allow * ? \\ / : " < > | % in the name of a layer.';
+  if (name === "signal") return "KiCad keeps this name for itself.";
+  return layers.some((l) => l.name !== layer && (l.user_name || l.name) === (name || layer)) ? `Another layer is called ${name || layer} already.` : null;
 }
 
 export const layerWith = (l: PcbLayerDef, { user_name, type }: LayerState): PcbLayerDef => ({

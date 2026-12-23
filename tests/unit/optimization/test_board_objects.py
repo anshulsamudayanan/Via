@@ -90,6 +90,33 @@ def test_layer_changes_have_their_limits():
     for after in ({"user_name": "x" * 65}, {"user_name": "a\nb"}, {"type": "ground"}, {"index": 3}):
         with pytest.raises(ValidationError):
             ch("edit_layer", "F.Cu", **after)
+    for name in (
+        "signal",
+        "a/b",
+        "a\\b",
+        "a:b",
+        "50%",
+        'a"b',
+        "<a",
+        "a>",
+        "a|b",
+        "a?",
+        "a*",
+    ):  # as in KiCad's own dialog
+        with pytest.raises(ValidationError, match="can't be 'signal' or have one of"):
+            ch("edit_layer", "F.Cu", user_name=name)
+
+
+def test_layers_keep_names_of_their_own():
+    d = board()
+    rename = [ch("edit_layer", "F.Cu", user_name="B.Cu"), ch("edit_layer", "B.Cu", user_name="F.Cu")]
+    with pytest.raises(ValueError, match="B.Cu is already the name of another layer"):
+        resolve(d, rename[:1])
+    resolve(d, rename)  # two that swap theirs
+    with pytest.raises(ValueError, match="Ground is already the name of another layer"):
+        resolve(d, [ch("edit_layer", "F.Cu", user_name="Ground"), ch("edit_layer", "B.Cu", user_name="Ground")])
+    with pytest.raises(ValueError, match="B.Cu is already"):  # without a name it is called B.Cu
+        resolve(d, [ch("edit_layer", "F.Cu", user_name="B.Cu"), ch("edit_layer", "B.Cu", user_name="")])
 
 
 # ---------------------------------------------------------------- what the board can take

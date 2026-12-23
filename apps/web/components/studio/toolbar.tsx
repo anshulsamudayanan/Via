@@ -1,30 +1,40 @@
 "use client";
 
 import {
-  ArrowLeft, Cable, CircleDot, CopyPlus, Crosshair, Download, FlipHorizontal2, Grid3x3, Hand, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move,
-  PanelBottom, PanelLeft, PanelRight, Plus, Redo2, RotateCcw, Route, Save, ScanSearch, Spline, SunDim, Tag, Trash2, Undo2, Unplug,
+  ArrowLeft, Ban, Cable, ChevronDown, Circle, CircleDot, CopyPlus, Crosshair, Download, FlipHorizontal2, Grid3x3, Hand, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move,
+  PaintBucket, PanelBottom, PanelLeft, PanelRight, Pentagon, Plus, RectangleHorizontal, Redo2, RotateCcw, Route, Save, ScanSearch, Shapes, Slash, Spline, SunDim, Tag, Trash2, Type,
+  Undo2, Unplug, VectorPolygon,
 } from "lucide-react";
-import { Badge, cn, Dialog, DialogContent, Kbd, Spinner, Tooltip } from "@via/ui";
+import { Badge, cn, Dialog, DialogContent, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Kbd, Spinner, Tooltip } from "@via/ui";
 import Link from "next/link";
-import { useContext, useSyncExternalStore } from "react";
+import { type ReactNode, useContext, useSyncExternalStore } from "react";
 
 import { useApi } from "@/components/api-context";
+import type { DrawTool } from "@/lib/studio/drawing";
 import { GRID_SIZES, gridLabel } from "@/lib/studio/grid";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 
-import { StudioContext, useStudio, useSync } from "./context";
-import { ToolButton, ToolSeparator } from "./parts";
+import { StudioContext, useFilling, useStudio, useSync } from "./context";
+import { DRAW_LABELS } from "./draw-options";
+import { ToolButton, ToolSeparator, toolStyle } from "./parts";
+import { DRAW_KEYS } from "./use-shortcuts";
 
 const SHORTCUTS: [string, [string, string][]][] = [
   ["Edit", [
     ["Move what is selected", "Drag it, or M"], ["Put it down", "Click or Enter"], ["Put it back", "Esc or right click"], ["Off the grid", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
-    ["Move an end of a track", "Drag its handle"], ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"], ["Duplicate parts", "Ctrl + D"], ["Delete", "Del"],
+    ["Move an end of a track, or a corner of a shape", "Drag its handle"], ["Add or remove a corner", "Right click there"], ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"],
+    ["Duplicate", "Ctrl + D"], ["Delete", "Del"],
     ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Save as the next revision", "Ctrl + S"],
   ]],
   ["Route", [
     ["Route tool, from the copper under the pointer", "X"], ["Place a corner", "Click or Enter"], ["Finish", "Click twice, or on the net's copper"], ["Stop, and keep what was placed", "Esc or right click"],
     ["Take back the last corner", "Backspace"], ["Go the other way round", "/"], ["Via at the next click", "V"], ["Go on on another layer", "L, Page Up, Page Down"], ["Set the track width", "W"],
     ["Move the end by one grid step", "Arrow keys"], ["Via tool, when no track is being drawn", "V"],
+  ]],
+  ["Zones and drawings", [
+    ["Zone, of the highlighted net", DRAW_KEYS.zone], ["Fill all zones with KiCad", "B"], ["Keep-out area", DRAW_KEYS.keepout],
+    ["Line / rectangle / circle / arc / polygon", [DRAW_KEYS.line, DRAW_KEYS.rect, DRAW_KEYS.circle, DRAW_KEYS.arc, DRAW_KEYS.polygon].join(" / ")], ["Text", DRAW_KEYS.text],
+    ["Place a corner", "Click or Enter"], ["Rectangle or circle in one go", "Drag"], ["Close the shape", "Click its first corner, or twice"], ["Stop, and keep the shape", "Esc or right click"], ["Take back the last corner", "Backspace"],
   ]],
   ["Select", [
     ["Select tool", "S"], ["Add or remove from selection", "Shift or Ctrl + click"], ["Next object under the pointer", "Click again"], ["Select what is inside", "Drag left to right"],
@@ -73,7 +83,7 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       </div>
       <ToolSeparator />
       {readOnly ? null : <SaveButton />}
-      <ToolButton label={state.route ? "Take back the last corner" : cursor ? `Undo: ${transactions[cursor - 1]!.label}` : "Undo"} keys="Ctrl+Z" icon={<Undo2 />} disabled={!state.editable || (!cursor && !moving && !state.route)} onClick={editor.undo} />
+      <ToolButton label={state.route || state.placed ? "Take back the last corner" : cursor ? `Undo: ${transactions[cursor - 1]!.label}` : "Undo"} keys="Ctrl+Z" icon={<Undo2 />} disabled={!state.editable || (!cursor && !moving && !state.route && !state.placed)} onClick={editor.undo} />
       <ToolButton label={cursor < transactions.length ? `Redo: ${transactions[cursor]!.label}` : "Redo"} keys="Ctrl+Shift+Z" icon={<Redo2 />} disabled={!state.editable || cursor === transactions.length} onClick={editor.redo} />
       <ToolSeparator />
       <ToolButton label="Select" keys="S" icon={<MousePointer2 />} tool pressed={state.tool === "select" && !moving} onClick={() => controller.setTool("select")} />
@@ -87,6 +97,9 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       <ToolSeparator />
       <ToolButton label="Route" keys="X" icon={<Route />} tool pressed={state.tool === "route"} disabled={!state.editable} onClick={() => controller.setTool("route")} />
       <ToolButton label="Via" keys="V" icon={<CircleDot />} tool pressed={state.tool === "via"} disabled={!state.editable} onClick={() => controller.setTool("via")} />
+      <ToolButton label="Zone" keys={DRAW_KEYS.zone} icon={<VectorPolygon />} tool pressed={state.tool === "zone"} disabled={!state.editable} onClick={() => controller.setTool("zone")} />
+      <FillButton />
+      <DrawMenu />
       <ToolSeparator />
       <ToolButton label="Zoom out" keys="-" icon={<Minus />} onClick={() => controller.zoom(-1)} />
       <ZoomLevel />
@@ -125,7 +138,7 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
         onClick={() => controller.highlightNet(state.net === null ? controller.selectedNet() : null)}
       />
       <div className="min-w-2 flex-1" />
-      <ToolButton label="Validate" icon={<ScanSearch />} planned="runs inside Studio from Milestone 5.5" />
+      <ToolButton label="Validate" icon={<ScanSearch />} cant="runs inside Studio from Milestone 5.5" />
       {revision.source_file ? (
         <a
           href={client.files.downloadUrl(revision.source_file.id)}
@@ -166,6 +179,46 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       </Dialog>
     </header>
   );
+}
+
+const DRAW_ICONS: Record<Exclude<DrawTool, "zone">, ReactNode> = {
+  line: <Slash />, rect: <RectangleHorizontal />, circle: <Circle />, polygon: <Pentagon />, text: <Type />, keepout: <Ban />,
+  arc: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M3 18a9 9 0 0 1 18 0" /></svg>,
+};
+const DRAW_MENU = ["line", "rect", "circle", "arc", "polygon", "text", "keepout"] as const;
+
+/** The tools that are used less often. Shows the one that is on. */
+function DrawMenu() {
+  const { controller, state } = useStudio();
+  const on = DRAW_MENU.find((t) => t === state.tool);
+  const off = !state.editable;
+  return (
+    <DropdownMenu>
+      <Tooltip side="bottom" content={on ? DRAW_LABELS[on] : "Draw"}>
+        <DropdownMenuTrigger asChild disabled={off}>
+          <button type="button" aria-label={on ? `Draw: ${DRAW_LABELS[on]}` : "Draw"} className={cn(toolStyle(off, on !== undefined, true), "gap-0.5 px-1.5")}>
+            {on ? DRAW_ICONS[on] : <Shapes />}
+            <ChevronDown className="!size-3" aria-hidden="true" />
+          </button>
+        </DropdownMenuTrigger>
+      </Tooltip>
+      <DropdownMenuContent align="start" className="min-w-44 rounded-lg p-1" onCloseAutoFocus={(e) => e.preventDefault()}>
+        {DRAW_MENU.map((t) => (
+          <DropdownMenuItem key={t} className="rounded-md px-2 py-1 text-xs" onSelect={() => controller.setTool(t)}>
+            {DRAW_ICONS[t]}
+            {DRAW_LABELS[t]}
+            <span aria-hidden="true" className="ml-auto pl-6 font-mono text-[11px] text-subtle">{DRAW_KEYS[t]}</span>
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+function FillButton() {
+  const { sync, state } = useStudio();
+  const { filling, why } = useFilling();
+  return <ToolButton label={filling ? "KiCad is filling the zones" : "Fill all zones with KiCad"} keys="B" icon={filling ? <Spinner label="" /> : <PaintBucket />} disabled={!state.editable || filling} cant={state.editable ? why : null} onClick={() => void sync?.fill()} />;
 }
 
 /** The one thing here that changes the design itself, so it says what it will do. */
