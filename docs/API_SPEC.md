@@ -30,7 +30,7 @@ Every non-2xx response:
 | 405 | `method_not_allowed` | |
 | 409 | `conflict` / `duplicate_file` / `not_parsed` / `project_archived` | State conflicts |
 | 411 | `length_required` | Upload without Content-Length |
-| 413 | `payload_too_large` | Upload over `VIA_MAX_UPLOAD_BYTES` |
+| 413 | `payload_too_large` | Upload over `VIA_MAX_UPLOAD_BYTES`; any other body over 16 MB, or 64 KB under `/api/v1/auth` |
 | 415 | `unsupported_file_type` | Not a supported PCB file |
 | 503 | `storage_unavailable` / `queue_unavailable` | Dependency down |
 | 422 | `validation_error` | Body/query validation failed; `details` lists `{loc, message, type}` |

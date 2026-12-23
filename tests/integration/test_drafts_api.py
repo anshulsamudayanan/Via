@@ -186,6 +186,15 @@ def copper(kind: str, tid: str, **after) -> dict:
     return {"kind": kind, "target": {"kind": kind.split("_")[1], "id": tid}, "after": after}
 
 
+def test_a_full_draft_fits_in_one_request(setup):
+    """The largest request that isn't an upload: after a conflict, "keep mine" sends the whole draft again."""
+    _, _, studio, _ = setup
+    at = {"x": 123.456789, "y": 98.765432}
+    flipped = [copper("edit_track", str(uuid.uuid4()), start=at, end=at, layer="B.Cu") for _ in range(10_000)]
+    resp = studio.send(0, *[("Flip 10000 tracks", flipped)] * (drafts_svc.MAX_DRAFT_CHANGES // len(flipped)))
+    assert resp.status_code == 200, resp.text
+
+
 def test_routing_is_saved_into_the_board_file(client, setup):
     _, design, studio, _ = setup
     (old,) = client.get(f"/api/v1/pcb/{design['id']}/normalized").json()["tracks"]

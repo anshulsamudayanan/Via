@@ -8,9 +8,10 @@ import time
 import uuid
 
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
-from starlette.types import ASGIApp
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 logger = logging.getLogger("via_api.access")
 
@@ -109,6 +110,39 @@ class UploadSizeMiddleware(BaseHTTPMiddleware):
                 mb = self.max_bytes // (1024 * 1024)
                 return _error(request, 413, "payload_too_large", f"The file is larger than the {mb} MB limit.")
         return await call_next(request)
+
+
+#: The largest request that isn't an upload is a full Studio draft (services/drafts.py): 50,000 changes, about 10 MB.
+MAX_BODY_BYTES = 16 * 1024 * 1024
+#: Signing up, signing in and password resets take a few short fields, and anyone can call them.
+MAX_AUTH_BODY_BYTES = 64 * 1024
+
+
+class BodySizeMiddleware:
+    """Reject request bodies far larger than anything VIA sends; uploads have their own limit, above.
+
+    FastAPI reads and parses the body before the route checks the session, so this must happen here too.
+    A body that states its size is refused unread, any other once the bytes that arrive pass the limit.
+    Not a ``BaseHTTPMiddleware``: those can't watch the body on its way to the route without buffering it.
+    """
+
+    def __init__(self, app: ASGIApp, upload_paths: set[str]) -> None:
+        self.app = app
+        self.upload_paths = upload_paths
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] in self.upload_paths:
+            await self.app(scope, receive, send)
+            return
+        limit = MAX_AUTH_BODY_BYTES if scope["path"].startswith("/api/v1/auth/") else MAX_BODY_BYTES
+        request = Request(scope)
+        length = request.headers.get("content-length", "")
+        # Starlette's own check answers in plain text, and too late for a route that reads no body.
+        if length.isdecimal() and int(length) > limit:
+            response = _error(request, 413, "payload_too_large", "The request is too large.")
+            await response(scope, receive, send)
+            return
+        await RequestBodyLimitMiddleware(self.app, limit)(scope, receive, send)
 
 
 def _error(request: Request, status: int, code: str, message: str) -> JSONResponse:

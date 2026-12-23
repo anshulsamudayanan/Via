@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy import select
 
 from tests.integration.conftest import register
+from via_api.middleware import MAX_BODY_BYTES
 from via_api.models import ActivityLog, DesignFile, PCBComponent, UploadRecord
 from via_pcb import ENGINE_VERSION, SCHEMA_VERSION, PCBDesign
 
@@ -212,6 +213,14 @@ def test_upload_size_limit(client, project, settings):
     settings.max_upload_bytes = 1000
     resp = upload(client, project["id"], data=b"(kicad_pcb " + b" " * 5000 + b")")
     assert resp.status_code == 413 and resp.json()["error"]["code"] == "payload_too_large"
+
+
+def test_uploads_may_be_larger_than_other_requests(client, project, job_queue):
+    job_queue.run = False  # storing it is enough
+    data = REF + b" " * MAX_BODY_BYTES
+    resp = upload(client, project["id"], data=data)
+    assert resp.status_code == 202, resp.json()
+    assert resp.json()["revision"]["source_sha256"] == hashlib.sha256(data).hexdigest()
 
 
 def test_upload_requires_content_length(client, project):

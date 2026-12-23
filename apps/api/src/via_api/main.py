@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from via_api import __version__
 from via_api.config import Settings, get_settings
 from via_api.errors import ErrorResponse, install_error_handlers
-from via_api.middleware import CSRFMiddleware, RequestContextMiddleware, UploadSizeMiddleware
+from via_api.middleware import BodySizeMiddleware, CSRFMiddleware, RequestContextMiddleware, UploadSizeMiddleware
 from via_api.routes import (
     activity,
     ai,
@@ -53,6 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         },
     )
     # Starlette runs the last-added middleware first: request context wraps CSRF.
+    app.add_middleware(BodySizeMiddleware, upload_paths={pcb.IMPORT_PATH})
     app.add_middleware(UploadSizeMiddleware, paths={pcb.IMPORT_PATH}, max_bytes=settings.max_upload_bytes)
     app.add_middleware(CSRFMiddleware)
     app.add_middleware(RequestContextMiddleware)
