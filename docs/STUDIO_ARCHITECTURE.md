@@ -94,9 +94,9 @@ A finished route, a dragged track or a changed width is one transaction like any
 
 - **Drawing (Route, X).** A route begins on a pad, via or track, in a pour, or anywhere with a net highlighted. Clicks
   place corners, at 45°, 90° or freely; `/` goes the other way round. V puts a via at the next click and goes on on the
-  other side; choosing another layer does the same for that layer. A click on copper of the same net, or a second click
-  at one place, finishes. Backspace takes back the last click; Esc and "Finish" keep what was clicked, "Cancel" keeps
-  nothing. The whole route is one undo step.
+  other side; choosing another layer does the same for that layer, or goes on there at once where the copper is on it
+  already. A click on copper of the same net, or a second click at one place, finishes. Backspace takes back the last
+  click; Esc and "Finish" keep what was clicked, "Cancel" keeps nothing. The whole route is one undo step.
 - **Sizes.** A width that was typed comes first, then that of the track the route begins on, the net class, the most
   used on the net and on the board, and KiCad's own default. Vias likewise. The bar above the board says which it was,
   and warns below the board's minimum.
@@ -322,7 +322,7 @@ No API, database, authorization or parser change.
    the editor role is needed to write, and a draft is its author's alone.
 3. Browser, no React: `lib/studio/component-state.ts` (what an edit does to a part), `edits.ts` (history),
    `live-board.ts` (scene and drawing with the edits in effect), `carry.ts` (parts on their way, with their tracks),
-   `new-parts.ts`, `connections.ts`, `editor.ts` (every action), `draft-sync.ts` (the draft on the server).
+   `new-parts.ts`, `editor.ts` (every action), `draft-sync.ts` (the draft on the server).
 4. Interface: editable properties (`component-properties.tsx`, `fields.tsx`), notices for what needs a decision,
    history and connection lists, Save with the number of edits, Place in the footprint list, object menu, shortcuts.
 5. Tests: `tests/engineering` applies every kind of edit to the real KiCad 5.1 to 9.0 boards and verifies the files;
