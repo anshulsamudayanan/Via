@@ -15,6 +15,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -322,6 +323,7 @@ def fail_change_set(db: Session, cs: ChangeSet, run: AnalysisRun | None, code: s
 
 def _export_filename(original: str | None, number: int) -> str:
     base, ext = os.path.splitext(original or "board.kicad_pcb")
+    base = re.sub(r"(-via-r\d+)+$", "", base)  # of the revision it was made from
     return f"{base[:180]}-via-r{number}{ext or '.kicad_pcb'}"
 
 

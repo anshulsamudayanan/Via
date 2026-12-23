@@ -28,7 +28,8 @@ export function RouteOptions() {
   const width = routing.width(net);
   const via = routing.viaSize(net);
   const { constraints } = board.info;
-  const layer = board.model.layers.find((l) => l.name === state.activeLayer);
+  const goesOnOn = route?.via ?? state.activeLayer ?? "";
+  const layer = board.model.layers.find((l) => l.name === goesOnOn);
   const number = (text: string) => parseLength(text, units)!;
   const check = (text: string) => sizeProblem(parseLength(text, units));
   return (
@@ -39,7 +40,7 @@ export function RouteOptions() {
             {layer ? <span aria-hidden="true" className="size-2.5 shrink-0" style={{ background: layerColor(layer.name, layer.kind, layer.side, layer.innerIndex, theme) }} /> : null}
             <span className="sr-only">Layer</span>
             <select
-              value={route?.via ?? state.activeLayer ?? ""}
+              value={goesOnOn}
               onChange={(e) => controller.setActiveLayer(e.target.value)}
               className="h-6 cursor-pointer rounded-[4px] border border-border bg-background px-1 font-mono text-xs"
             >

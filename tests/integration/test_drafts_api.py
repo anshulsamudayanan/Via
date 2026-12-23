@@ -231,6 +231,10 @@ def test_routing_is_saved_into_the_board_file(client, setup):
         assert studio.send(0, ("x", [change])).status_code == 200
         error = studio.save().json()["error"]
         assert (error["code"], error["message"]) == ("invalid_change", reason)
+    # However often it is saved, the file is named after the board and its own revision.
+    studio.send(0, ("Narrow", [copper("edit_track", across, width=0.4)]))
+    file = client.get(f"/api/v1/change-sets/{studio.save().json()['id']}/download")
+    assert 's-via-r3.kicad_pcb"' in file.headers["content-disposition"]
 
 
 def test_what_cannot_be_saved_says_why_and_keeps_the_draft(client, setup, db):

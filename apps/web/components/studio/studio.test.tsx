@@ -365,9 +365,12 @@ describe("editing in Studio", () => {
     tap(140, 115); // J1.1, VCC: its tracks are 0.25 wide
     expect(options.getByText("most used on this net")).toBeTruthy();
     tap(145, 115);
+    const layer = () => [options.getByLabelText<HTMLSelectElement>("Layer").value, options.getByText("Layer").parentElement!.querySelector<HTMLElement>("[style]")!.style.background];
+    const before = layer();
     press("v");
     expect(options.getByRole("button", { name: "Place via" }).getAttribute("aria-pressed")).toBe("true");
-    expect(options.getByLabelText<HTMLSelectElement>("Layer").value).toBe("B.Cu");
+    // The field names the layer behind the via, in its colour.
+    expect([before, layer()]).toEqual([["F.Cu", "rgb(210, 80, 79)"], ["B.Cu", "rgb(77, 134, 217)"]]);
     tap(145, 120);
     expect(screen.getByRole("application").textContent).toContain("Routing VCC on B.Cu. 2 corners placed");
     tap(145, 125);
