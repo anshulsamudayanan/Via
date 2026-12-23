@@ -23,7 +23,7 @@ export function EditLayers() {
   return (
     <Dialog>
       <DialogTrigger asChild>
-        <button type="button" disabled={!state.editable} className="ml-auto rounded-[4px] px-1.5 py-0.5 text-[11px] text-accent hover:bg-surface-hover disabled:text-subtle">Edit layers</button>
+        <button type="button" disabled={!state.editable} aria-label="Edit layers" title="How many copper layers there are, and what layers are called" className="ml-auto rounded-[4px] px-1.5 py-0.5 text-[11px] text-accent hover:bg-surface-hover disabled:text-subtle">Edit</button>
       </DialogTrigger>
       <DialogContent title="Layers" description="What you change here is part of your edits: it can be undone, and is saved with the board." className="max-w-xl">
         <fieldset disabled={!state.editable} className="space-y-4 text-[13px]">

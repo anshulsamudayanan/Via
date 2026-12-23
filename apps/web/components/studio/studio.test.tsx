@@ -155,10 +155,21 @@ describe("Studio", () => {
   it("switches off tools that have nothing to act on", async () => {
     await open();
     const highlight = screen.getByRole("button", { name: "Highlight the selected net" });
-    const zoom = screen.getByRole("button", { name: "Zoom to selection" });
-    expect([highlight, zoom].map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
+    const view = async (name: string) => {
+      await userEvent.click(screen.getByRole("button", { name: "View" }));
+      return screen.findByRole(/^(Zoom|Fit)/.test(name) ? "menuitem" : "menuitemcheckbox", { name });
+    };
+    expect([highlight, await view("Zoom to selection")].map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(row("Components", /R1/));
-    expect([highlight, zoom].map((b) => b.getAttribute("aria-disabled"))).toEqual(["true", null]); // a part has no single net
+    expect(highlight.getAttribute("aria-disabled")).toBe("true"); // a part has no single net
+    await userEvent.click(await view("Zoom to selection"));
+    expect(screen.getByTitle("Zoom, relative to the whole board").textContent).not.toBe("100%");
+    const grid = await view("Grid");
+    await userEvent.click(grid); // the menu stays, for the next one
+    await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "Dim inactive layers" }));
+    expect(screen.getAllByRole("menuitemcheckbox").map((i) => i.getAttribute("aria-checked"))).toEqual(["false", "true", "true", "true", "true"]);
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(row("Pads", /SIG/));
     expect(highlight.getAttribute("aria-disabled")).toBeNull();
   });

@@ -109,11 +109,13 @@ export class Drawing {
     const [width, text] = [usual(widths), usual(texts)?.split(",").map(Number)];
     const chosen = <T>(typed: T | null, most: T | null, start: T): Chosen<T> =>
       typed ? { ...typed, from: "as typed" } : most ? { ...most, from: "most used on this layer" } : { ...start, from: "KiCad's default" };
-    const square = (size: number): TextSize => ({ width: size, height: size, thickness: round6((size * stroke) / high) });
+    // Not thinner than the project's rules allow, and not smaller unless somebody asks for that.
+    const { min_text_height: low, min_text_thickness: slim } = this.c.board.info.constraints.rules ?? {};
+    const square = (size: number): TextSize => ({ width: size, height: size, thickness: Math.max(round6((size * stroke) / high), Number(slim ?? 0)) });
     return (this.sizes = {
       of,
       line: chosen(pen.width === null ? null : { width: pen.width }, width === null ? null : { width }, { width: thin }),
-      text: chosen(pen.size === null ? null : square(pen.size), text ? { width: text[0]!, height: text[1]!, thickness: text[2]! } : null, square(high)),
+      text: chosen(pen.size === null ? null : square(pen.size), text ? { width: text[0]!, height: text[1]!, thickness: text[2]! } : null, square(Math.max(high, Number(low ?? 0)))),
     });
   }
 

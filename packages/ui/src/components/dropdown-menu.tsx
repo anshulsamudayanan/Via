@@ -1,6 +1,7 @@
 "use client";
 
 import * as Menu from "@radix-ui/react-dropdown-menu";
+import { Check } from "lucide-react";
 import type { ComponentProps } from "react";
 
 import { cn } from "../cn";
@@ -21,16 +22,19 @@ export function DropdownMenuContent({ className, ...props }: ComponentProps<type
   );
 }
 
+const ITEM = "flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-foreground outline-none data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:text-muted";
+
 export function DropdownMenuItem({ className, ...props }: ComponentProps<typeof Menu.Item>) {
+  return <Menu.Item className={cn(ITEM, className)} {...props} />;
+}
+
+/** Something that is on or off. The menu stays open, so several can be set at once. */
+export function DropdownMenuCheckboxItem({ className, children, ...props }: ComponentProps<typeof Menu.CheckboxItem>) {
   return (
-    <Menu.Item
-      className={cn(
-        "flex cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-1.5 text-sm text-foreground outline-none",
-        "data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:size-4 [&_svg]:text-muted",
-        className,
-      )}
-      {...props}
-    />
+    <Menu.CheckboxItem className={cn(ITEM, className)} onSelect={(e) => e.preventDefault()} {...props}>
+      <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden="true"><Menu.ItemIndicator><Check /></Menu.ItemIndicator></span>
+      {children}
+    </Menu.CheckboxItem>
   );
 }
 

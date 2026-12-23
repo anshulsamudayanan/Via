@@ -1,11 +1,10 @@
 "use client";
 
 import {
-  ArrowLeft, Ban, Cable, ChevronDown, Circle, CircleDot, CopyPlus, Crosshair, Download, FlipHorizontal2, Grid3x3, Hand, Keyboard, Magnet, Maximize, Minus, MousePointer2, Move,
-  PaintBucket, PanelBottom, PanelLeft, PanelRight, Pentagon, Plus, RectangleHorizontal, Redo2, RotateCcw, Route, Save, ScanSearch, Shapes, Slash, Spline, SunDim, Tag, Trash2, Type,
-  Undo2, Unplug, VectorPolygon,
+  ArrowLeft, Ban, Cable, ChevronDown, Circle, CircleDot, CopyPlus, Download, FlipHorizontal2, Hand, Keyboard, Maximize, MousePointer2, Move, PaintBucket, PanelBottom, PanelLeft,
+  PanelRight, Pentagon, RectangleHorizontal, Redo2, RotateCcw, Route, Save, ScanSearch, Shapes, Slash, Spline, Trash2, Type, Undo2, VectorPolygon,
 } from "lucide-react";
-import { Badge, cn, Dialog, DialogContent, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Kbd, Spinner, Tooltip } from "@via/ui";
+import { Badge, cn, Dialog, DialogContent, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Kbd, Spinner, Tooltip } from "@via/ui";
 import Link from "next/link";
 import { type ReactNode, useContext, useSyncExternalStore } from "react";
 
@@ -101,14 +100,8 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       <FillButton />
       <DrawMenu />
       <ToolSeparator />
-      <ToolButton label="Zoom out" keys="-" icon={<Minus />} onClick={() => controller.zoom(-1)} />
-      <ZoomLevel />
-      <ToolButton label="Zoom in" keys="+" icon={<Plus />} onClick={() => controller.zoom(1)} />
+      <ViewMenu />
       <ToolButton label="Fit board" keys="F" icon={<Maximize />} onClick={controller.fit} />
-      <ToolButton label="Zoom to selection" keys="Z" icon={<Crosshair />} disabled={!state.selection.length} onClick={() => controller.zoomTo(state.selection)} />
-      <ToolSeparator />
-      <ToolButton label="Show grid" keys="G" icon={<Grid3x3 />} pressed={state.gridVisible} onClick={() => controller.setPrefs({ gridVisible: !state.gridVisible })} />
-      <ToolButton label="Snap cursor to grid" icon={<Magnet />} pressed={state.snapToGrid} onClick={() => controller.setPrefs({ snapToGrid: !state.snapToGrid })} />
       <select
         aria-label="Grid size"
         value={state.grid}
@@ -125,10 +118,6 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       >
         {state.units}
       </button>
-      <ToolSeparator />
-      <ToolButton label="References and pad names" icon={<Tag />} pressed={state.labels} onClick={() => controller.setPrefs({ labels: !state.labels })} />
-      <ToolButton label="Dim inactive layers" icon={<SunDim />} pressed={state.dimInactive} onClick={() => controller.setPrefs({ dimInactive: !state.dimInactive })} />
-      <ToolButton label="Missing connections" icon={<Unplug />} pressed={state.missing} onClick={() => controller.setPrefs({ missing: !state.missing })} />
       <ToolButton
         label="Highlight the selected net"
         keys="N"
@@ -252,5 +241,39 @@ function SaveButton() {
 function ZoomLevel() {
   const { controller } = useContext(StudioContext)!;
   const zoom = useSyncExternalStore(controller.subscribeView, controller.getZoom, controller.getZoom);
-  return <span title="Zoom, relative to the whole board" className="w-12 shrink-0 text-center font-mono text-[11px] text-muted tabular-nums">{zoom}%</span>;
+  return <span title="Zoom, relative to the whole board" className="min-w-9 text-right font-mono text-[11px] tabular-nums">{zoom}%</span>;
+}
+
+/** What is shown of the board, and how large. The button says how large it is now. */
+function ViewMenu() {
+  const { controller, state } = useStudio();
+  const item = "rounded-md px-2 py-1 text-xs";
+  const keys = (k: string) => <span aria-hidden="true" className="ml-auto pl-6 font-mono text-[11px] text-subtle">{k}</span>;
+  const go = (label: string, key: string, run: () => void, off = false) => <DropdownMenuItem className={cn(item, "pl-8")} disabled={off} onSelect={run}>{label}{key ? keys(key) : null}</DropdownMenuItem>;
+  const toggle = (label: string, pref: "gridVisible" | "snapToGrid" | "labels" | "missing" | "dimInactive", key?: string) => (
+    <DropdownMenuCheckboxItem className={item} checked={state[pref]} onCheckedChange={(on) => controller.setPrefs({ [pref]: on })}>{label}{key ? keys(key) : null}</DropdownMenuCheckboxItem>
+  );
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button type="button" aria-label="View" className={cn(toolStyle(false, false, false), "gap-0.5 px-1.5")}>
+          <ZoomLevel />
+          <ChevronDown className="!size-3" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-56 rounded-lg p-1">
+        {go("Zoom in", "+", () => controller.zoom(1))}
+        {go("Zoom out", "-", () => controller.zoom(-1))}
+        {go("Zoom to selection", "Z", () => controller.zoomTo(state.selection), !state.selection.length)}
+        {go("Fit board", "F", controller.fit)}
+        {go("Fit everything", "Home", controller.fitAll)}
+        <DropdownMenuSeparator />
+        {toggle("Grid", "gridVisible", "G")}
+        {toggle("Snap to the grid", "snapToGrid")}
+        {toggle("References and pad names", "labels")}
+        {toggle("Missing connections", "missing")}
+        {toggle("Dim inactive layers", "dimInactive")}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }

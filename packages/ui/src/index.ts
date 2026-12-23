@@ -5,6 +5,7 @@ export { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./com
 export { Dialog, DialogClose, DialogContent, DialogTrigger, MotionDialogContent } from "./components/dialog";
 export {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,

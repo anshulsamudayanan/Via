@@ -119,10 +119,34 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   await page.getByRole("tab", { name: /^History/ }).click();
   await expect(page.getByRole("tabpanel", { name: /^History/ })).toContainText("Route VCC");
 
+  // A copper zone on the net, a frame and a text on the silkscreen.
+  await page.keyboard.press("p");
+  const options = (tool: string) => page.getByRole("toolbar", { name: `${tool} options` });
+  await options("Zone").getByLabel("Layer").selectOption("F.Cu");
+  await options("Zone").getByLabel("Net").selectOption("GND");
+  const click = async (x: number, y: number) => {
+    const at = await pointAt(x, y);
+    await page.mouse.click(centre.x + x, centre.y + y);
+    return at;
+  };
+  const zone = [await click(-200, -120), await click(-100, -120), await click(-100, -60)];
+  await options("Zone").getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Draw", exact: true }).click();
+  await page.getByRole("menuitem", { name: /^Rectangle/ }).click();
+  await options("Rectangle").getByLabel("Layer").selectOption("F.SilkS");
+  const frame = [await click(-200, -30), await click(-120, 10)];
+  await page.keyboard.press("i");
+  await options("Text").getByLabel("Text", { exact: true }).fill("Rev B");
+  await page.keyboard.press("Enter");
+  const text = await click(-160, -10);
+  await page.keyboard.press("Escape");
+  await expect(field("Text")).toHaveValue("Rev B");
+  await expect(status).toContainText(/Zones out of date/);
+
   // The edits are on the server before they are saved.
   await expect(status).toContainText("Edits kept on VIA");
   await page.reload();
-  await page.getByRole("button", { name: "Save 4 unsaved edits" }).click();
+  await page.getByRole("button", { name: "Save 7 unsaved edits" }).click();
   await expect(page.getByText("Saved as r2")).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
 
@@ -140,10 +164,13 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
     `(segment (start ${turn} 115) (end ${viaX} ${viaY}) (width 0.25) (layer "F.Cu")`,
     `(via (at ${viaX} ${viaY}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")`,
     `(segment (start ${viaX} ${viaY}) (end ${endX} ${endY}) (width 0.25) (layer "B.Cu")`,
+    `(polygon (pts ${zone.map(([x, y]) => `(xy ${x} ${y})`).join(" ")}))`,
+    `(gr_rect (start ${frame[0]!.join(" ")}) (end ${frame[1]!.join(" ")})`,
+    `(gr_text "Rev B" (at ${text.join(" ")}`,
   ]) expect(written.includes(piece), piece).toBe(true);
   // The other three footprints, the drawings, the via and tracks away from R1, and the zone, character for character.
   for (const [from, to] of [['(footprint "Capacitor_SMD', "(gr_line"], ["(gr_line", "(segment"], ["(via (at", "(zone"], ["(zone", undefined]] as const) {
-    const same = before.slice(before.indexOf(from), to && before.indexOf(to)).trim();
+    const same = before.slice(before.indexOf(from), to ? before.indexOf(to) : before.lastIndexOf(")")).trim();
     expect(same.length).toBeGreaterThan(400);
     expect(after.includes(same), `${from} … is unchanged`).toBe(true);
   }

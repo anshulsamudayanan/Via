@@ -213,6 +213,18 @@ describe("writing texts", () => {
     expect(steps()).toEqual(["Add a text", "Add a text", "Add a text"]);
   });
 
+  it("begins no smaller than the project's rules allow", () => {
+    open((d) => {
+      d.texts = [];
+      d.constraints.rules = { min_text_height: 1.2, min_text_thickness: 0.12 } as PCBDesign["constraints"]["rules"];
+    });
+    c.setTool("text");
+    c.setActiveLayer("F.SilkS"); // where KiCad begins with 1 x 0.1
+    expect(c.drawing.textSize).toMatchObject({ width: 1.2, height: 1.2, thickness: 0.12, from: "KiCad's default" });
+    c.setPen({ size: 1 }); // as somebody wants it, but still with a line that can be made
+    expect(c.drawing.textSize).toMatchObject({ height: 1, thickness: 0.12, from: "as typed" });
+  });
+
   it("goes to another layer than the board outline", () => {
     c.setActiveLayer("Edge.Cuts");
     c.setTool("text");
