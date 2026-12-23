@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { type LayerPrims, NO_PARTS, type RenderModel } from "./render-model";
+import { emptyLayer, type LayerPrims, type RenderModel, NO_PARTS } from "./render-model";
 import { renderThumbnail, THUMBNAIL_VERSION } from "./thumbnail";
 import { getThumbnail, putThumbnail } from "./thumbnail-cache";
 
-const layer = (o: Partial<LayerPrims>): LayerPrims => ({
-  name: "L", kind: "copper", side: "top", order: 0, innerIndex: 0, visibleByDefault: true,
-  tracks: [], zones: [], drawings: { strokes: [], fills: [], circles: [] }, parts: NO_PARTS, ...o,
-});
+const layer = (o: Partial<LayerPrims>): LayerPrims => ({ ...emptyLayer("L", "copper", "top", 0), ...o });
 
 /** A 20 x 10 mm board: one top track, one bottom track, one top pad, one via, an outline. */
 const model = (): RenderModel => ({

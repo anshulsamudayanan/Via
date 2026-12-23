@@ -421,6 +421,37 @@ export interface Graphic {
   filled: boolean;
   /** Schema 1.2+: of a drawing on copper. */
   net?: string | null;
+  /** Schema 1.3+, for drawings of the board itself. */
+  id?: string | null;
+  uuid?: string | null;
+  locked?: boolean;
+  /** A polygon with rounded edges, given here as short lines (1.3+). */
+  arcs?: boolean;
+}
+
+/** A text of the board itself (schema 1.3+). Texts of footprints aren't recorded. */
+export interface BoardText {
+  /** As written in the source: variables such as ${TITLE} aren't filled in. */
+  text: string;
+  layer: string;
+  position: Point;
+  rotation: number;
+  /** Of one character. */
+  width: number;
+  height: number;
+  /** Of the pen. Null when the source leaves it to the tool. */
+  thickness: number | null;
+  bold: boolean;
+  italic: boolean;
+  /** Which part of the text is at its position. */
+  align: "left" | "center" | "right";
+  valign: "top" | "center" | "bottom";
+  mirrored: boolean;
+  /** Name of an outline font. Null for the tool's own stroke font. */
+  font: string | null;
+  id: string | null;
+  uuid: string | null;
+  locked: boolean;
 }
 
 export interface Pad {
@@ -516,6 +547,19 @@ export interface Zone {
   min_thickness?: number | null;
   /** Schema 1.2+. Empty: the zone isn't filled. */
   fills?: ZoneFill[] | null;
+  /** Schema 1.3+: cut-outs of the outline, and how its copper is made. */
+  holes?: Point[][];
+  /** Its outline has rounded edges, given here as short lines. */
+  arcs?: boolean;
+  locked?: boolean;
+  pad_connection?: "thermal" | "solid" | "none" | "thru_hole_only" | null;
+  thermal_gap?: number | null;
+  thermal_bridge?: number | null;
+  islands?: "always" | "never" | "below_area" | null;
+  island_area?: number | null;
+  smoothing?: "none" | "chamfer" | "fillet" | null;
+  smoothing_radius?: number | null;
+  hatched?: boolean;
 }
 
 export interface StackupLayer {
@@ -540,6 +584,8 @@ export interface PCBDesign {
   vias: ViaDef[];
   zones: Zone[];
   graphics: Graphic[];
+  /** Schema 1.3+. */
+  texts?: BoardText[];
   outline: { graphics: Graphic[]; closed: boolean; bbox: BoundingBox | null; area: number | null };
   constraints: DesignConstraintsSummary;
   bbox: BoundingBox | null;
@@ -986,7 +1032,7 @@ export type ChangeSetStatus = "draft" | "applying" | "applied" | "failed" | "rol
 
 /** One object's new values; `after` depends on the kind (docs/CHANGE_MANAGEMENT.md). */
 export interface DesignEdit {
-  kind: "edit_component" | "add_component" | "remove_component" | "set_track_ends" | "move_via";
+  kind: string;
   target: { kind: string; id: string; label?: string | null };
   after: Record<string, unknown>;
 }
@@ -1007,7 +1053,16 @@ export interface DesignDraft {
   } | null;
   /** Your drafts on other revisions of the design. */
   others: { revision_id: string; revision_number: number; edits: number; updated_at: string }[];
+  /** Whether KiCad is there to fill zones. */
+  kicad: boolean;
 }
+
+/** What KiCad makes of the zones of a draft: `copper` has the islands of each zone in `ids`. */
+export type DraftFill =
+  | { status: "running" }
+  | { status: "failed"; message: string }
+  /** `rules`: whose clearances it went by. "defaults" are KiCad's own, for a board that came without its project. */
+  | { status: "done"; kicad_version: string; rules: "project" | "board" | "defaults"; ids: string[]; copper: ZoneFill[][] };
 
 export interface DraftUpdate {
   revision_id: string;
@@ -1049,7 +1104,15 @@ export interface ChangeSet {
   export_run_id: string | null;
   title: string;
   status: ChangeSetStatus;
-  result: { applied?: number; sha256?: string; size_bytes?: number; verification?: string; follow_up_analysis_run_id?: string } & Record<string, unknown>;
+  result: {
+    applied?: number;
+    sha256?: string;
+    size_bytes?: number;
+    verification?: string;
+    follow_up_analysis_run_id?: string;
+    /** Whether KiCad filled the zones again. Null when that wasn't needed. */
+    zones?: { filled: true; kicad_version: string; rules: string } | { filled: false; message: string } | null;
+  } & Record<string, unknown>;
   error_code: string | null;
   error_message: string | null;
   created_at: string;

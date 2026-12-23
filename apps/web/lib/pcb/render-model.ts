@@ -14,9 +14,10 @@
  * in the model, which is how the renderer knows what to trace again.
  */
 
-import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, PcbLayerDef, Side } from "@via/types";
+import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, PcbLayerDef, Side, ZoneFill } from "@via/types";
 
 import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, rotate, roundRectPolygon, stadiumPolygon } from "./geometry";
+import type { TextPlace } from "./text-size";
 
 export interface StrokeGroup {
   width: number;
@@ -51,6 +52,24 @@ export interface Holes {
   circles: Circle[];
 }
 
+/** An island of copper that a zone is filled with. */
+export interface Pour {
+  /** The zone it belongs to, by its place in the design. */
+  zone: number;
+  /** x and y of every corner, the first one again at the end. */
+  corners: Float64Array;
+  /** How far copper reaches beyond the corners. */
+  reach: number;
+}
+
+/** Zones by their borders. Those of cut-outs go the other way round, so that a path of all of them leaves the cut-outs free. */
+export interface ZoneShapes {
+  filled: number[][];
+  /** What isn't filled yet, or isn't known to be. */
+  empty: number[][];
+  keepouts: number[][];
+}
+
 export interface LayerPrims {
   name: string;
   kind: LayerKind;
@@ -61,9 +80,12 @@ export interface LayerPrims {
   innerIndex: number;
   visibleByDefault: boolean;
   tracks: StrokeGroup[];
-  zones: number[][];
+  zones: ZoneShapes;
+  pours: readonly Pick<Pour, "zone" | "corners" | "reach">[];
   /** Drawn on the board itself, outside any component. */
   drawings: Drawings;
+  /** Written on the board itself. */
+  texts: readonly TextPlace[];
   parts: PartShapes;
 }
 
@@ -134,6 +156,10 @@ export function addStroke(groups: Map<number, StrokeGroup>, width: number, seg?:
 interface LayerBuild {
   prims: LayerPrims;
   tracks: Map<number, StrokeGroup>;
+  drawings: Sheet;
+  zones: ZoneShapes;
+  pours: Pour[];
+  texts: TextPlace[];
 }
 
 /** A pad's copper outline as VIA's model describes it (shared by drawing and picking). */
@@ -153,12 +179,17 @@ export function padOutline(pad: Pad): PadOutline {
 /** Drawings while they are collected, with the strokes found by width. */
 type Sheet<T extends Drawings = Drawings> = Omit<T, "strokes"> & { strokes: Map<number, StrokeGroup> };
 
-const sheet = (): Sheet => ({ strokes: new Map(), fills: [], circles: [] });
+export const sheet = (): Sheet => ({ strokes: new Map(), fills: [], circles: [] });
 const partSheet = (): Sheet<PartShapes> => ({ ...sheet(), padPolygons: [], padCircles: [] });
-const finished = <T extends Drawings>(s: Sheet<T>): T => ({ ...s, strokes: [...s.strokes.values()] }) as unknown as T;
+export const finished = <T extends Drawings>(s: Sheet<T>): T => ({ ...s, strokes: [...s.strokes.values()] }) as unknown as T;
 
-function addGraphic(p: Sheet, g: Graphic): void {
+/** KiCad draws the edge of a shape with a pen, whether it is filled or not. */
+export function addGraphic(p: Sheet, g: Graphic): void {
   const pts = g.points;
+  const area = (corners: number[]) => {
+    if (g.filled) p.fills.push(corners);
+    if (!g.filled || g.width > 0) addStroke(p.strokes, g.width, undefined, [...corners, corners[0]!, corners[1]!]);
+  };
   switch (g.kind) {
     case "line":
       if (pts.length >= 2) addStroke(p.strokes, g.width, [pts[0]!.x, pts[0]!.y, pts[1]!.x, pts[1]!.y]);
@@ -171,25 +202,40 @@ function addGraphic(p: Sheet, g: Graphic): void {
     case "circle":
       if (pts.length >= 2) {
         const r = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
-        p.circles.push({ x: pts[0]!.x, y: pts[0]!.y, r, width: g.filled ? 0 : Math.max(g.width, 0) });
+        p.circles.push({ x: pts[0]!.x, y: pts[0]!.y, r: g.filled ? r + Math.max(g.width, 0) / 2 : r, width: g.filled ? 0 : Math.max(g.width, 0) });
       }
       break;
     case "rect":
       if (pts.length >= 2) {
         const [a, b] = [pts[0]!, pts[1]!];
-        const poly = [a.x, a.y, b.x, a.y, b.x, b.y, a.x, b.y];
-        if (g.filled) p.fills.push(poly);
-        else addStroke(p.strokes, g.width, undefined, [...poly, a.x, a.y]);
+        area([a.x, a.y, b.x, a.y, b.x, b.y, a.x, b.y]);
       }
       break;
-    case "polygon": {
-      const flat = pts.flatMap((q) => [q.x, q.y]);
-      if (g.filled) p.fills.push(flat);
-      else if (flat.length >= 4) addStroke(p.strokes, g.width, undefined, [...flat, flat[0]!, flat[1]!]);
-      break;
-    }
+    case "polygon":
+      if (pts.length >= 2) area(pts.flatMap((q) => [q.x, q.y]));
   }
 }
+
+/** The corners of an island in mm, the first one again at the end. */
+export function fillCorners({ path }: ZoneFill): Float64Array {
+  const out = new Float64Array(path.length + 2);
+  let [x, y] = [0, 0];
+  for (let k = 0; k + 1 < path.length; k += 2) {
+    out[k] = (x += path[k]!) / 10_000;
+    out[k + 1] = (y += path[k + 1]!) / 10_000;
+  }
+  out.set(out.subarray(0, 2), path.length);
+  return out;
+}
+
+/** The borders of a zone: its outline one way round, its cut-outs the other. */
+export const zoneBorders = (outline: readonly (readonly [number, number])[], holes: readonly (readonly (readonly [number, number])[])[]): number[][] =>
+  [outline, ...holes].map((ring, k) => {
+    const turn = ring.reduce((sum, [x, y], i) => sum + (x - ring[0]![0]) * (ring[(i + 1) % ring.length]![1] - ring[0]![1]) - (ring[(i + 1) % ring.length]![0] - ring[0]![0]) * (y - ring[0]![1]), 0);
+    return (turn > 0 === (k === 0) ? ring : ring.toReversed()).flat();
+  });
+
+export const NO_ZONES: ZoneShapes = { filled: [], empty: [], keepouts: [] };
 
 function graphicBounds(b: Bounds, g: Graphic): void {
   if (g.kind === "circle" && g.points.length >= 2) {
@@ -268,6 +314,16 @@ export function ownOutline(design: PCBDesign): Graphic[] {
   return design.outline.graphics.slice(0, design.outline.graphics.length - ofParts);
 }
 
+/** A layer with nothing on it. `innerIndex`: which of the inner copper layers it is. */
+export function emptyLayer(name: string, kind: LayerKind, side: Side, innerIndex: number): LayerPrims {
+  return {
+    name, kind, side, order: layerOrder(kind, side, innerIndex), innerIndex, visibleByDefault: DEFAULT_VISIBLE[kind] ?? false,
+    tracks: [], zones: NO_ZONES, pours: [], drawings: { strokes: [], fills: [], circles: [] }, texts: [], parts: NO_PARTS,
+  };
+}
+
+export const inOrder = (a: LayerPrims, b: LayerPrims): number => a.order - b.order || a.name.localeCompare(b.name);
+
 /** `alsoLayers`: layers to include although nothing is on them yet. */
 export function buildRenderModel(design: PCBDesign, alsoLayers: (used: string[]) => string[] = () => []): RenderModel {
   const layerDefs = new Map(design.layers.map((l) => [l.name, l]));
@@ -276,23 +332,13 @@ export function buildRenderModel(design: PCBDesign, alsoLayers: (used: string[])
   const innerIndex = new Map<string, number>();
   for (const l of design.layers) if (l.kind === "copper" && l.side === "inner") innerIndex.set(l.name, innerCounter++);
 
-  const builds = new Map<string, LayerBuild & { drawings: Sheet }>();
+  const builds = new Map<string, LayerBuild>();
   const layer = (name: string) => {
     let b = builds.get(name);
     if (!b) {
-      const kind = kindOf(name) ?? "user";
       const side: Side = layerDefs.get(name)?.side ?? (name.startsWith("F.") ? "top" : name.startsWith("B.") ? "bottom" : "none");
-      const ii = innerIndex.get(name) ?? 0;
-      const drawings = sheet();
-      b = {
-        prims: {
-          name, kind, side, order: layerOrder(kind, side, ii), innerIndex: ii,
-          visibleByDefault: DEFAULT_VISIBLE[kind] ?? false,
-          tracks: [], zones: [], drawings: { strokes: [], fills: [], circles: [] }, parts: NO_PARTS,
-        },
-        tracks: new Map(),
-        drawings,
-      };
+      const prims = emptyLayer(name, kindOf(name) ?? "user", side, innerIndex.get(name) ?? 0);
+      b = { prims, tracks: new Map(), drawings: sheet(), zones: { filled: [], empty: [], keepouts: [] }, pours: [], texts: [] };
       builds.set(name, b);
     }
     return b;
@@ -308,15 +354,17 @@ export function buildRenderModel(design: PCBDesign, alsoLayers: (used: string[])
     }
   }
 
-  // Zones (outline polygon on each of their layers; keep-outs are not copper)
   let zoneCount = 0;
-  for (const z of design.zones) {
-    if (z.keepout || z.outline.length < 3) continue;
-    const flat = z.outline.flatMap((q) => [q.x, q.y]);
-    for (const name of z.layers) layer(name).prims.zones.push(flat);
-    zoneCount++;
-  }
+  design.zones.forEach((z, i) => {
+    if (z.outline.length < 3) return;
+    for (const fill of z.fills ?? []) layer(fill.layer).pours.push({ zone: i, corners: fillCorners(fill), reach: fill.stroke / 2 });
+    const borders = zoneBorders(z.outline.map((q) => [q.x, q.y] as const), (z.holes ?? []).map((h) => h.map((q) => [q.x, q.y] as const)));
+    const filled = new Set(z.fills?.map((f) => f.layer));
+    for (const name of z.layers) layer(name).zones[z.keepout ? "keepouts" : filled.has(name) ? "filled" : "empty"].push(...borders);
+    if (!z.keepout) zoneCount++;
+  });
 
+  for (const t of design.texts ?? []) layer(t.layer).texts.push({ ...t, ...t.position });
   for (const g of [...design.graphics, ...ownOutline(design)]) addGraphic(layer(g.layer).drawings, g);
 
   const components = design.components.map((c, index) => renderComponent(c, index, kindOf));
@@ -345,8 +393,8 @@ export function buildRenderModel(design: PCBDesign, alsoLayers: (used: string[])
   if (isEmpty(bounds)) extend(bounds, 0, 0, 10);
 
   const layers = [...builds.values()]
-    .map(({ prims, tracks, drawings }) => ({ ...prims, tracks: [...tracks.values()], drawings: finished(drawings) }))
-    .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+    .map(({ prims, tracks, drawings, ...rest }) => ({ ...prims, ...rest, tracks: [...tracks.values()], drawings: finished(drawings) }))
+    .sort(inOrder);
 
   return {
     bounds,

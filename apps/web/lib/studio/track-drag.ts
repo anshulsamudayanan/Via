@@ -110,7 +110,7 @@ export class TrackDrag implements Motion {
     const groups = new Map<number, StrokeGroup>();
     for (const [i, to] of moved) addTrack(groups, live.scene, i, to.start, to.end);
     for (const { start, end } of pieces) addStroke(groups, track.width, [start.x, start.y, end.x, end.y]);
-    return live.drawable([], new Map([[track.layer, [...groups.values()]]]));
+    return live.drawable({ tracks: new Map([[track.layer, [...groups.values()]]]) });
   }
 
   places(): (i: number, p: Point) => Point {

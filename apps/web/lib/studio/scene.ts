@@ -9,16 +9,18 @@
  * must be used for anything that outlives the scene (operations, findings, links).
  */
 
-import type { Graphic, PCBDesign, PcbLayerDef, Side, Track, ViaDef, ZoneFill } from "@via/types";
+import type { Graphic, PCBDesign, PcbLayerDef, Side, Track, ViaDef } from "@via/types";
 
 import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat } from "@/lib/pcb/geometry";
-import { buildRenderModel, type KindOf, layerKinds, ownOutline, type RenderComponent, type RenderModel } from "@/lib/pcb/render-model";
+import { buildRenderModel, type KindOf, layerKinds, ownOutline, type Pour as DrawnPour, type RenderComponent, type RenderModel } from "@/lib/pcb/render-model";
+import { textBox } from "@/lib/pcb/text-size";
 
+import { asGraphic, boardGraphics, type GraphicNow, graphicOf, type TextNow, textOf, type ZoneNow, zoneOf } from "./board-objects";
 import { copperStack, layerFlip } from "./component-state";
 import { boundsOf, padShape } from "./shapes";
 
 /** Object kinds. The number is also the pick priority: lower wins where objects overlap. */
-export const KIND = { pad: 0, via: 1, track: 2, graphic: 3, component: 4, zone: 5 } as const;
+export const KIND = { pad: 0, via: 1, track: 2, text: 3, graphic: 4, component: 5, zone: 6 } as const;
 export type KindName = keyof typeof KIND;
 export const KIND_NAMES = Object.keys(KIND) as KindName[];
 
@@ -38,6 +40,8 @@ export const SHAPE = {
   box: 5,
   /** half-width, then points, the first one again at the end: a closed stroke and what is inside it. */
   area: 6,
+  /** x1, y1, x2, y2 of each edge: a zone's border, with those of its cut-outs. */
+  outline: 7,
 } as const;
 
 export interface NetInfo {
@@ -50,25 +54,12 @@ export interface NetInfo {
   length: number;
 }
 
-/** The islands of copper that zones are filled with. */
-export interface Pours {
-  /** x and y of every corner. Those of island k are corners[start[k] .. start[k + 1]], the first one again at the end. */
-  corners: Float64Array;
-  start: Uint32Array;
+/** An island of copper that a zone is filled with. It is never changed, so it can be known by itself. */
+export interface Pour extends DrawnPour {
   /** The zone it belongs to, as an index into the scene. */
-  zone: Int32Array;
+  zone: number;
   /** Index into `layerSets`. */
-  layers: Uint16Array;
-  /** How far copper reaches beyond the corners. */
-  reach: Float64Array;
-}
-
-/** A zone that forbids something. */
-export interface Keepout {
-  /** Its index in the scene. */
-  object: number;
-  tracks: boolean;
-  vias: boolean;
+  layers: number;
 }
 
 export interface Scene {
@@ -100,16 +91,14 @@ export interface Scene {
   netItems: Uint32Array;
   /** False when the design predates object ids (schema 1.0): ids are then positions in the file. */
   stableIds: boolean;
-  pours: Pours;
-  keepouts: Keepout[];
+  pours: readonly Pour[];
   /** Nets with a filled zone whose copper this revision was stored without (schema before 1.2). */
   unknownPours: number[];
 }
 
 /** Buffers to hand over without copying when posting a scene from the worker. */
 export function sceneTransfer(s: Scene): Transferable[] {
-  const { corners, start, zone, layers, reach } = s.pours;
-  return [s.kind, s.shape, s.source, s.parent, s.net, s.layers, s.locked, s.bounds, s.geom, s.geomStart, s.netStart, s.netItems, corners, start, zone, layers, reach].map((a) => a.buffer as ArrayBuffer);
+  return [s.kind, s.shape, s.source, s.parent, s.net, s.layers, s.locked, s.bounds, s.geom, s.geomStart, s.netStart, s.netItems, ...s.pours.map((p) => p.corners)].map((a) => a.buffer as ArrayBuffer);
 }
 
 interface Item {
@@ -130,10 +119,9 @@ export class SceneWriter {
   readonly bounds: number[] = [];
   readonly geom: number[] = [];
   readonly geomStart: number[] = [0];
-  readonly keepouts: Keepout[] = [];
+  readonly pours: Pour[] = [];
   readonly unknownPours = new Set<number>();
   stableIds = true;
-  private readonly pours: { corners: Float64Array; zone: number; layers: number; reach: number }[] = [];
   private readonly copper: readonly string[];
   /** Index that the first item has in the scene. */
   private first = 0;
@@ -248,17 +236,37 @@ export class SceneWriter {
     this.add({ kind: KIND.track, shape: arc ? SHAPE.polyline : SHAPE.capsule, source, parent: -1, net, layers: this.layerSet([t.layer]), label: t.net ?? "", locked: t.locked, id: t.id, fallback: `track:${source}` }, boundsOf({ line, reach }));
   }
 
-  pour(zone: number, fill: ZoneFill): void {
-    if (this.copper.includes(fill.layer)) this.pours.push({ corners: fillCorners(fill), zone, layers: this.layerSet([fill.layer]), reach: fill.stroke / 2 });
+  /** Picked by its border: what is inside belongs to the tracks and pads there. */
+  zone(z: ZoneNow, source: number, id: string | null | undefined): number {
+    const b = emptyBounds();
+    for (const ring of [z.outline, ...z.holes]) {
+      ring.forEach(([x, y], k) => {
+        const [u, v] = ring[(k + 1) % ring.length]!;
+        this.geom.push(x, y, u, v);
+        extend(b, x, y);
+      });
+    }
+    const net = this.net(z.net);
+    if (net >= 0) this.nets[net]!.zones++;
+    const label = z.name || z.net || (z.keepout ? "Keep-out" : "Zone");
+    return this.add({ kind: KIND.zone, shape: SHAPE.outline, source, parent: -1, net, layers: this.layerSet([...z.layers]), label, locked: z.locked, id, fallback: `zone:${source}` }, b);
   }
 
-  private allPours(): Pours {
-    const { pours } = this;
-    const start = new Uint32Array(pours.length + 1);
-    pours.forEach((p, k) => (start[k + 1] = start[k]! + p.corners.length));
-    const corners = new Float64Array(start[pours.length]!);
-    pours.forEach((p, k) => corners.set(p.corners, start[k]));
-    return { corners, start, zone: Int32Array.from(pours, (p) => p.zone), layers: Uint16Array.from(pours, (p) => p.layers), reach: Float64Array.from(pours, (p) => p.reach) };
+  /** A drawing on the board itself. */
+  graphic(g: GraphicNow, source: number, id: string | null | undefined): void {
+    const b = emptyBounds();
+    const shape = graphicShape(asGraphic(g), this.geom, b);
+    if (shape === null) return;
+    this.add({ kind: KIND.graphic, shape, source, parent: -1, net: this.net(g.net), layers: this.layerSet([g.layer]), label: g.layer, locked: g.locked, id, fallback: `graphic:${source}` }, b);
+  }
+
+  /** A text on the board itself, by the box that KiCad picks it by. */
+  text(t: TextNow, source: number, id: string | null | undefined): void {
+    const box = textBox(t).flat();
+    this.put(box);
+    const b = emptyBounds();
+    extendFlat(b, box);
+    this.add({ kind: KIND.text, shape: SHAPE.polygon, source, parent: -1, net: -1, layers: this.layerSet([t.layer]), label: t.text.split("\n")[0]!, locked: t.locked, id, fallback: `text:${source}` }, b);
   }
 
   finish(): Scene {
@@ -282,15 +290,18 @@ export class SceneWriter {
       layerSets: this.layerSets,
       ...groupByNet(net, this.nets.length),
       stableIds: this.stableIds,
-      pours: this.allPours(),
-      keepouts: this.keepouts,
+      pours: this.pours,
       unknownPours: [...this.unknownPours],
     };
   }
 }
 
-/** The render model Studio works on: with the other side of every layer in use, so that parts can be flipped to it, and all copper layers, to route on. */
-export const studioModel = (design: PCBDesign): RenderModel => buildRenderModel(design, (used) => [...used.map(layerFlip(design.layers)), ...copperStack(design.layers)]);
+/** Kinds of layers that Studio shows although nothing is on them: those one draws on. */
+const DRAWN_ON = new Set(["copper", "silkscreen", "fabrication", "edge", "solder_mask", "documentation"]);
+
+/** The render model Studio works on: with the other side of every layer in use, so that parts can be flipped to it, and the layers to route and draw on. */
+export const studioModel = (design: PCBDesign): RenderModel =>
+  buildRenderModel(design, (used) => [...used.map(layerFlip(design.layers)), ...design.layers.filter((l) => DRAWN_ON.has(l.kind)).map((l) => l.name)]);
 
 export function buildScene(design: PCBDesign, model: RenderModel): Scene {
   const w = new SceneWriter(design.layers, layerKinds(design.layers));
@@ -301,54 +312,20 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
   design.vias.forEach((v, i) => w.via(v, i));
   design.tracks.forEach((t, i) => w.track(t, i));
 
+  const zoneAt = new Map<number, number>();
   design.zones.forEach((z, i) => {
     if (z.outline.length < 3) return;
-    // Picked by its border: what is inside belongs to the tracks and pads there.
-    const flat = z.outline.flatMap((p) => [p.x, p.y]);
-    flat.push(flat[0]!, flat[1]!);
-    const b = emptyBounds();
-    extendFlat(b, flat);
-    w.geom.push(0);
-    w.put(flat);
-    const net = w.net(z.net);
-    if (net >= 0) w.nets[net]!.zones++;
-    const at = w.add({ kind: KIND.zone, shape: SHAPE.polyline, source: i, parent: -1, net, layers: w.layerSet(z.layers), label: z.name ?? z.net ?? (z.keepout ? "Keep-out" : "Zone"), id: z.id, fallback: `zone:${i}` }, b);
-    const { tracks, vias } = z.keepout_rules ?? {};
-    if (z.keepout) w.keepouts.push({ object: at, tracks: tracks === false, vias: vias === false });
-    else if (net >= 0) {
-      for (const fill of z.fills ?? []) w.pour(at, fill);
-      if (z.filled && !z.fills) w.unknownPours.add(net);
-    }
+    zoneAt.set(i, w.zone(zoneOf(z), i, z.id));
+    if (z.net && z.filled && !z.fills) w.unknownPours.add(w.net(z.net));
   });
+  for (const l of model.layers) for (const p of l.pours) w.pours.push({ corners: p.corners, reach: p.reach, zone: zoneAt.get(p.zone)!, layers: w.layerSet([l.name]) });
 
-  // Board-level drawings and the outline. They have no id in the source model yet: position in the file.
   const own = ownOutline(design).length;
   boardGraphics(design).forEach((g, i) => {
-    if (i >= own && i < design.outline.graphics.length) return; // drawn by a footprint, and moves with it
-    const b = emptyBounds();
-    const shape = graphicShape(g, w.geom, b);
-    if (shape === null) return;
-    const id = `graphic:${i}`;
-    w.add({ kind: KIND.graphic, shape, source: i, parent: -1, net: w.net(g.net ?? null), layers: w.layerSet([g.layer]), label: g.layer, id, fallback: id }, b);
+    if (i < own || i >= design.outline.graphics.length) w.graphic(graphicOf(g), i, g.id); // the others are drawn by a footprint, and move with it
   });
+  design.texts?.forEach((t, i) => w.text(textOf(t), i, t.id));
   return w.finish();
-}
-
-/** The corners of an island in mm, the first one again at the end. */
-function fillCorners({ path }: ZoneFill): Float64Array {
-  const out = new Float64Array(path.length + 2);
-  let [x, y] = [0, 0];
-  for (let k = 0; k + 1 < path.length; k += 2) {
-    out[k] = (x += path[k]!) / 10_000;
-    out[k + 1] = (y += path[k + 1]!) / 10_000;
-  }
-  out.set(out.subarray(0, 2), path.length);
-  return out;
-}
-
-/** Outline first, then other drawings: the order `graphic` objects index into. */
-export function boardGraphics(design: PCBDesign): Graphic[] {
-  return [...design.outline.graphics, ...design.graphics];
 }
 
 /** KiCad draws the edge of a drawing with a pen, whether it is filled or not. */

@@ -7,6 +7,7 @@
 
 import type { Point } from "@via/types";
 
+import type { GraphicState, LayerState, NewGraphic, NewText, NewZone, TextState, ZoneState } from "./board-objects";
 import type { ComponentState, NewComponentState } from "./component-state";
 
 /** A track as it is. A new one is straight; an arc's ends can't be moved. */
@@ -34,7 +35,8 @@ export type ViaState = Partial<ViaNow>;
 type New<T extends { net: string; locked: boolean }> = Omit<T, "net" | "locked"> & Partial<Pick<T, "net" | "locked">>;
 
 interface Target {
-  kind: "component" | "track" | "via";
+  /** `layer`: by its name. `stackup` and `zones` are the board's own, called just that. */
+  kind: "component" | "track" | "via" | "zone" | "graphic" | "text" | "layer" | "stackup" | "zones";
   id: string;
   label?: string | null;
 }
@@ -46,7 +48,21 @@ export type Edit =
   | { kind: "add_track"; target: Target; after: New<TrackNow> }
   | { kind: "edit_via"; target: Target; after: ViaState }
   | { kind: "add_via"; target: Target; after: New<ViaNow> }
-  | { kind: "remove_component" | "remove_track" | "remove_via"; target: Target; after: Record<string, never> };
+  | { kind: "edit_zone"; target: Target; after: ZoneState }
+  | { kind: "add_zone"; target: Target; after: NewZone }
+  | { kind: "edit_graphic"; target: Target; after: GraphicState }
+  | { kind: "add_graphic"; target: Target; after: NewGraphic }
+  | { kind: "edit_text"; target: Target; after: TextState }
+  | { kind: "add_text"; target: Target; after: NewText }
+  | { kind: "edit_layer"; target: Target; after: LayerState }
+  | { kind: "set_copper_layer_count"; target: Target; after: { count: number } }
+  /** KiCad fills the zones. The copper itself isn't in the edit. */
+  | { kind: "fill_zones"; target: Target; after: Record<string, never> }
+  | { kind: `remove_${"component" | "track" | "via" | "zone" | "graphic" | "text"}`; target: Target; after: Record<string, never> };
+
+/** Ids of what a board has one of. */
+export const STACKUP = "stackup";
+export const ZONES = "zones";
 
 /** Kinds that drafts were stored with before tracks and vias had a state of their own, and what they are now. */
 const FORMER: Record<string, string> = { set_track_ends: "edit_track", set_track_width: "edit_track", move_via: "edit_via", set_via_size: "edit_via" };
@@ -115,6 +131,23 @@ export class EditHistory {
     this.transactions = transactions;
     this.cursor = cursor;
     return touched;
+  }
+
+  /** The edits in effect on one object, in order. */
+  editsOf(id: string): readonly Edit[] {
+    return this.made.get(id) ?? [];
+  }
+
+  /** The last filling of the zones that is in effect and `known`, and the edits in effect since then. Without one: all of them. */
+  lastFill(known: (fill: Edit) => boolean): { fill: Edit | null; since: readonly Edit[] } {
+    const since: Edit[] = [];
+    for (let t = this.cursor - 1; t >= 0; t--) {
+      for (const edit of this.transactions[t]!.changes.toReversed()) {
+        if (edit.kind === "fill_zones" && known(edit)) return { fill: edit, since };
+        since.push(edit);
+      }
+    }
+    return { fill: null, since };
   }
 
   /** Everything in effect on one object as a single edit, or null. */

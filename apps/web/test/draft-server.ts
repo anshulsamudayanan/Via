@@ -23,7 +23,7 @@ export class DraftServer {
 
   readonly drafts = {
     get: async (): Promise<DesignDraft> => ({
-      version: this.version, cursor: this.cursor, save: this.lastSave, others: [],
+      version: this.version, cursor: this.cursor, save: this.lastSave, others: [], kicad: true,
       transactions: structuredClone(this.transactions).map((t) => ({ ...t, created_at: "2026-12-22T10:00:00Z" })),
     }),
     update: async (_design: string, body: DraftUpdate) => {

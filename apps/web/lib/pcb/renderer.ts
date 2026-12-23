@@ -11,7 +11,8 @@ import type { Side } from "@via/types";
 
 import type { ResolvedOverlay } from "./overlay";
 import { layerColor, type Theme, VIEWER_COLORS, type ViewerColors } from "./palette";
-import type { Circle, Drawings, Holes, LayerPrims, PartShapes, RenderComponent, RenderModel, StrokeGroup } from "./render-model";
+import type { Circle, Drawings, Holes, LayerPrims, PartShapes, RenderComponent, RenderModel, StrokeGroup, ZoneShapes } from "./render-model";
+import { penOf, placeLines, type TextPlace } from "./text-size";
 import type { Viewport } from "./viewport";
 
 export interface ObjectToggles {
@@ -114,6 +115,32 @@ const circlePaths = traced((circles: Circle[]) => {
   return { filled, stroked: [...byWidth] };
 });
 
+/** Corners closer than this, in mm, are left out where a pixel is at least twice as large: a ground pour has tens of thousands. */
+const ROUGH = 0.05;
+
+const pourPaths = (detail: number) =>
+  traced((pours: LayerPrims["pours"]) => {
+    const islands = new Path2D();
+    /** KiCad 5 fills with a pen: its copper reaches beyond the corners. */
+    const pens = new Map<number, Path2D>();
+    for (const { corners: c, reach } of pours) {
+      if (reach > 0 && !pens.has(reach)) pens.set(reach, new Path2D());
+      for (const path of [islands, pens.get(reach)]) {
+        if (!path) continue;
+        let [x, y] = [c[0]!, c[1]!];
+        path.moveTo(x, y);
+        for (let k = 2; k < c.length - 2; k += 2) {
+          if (Math.abs(c[k]! - x) < detail && Math.abs(c[k + 1]! - y) < detail) continue;
+          [x, y] = [c[k]!, c[k + 1]!];
+          path.lineTo(x, y);
+        }
+        path.closePath();
+      }
+    }
+    return { islands, pens };
+  });
+const [finePours, roughPours] = [pourPaths(0), pourPaths(ROUGH)];
+
 const viaPaths = traced((vias: Circle[]) => {
   const copper = new Path2D();
   const holes = new Path2D();
@@ -166,6 +193,58 @@ function drawShapes(ctx: CanvasRenderingContext2D, d: Drawings, px: number): voi
 function drawParts(ctx: CanvasRenderingContext2D, parts: PartShapes, pads: boolean, px: number): void {
   if (pads && (parts.padPolygons.length || parts.padCircles.length)) ctx.fill(padPath(parts), "nonzero");
   drawShapes(ctx, parts, px);
+}
+
+function drawPours(ctx: CanvasRenderingContext2D, pours: LayerPrims["pours"], px: number): void {
+  if (!pours.length) return;
+  const { islands, pens } = (px >= 2 * ROUGH ? roughPours : finePours)(pours);
+  ctx.fill(islands, "nonzero");
+  for (const [reach, path] of pens) {
+    ctx.lineWidth = 2 * reach;
+    ctx.stroke(path);
+  }
+}
+
+/** Zones without copper are tinted. All of them have a border, broken for a keep-out area. */
+function drawZones(ctx: CanvasRenderingContext2D, { filled, empty, keepouts }: ZoneShapes, strength: number, px: number): void {
+  if (empty.length) {
+    ctx.globalAlpha = 0.12 * strength;
+    ctx.fill(polygonPath(empty), "nonzero");
+  }
+  ctx.globalAlpha = 0.6 * strength;
+  ctx.lineWidth = px;
+  for (const borders of [filled, empty]) if (borders.length) ctx.stroke(polygonPath(borders));
+  if (!keepouts.length) return;
+  ctx.setLineDash([5 * px, 4 * px]);
+  ctx.lineWidth = 1.25 * px;
+  ctx.stroke(polygonPath(keepouts));
+  ctx.setLineDash([]);
+}
+
+/** The font is set at this many pixels, then scaled: canvases round small sizes. */
+const FONT_PX = 100;
+
+function drawTexts(ctx: CanvasRenderingContext2D, texts: readonly TextPlace[]): void {
+  ctx.textAlign = "left";
+  ctx.textBaseline = "alphabetic";
+  for (const t of texts) {
+    const heavy = penOf(t) > 0.17 * Math.min(t.width, t.height);
+    ctx.font = `${t.italic ? "italic " : ""}${heavy ? 700 : 500} ${FONT_PX}px Inter, ui-sans-serif, system-ui, sans-serif`;
+    const high = t.height / ctx.measureText("H").actualBoundingBoxAscent;
+    ctx.save();
+    ctx.translate(t.x, t.y);
+    ctx.rotate((-t.rotation * Math.PI) / 180);
+    if (t.mirrored) ctx.scale(-1, 1);
+    for (const line of placeLines(t)) {
+      if (!line.text.trim()) continue;
+      ctx.save();
+      ctx.translate(line.x, line.y);
+      ctx.scale(line.width / ctx.measureText(line.text).width, high);
+      ctx.fillText(line.text, 0, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+  }
 }
 
 function drawVias(ctx: CanvasRenderingContext2D, vias: Circle[], colors: ViewerColors): void {
@@ -229,13 +308,15 @@ export function drawLayers(ctx: CanvasRenderingContext2D, model: Pick<RenderMode
     const strength = layer.kind === "edge" || (layer === active && !opts.dimActive) ? 1 : dim;
     if (copper) anyCopperVisible = true;
 
-    if (copper && opts.show.zones && layer.zones.length) {
-      ctx.globalAlpha = 0.12 * strength;
-      ctx.fill(polygonPath(layer.zones), "evenodd");
+    if (opts.show.zones) {
+      ctx.globalAlpha = (copper ? 0.35 : 0.9) * strength;
+      drawPours(ctx, layer.pours, px);
+      drawZones(ctx, layer.zones, strength, px);
     }
     ctx.globalAlpha = (copper ? 0.85 : 0.9) * strength;
     if (!copper || opts.show.tracks) drawStrokes(ctx, layer.tracks, px);
     drawShapes(ctx, layer.drawings, px);
+    if (layer.texts.length) drawTexts(ctx, layer.texts);
     drawParts(ctx, layer.parts, copper && opts.show.pads, px);
   }
   ctx.globalAlpha = active && !opts.dimActive ? 1 : dim; // vias and holes are in the active layer too

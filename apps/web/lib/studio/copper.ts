@@ -1,14 +1,20 @@
-/** The copper of a scene: which of its objects are copper, on what layers, and in what shape. Pours are apart, in `areasOf`. */
+/** The copper of a scene: which of its objects are copper, on what layers, and in what shape. Pours are apart, in `areaOf`. */
 
 import type { Pad, PcbLayerDef } from "@via/types";
 
 import { arcPolyline } from "@/lib/pcb/geometry";
 
 import { copperStack } from "./component-state";
-import { KIND, type Scene, SHAPE } from "./scene";
+import { KIND, type Pour, type Scene, SHAPE } from "./scene";
 import { Area, disc, padShape, segment, type Shape } from "./shapes";
 
-export const areasOf = ({ pours: p }: Scene): Area[] => Array.from(p.zone, (_, k) => new Area(p.corners.subarray(p.start[k], p.start[k + 1]), p.reach[k]!));
+const areas = new WeakMap<Pour, Area>();
+/** An island of a zone's copper. Its edges are sorted once. */
+export function areaOf(pour: Pour): Area {
+  let area = areas.get(pour);
+  if (!area) areas.set(pour, (area = new Area(pour.corners, pour.reach)));
+  return area;
+}
 
 /** A via, track or drawing, by its numbers in `geom`. */
 export function shapeOf(kind: number, g: Float64Array): Shape {
@@ -27,7 +33,7 @@ export function shapeOf(kind: number, g: Float64Array): Shape {
 }
 
 export class Copper {
-  private readonly bit: ReadonlyMap<string, number>;
+  private bit: ReadonlyMap<string, number> = new Map();
   /** Copper layers of each of the scene's layer sets. */
   private readonly masks: number[] = [];
   private readonly shapes: (Shape | undefined)[] = [];
@@ -38,7 +44,13 @@ export class Copper {
     /** The pad at a scene index, as this scene has it. */
     readonly pad: (i: number) => Pad,
   ) {
+    this.relayer(layers);
+  }
+
+  /** The board has other copper layers now. */
+  relayer(layers: readonly PcbLayerDef[]): void {
     this.bit = new Map(copperStack(layers).map((name, k) => [name, 1 << k]));
+    this.masks.length = 0;
   }
 
   /** The copper layers of a layer set, one bit each. */
@@ -50,10 +62,10 @@ export class Copper {
     return names.reduce((m, n) => m | (this.bit.get(n) ?? 0), 0);
   }
 
-  /** The layers that an object has copper on. 0: it is no copper, or it has been removed. */
+  /** The layers that an object has copper on. 0: it is no copper, or it has been removed. A text on copper connects nothing. */
   on(i: number): number {
     const { kind, layers } = this.scene;
-    if (kind[i] === KIND.component || kind[i] === KIND.zone) return 0;
+    if (kind[i] === KIND.component || kind[i] === KIND.zone || kind[i] === KIND.text) return 0;
     const mask = this.mask(layers[i]!);
     if (!mask || kind[i] !== KIND.pad) return mask;
     const { type, size } = this.pad(i);

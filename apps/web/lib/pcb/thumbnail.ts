@@ -9,7 +9,7 @@ import { THUMBNAIL_COLORS as C } from "./palette";
 import type { Circle, LayerPrims, RenderModel, StrokeGroup } from "./render-model";
 
 /** Bump when the drawing changes: cached thumbnails carry this and are re-rendered when it differs. */
-export const THUMBNAIL_VERSION = 2;
+export const THUMBNAIL_VERSION = 3;
 
 export interface BoardThumbnail {
   version: number;
@@ -64,7 +64,7 @@ function side(model: RenderModel, which: "top" | "bottom"): string {
   const byKind = (kind: LayerPrims["kind"]) => layers.filter((l) => l.kind === kind);
   let out = "";
   for (const l of byKind("copper")) {
-    out += polygons(l.zones, `fill:${C.zone};opacity:.22`);
+    out += polygons([...l.zones.filled, ...l.zones.empty], `fill:${C.zone};opacity:.22`);
     out += strokes(l.tracks, `stroke:${copperColor};stroke-linecap:round;stroke-linejoin:round;opacity:.9`);
   }
   for (const l of byKind("copper")) {

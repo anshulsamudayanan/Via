@@ -12,6 +12,7 @@ import { type Conflict, conflictText } from "./clearance";
 import { round6 } from "./component-state";
 import type { Piece } from "./connectivity";
 import type { StudioController } from "./controller";
+import { areaOf } from "./copper";
 import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
 import { type Chosen, foothold, Route, type Start, trackWidth, type ViaSize, viaSize } from "./route";
@@ -110,11 +111,11 @@ export class Routing {
     const [gx, gy] = snap(x, y);
     const at = { x: round6(gx), y: round6(gy) };
     if (c.state.net !== null) return { at, piece: null, on: -1, layer: this.layerOf(-1), net: c.state.net };
-    const pours = live.areas.flatMap((area, k) => (c.drawn(s.pours.zone[k]!) && area.contains(at.x, at.y) ? [{ k, on: copper.mask(s.pours.layers[k]!) }] : []));
+    const pours = s.pours.flatMap((p, k) => (c.drawn(p.zone) && areaOf(p).contains(at.x, at.y) ? [{ k, on: copper.mask(p.layers) }] : []));
     if (!pours.length) return null;
     const layer = this.layerOf(pours.reduce((all, { on }) => all | on, 0));
     const { k, on } = pours.find((p) => p.on & copper.layers([layer]))!;
-    return { at, piece: ~k, on, layer, net: s.net[s.pours.zone[k]!]! };
+    return { at, piece: ~k, on, layer, net: s.net[s.pours[k]!.zone]! };
   }
 
   /** Begins at the copper under the pointer, or at what is selected (a track: at its end that is closer). False when that is neither. */

@@ -142,10 +142,10 @@ function ViaLayers({ index }: { index: number }) {
   const through = live.copper.on(index) === live.copper.layers(live.stack);
   const source = scene.source[index]!;
   // The kinds of blind via are only told apart in the file.
-  const { data } = useAsync(async () => (through ? null : board.object("via", source)), [board, through, source]);
+  const { data } = useAsync(async () => (through ? null : board.via(source)), [board, through, source]);
   return (
     <>
-      <Prop label="Type" value={data?.kind === "via" ? words(data.object.via_type) : "Through"} mono={false} />
+      <Prop label="Type" value={data ? words(data.via_type) : "Through"} mono={false} />
       <Prop label="Layers" value={scene.layerSets[scene.layers[index]!]!.join(", ")} />
     </>
   );

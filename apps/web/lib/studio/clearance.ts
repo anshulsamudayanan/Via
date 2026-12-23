@@ -3,20 +3,22 @@
  *
  * That is: the larger clearance of both nets' classes or the pad's own instead, never less than the board's minimum;
  * holes, the board's edge and keep-out areas. What the source doesn't state, KiCad's defaults do. Not looked at: custom
- * rules (.kicad_dru), and pours, which KiCad fills around new copper. So KiCad's own check stays the last word.
+ * rules (.kicad_dru), texts on copper, and pours, which KiCad fills around new copper. So KiCad's own check stays the
+ * last word.
  */
 
 import type { DesignConstraintsSummary, Pad } from "@via/types";
 
 import { type Bounds, emptyBounds, rotate } from "@/lib/pcb/geometry";
 
+import type { Ring } from "./board-objects";
 import { takesNet } from "./component-state";
 import { named } from "./connectivity";
 import { shapeOf } from "./copper";
 import { formatLength, type Units } from "./grid";
 import type { LiveBoard } from "./live-board";
-import { graphicShape, KIND, type Scene } from "./scene";
-import { boundsOf, disc, gap, overlap, segment, type Shape } from "./shapes";
+import { exists, graphicShape, KIND, type Scene } from "./scene";
+import { boundsOf, disc, gap, inside, overlap, segment, type Shape } from "./shapes";
 
 /** A new project's settings in KiCad 9, in mm. */
 export const KICAD_DEFAULTS = { clearance: 0.2, track_width: 0.2, via_diameter: 0.6, via_drill: 0.3, edge: 0.5, hole: 0.25, holeToHole: 0.25 } as const;
@@ -66,6 +68,19 @@ export function holeOf({ position: { x, y }, rotation, drill }: Pad): Shape | nu
   return segment(x - dx, y - dy, x + dx, y + dy, reach);
 }
 
+/** A keep-out area: what it forbids, on what layers, and where. */
+interface Keepout {
+  object: number;
+  tracks: boolean;
+  vias: boolean;
+  on: number;
+  outline: Shape;
+  holes: Shape[];
+  box: Bounds;
+}
+
+const ringShape = (ring: Ring): Shape => ({ line: [...ring, ring[0]!].flat(), reach: 0, filled: true });
+
 const grown = (b: Bounds, by: number): Bounds => ({ minX: b.minX - by, minY: b.minY - by, maxX: b.maxX + by, maxY: b.maxY + by });
 
 /** Made when a track or via is about to be placed, for as long as the rest of the board stays as it is. */
@@ -78,6 +93,7 @@ export class Clearance {
   /** Nothing needs more space than this. */
   private readonly most: number;
   private readonly edges: { object: number | null; shape: Shape; box: Bounds }[] = [];
+  private readonly keepouts: Keepout[] = [];
 
   constructor(private readonly live: LiveBoard) {
     const { constraints } = live.board.info;
@@ -102,6 +118,12 @@ export class Clearance {
     for (let i = 0; i < s.count; i++) {
       const layer = s.kind[i] === KIND.graphic ? s.layerSets[s.layers[i]!]![0]! : null;
       if (layer && isEdge(layer)) add(i, layer, copper.shape(i));
+      if (s.kind[i] !== KIND.zone || !exists(s, i)) continue;
+      const { keepout, outline, holes } = live.zone(i);
+      if (keepout && !(keepout.tracks && keepout.vias)) {
+        const shape = ringShape(outline);
+        this.keepouts.push({ object: i, tracks: !keepout.tracks, vias: !keepout.vias, on: copper.mask(s.layers[i]!), outline: shape, holes: holes.map(ringShape), box: boundsOf(shape) });
+      }
     }
     for (const { source: c } of live.components()) {
       for (const g of c.graphics) {
@@ -146,7 +168,7 @@ export class Clearance {
     index.each(grown(box, most), (i) => {
       const kind = s.kind[i]!;
       const same = s.net[i] === p.net;
-      if (kind === KIND.component || kind === KIND.zone || (same && !p.hole) || without.has(i) || isFar(i)) return;
+      if (kind === KIND.component || kind === KIND.zone || kind === KIND.text || (same && !p.hole) || without.has(i) || isFar(i)) return;
       const pad = kind === KIND.pad ? copper.pad(i) : null;
       const own = pad?.clearance ?? 0;
       // An unplated hole can have a ring of copper around it.
@@ -162,8 +184,11 @@ export class Clearance {
       if (p.hole && hole.line[0] === hole.line[2] && hole.line[1] === hole.line[3]) report("holes", i, gap(p.hole, hole), this.holeToHole);
     });
     for (const e of this.edges) if (overlap(grown(box, this.edge), e.box)) report("edge", e.object, gap(p.shape, e.shape), this.edge, 1e-6);
-    for (const k of s.keepouts) {
-      if ((p.hole ? k.vias : k.tracks) && copper.mask(s.layers[k.object]!) & p.on) report("keepout", k.object, gap(p.shape, { ...copper.shape(k.object), filled: true }), 0);
+    for (const k of this.keepouts) {
+      if (!(p.hole ? k.vias : k.tracks) || !(k.on & p.on) || !overlap(box, k.box)) continue;
+      // Wholly inside a cut-out, it isn't in the area.
+      if (k.holes.some((h) => inside(h.line, p.shape.line[0]!, p.shape.line[1]!) && gap(p.shape, { ...h, filled: false }) >= 0)) continue;
+      report("keepout", k.object, gap(p.shape, k.outline), 0);
     }
     return worst;
   }

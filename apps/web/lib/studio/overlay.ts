@@ -69,6 +69,14 @@ export function traceObjects(s: Scene, items: readonly number[]): GroupPaths {
           for (let k = a + 3; k < z; k += 2) p.lineTo(g[k]!, g[k + 1]!);
         }
         break;
+      case SHAPE.outline: {
+        const p = stroke(0);
+        for (let k = a; k < z; k += 4) {
+          p.moveTo(g[k]!, g[k + 1]!);
+          p.lineTo(g[k + 2]!, g[k + 3]!);
+        }
+        break;
+      }
       case SHAPE.box:
         boxes.moveTo(g[a]!, g[a + 1]!);
         boxes.lineTo(g[a + 2]!, g[a + 1]!);
@@ -271,7 +279,7 @@ export function drawRoute(ctx: CanvasRenderingContext2D, live: LiveBoard, { rout
     if (!strokes.has(layer)) strokes.set(layer, new Map());
     addStroke(strokes.get(layer)!, width, [start.x, start.y, end.x, end.y]);
   }
-  drawLayers(ctx, live.drawable([], new Map([...strokes].map(([layer, groups]) => [layer, [...groups.values()]])), vias.map(circleOf)), options);
+  drawLayers(ctx, live.drawable({ tracks: new Map([...strokes].map(([layer, groups]) => [layer, [...groups.values()]])), vias: vias.map(circleOf) }), options);
 
   // Not told by colour alone, as copper can be red too: what is in the way gets an edge, a track that can't go there is dashed, a via crossed.
   const conflicts = route ? [...route.conflicts, route.viaConflict] : [spot?.conflict];

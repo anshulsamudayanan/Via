@@ -41,6 +41,7 @@ import type {
   DesignDetail,
   DesignDraft,
   DesignListItem,
+  DraftFill,
   DraftUpdate,
   FindingListPage,
   PartListPage,
@@ -472,6 +473,11 @@ export function createViaClient(options: ClientOptions = {}) {
       /** Starts making the next revision; follow it with `changes.status`. */
       save: (designId: string, body: { revision_id: string; version: string | null }) =>
         request<ChangeSet>(`/api/v1/designs/${enc(designId)}/draft/save`, { method: "POST", body }),
+      /** Asks KiCad to fill the zones of the draft in this version; follow it with `filled`. */
+      fill: (designId: string, body: { revision_id: string; version: string | null }) =>
+        request<void>(`/api/v1/designs/${enc(designId)}/draft/fill`, { method: "POST", body }),
+      filled: (designId: string, revisionId: string, version: string | null) =>
+        request<DraftFill>(`/api/v1/designs/${enc(designId)}/draft/fill${q({ revision_id: revisionId, version: version ?? undefined })}`),
     },
     pcb: {
       limits: () => request<UploadLimits>("/api/v1/pcb/limits"),

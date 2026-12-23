@@ -80,7 +80,8 @@ function crosses(p: ArrayLike<number>, k: number, x: number, y: number): boolean
   return y1 > y !== y2 > y && x < ((p[k + 2]! - p[k]!) * (y - y1)) / (y2 - y1) + p[k]!;
 }
 
-function inside(line: ArrayLike<number>, x: number, y: number): boolean {
+/** Whether a point is inside a closed line. */
+export function inside(line: ArrayLike<number>, x: number, y: number): boolean {
   let odd = false;
   for (let k = 0; k + 3 < line.length; k += 2) if (crosses(line, k, x, y)) odd = !odd;
   return odd;

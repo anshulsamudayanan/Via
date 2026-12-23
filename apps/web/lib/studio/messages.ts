@@ -28,7 +28,7 @@ export function boardMessages({ info, scene, model }: StudioBoard): Message[] {
   if (approximate) note("Pads", `${approximate} custom, trapezoid, chamfered or unspecified rounded pad${approximate === 1 ? " is" : "s are"} drawn as the bounding rectangle.`);
   const unknown = scene.unknownPours.length;
   if (unknown) warn("Zones", `This revision was stored without the copper of its zones, so what ${unknown === 1 ? "one net" : `${unknown} nets`} still miss${unknown === 1 ? "es" : ""} can't be told. Analyse the revision once, and VIA reads it again.`);
-  else if (scene.pours.zone.length) note("Zones", "Zones are filled as KiCad left them in the file. Only KiCad fills them around new tracks: press B there after saving.");
+  else if (scene.pours.length) note("Zones", "Zones are filled as KiCad left them in the file. Only KiCad fills them around new tracks: press B there after saving.");
   note("Text", "Text on the board isn't parsed, so it isn't drawn. The references and pad names you see are labels made from the component data.");
   const custom = info.constraints.custom_rules?.length;
   if (custom) note("Rules", `Clearances are checked by the net classes and the board's rules, without the project's ${custom === 1 ? "custom rule" : `${custom} custom rules`}. KiCad's own design rule check applies ${custom === 1 ? "it" : "them"}.`);

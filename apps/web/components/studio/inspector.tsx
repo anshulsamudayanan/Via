@@ -3,20 +3,17 @@
 import type { NetClassInfo } from "@via/types";
 import type { ReactNode } from "react";
 
-import { errorMessage } from "@/lib/errors";
-import type { SourceObject } from "@/lib/pcb/board-protocol";
 import type { StudioController } from "@/lib/studio/controller";
 import { formatLength } from "@/lib/studio/grid";
 import { exists, KIND, KIND_NAMES, objectBounds } from "@/lib/studio/scene";
-import { useAsync } from "@/lib/use-async";
 
 import { ComponentProperties, PadProperties } from "./component-properties";
 import { CopperProperties } from "./copper-properties";
 import { useBoard, useLength, useStudio } from "./context";
 import { Prop, SectionTitle, words } from "./parts";
 
-const TITLES = { pad: "Pad", via: "Via", track: "Track", graphic: "Drawing", component: "Component", zone: "Zone" } as const;
-const PLURALS = { pad: "Pads", via: "Vias", track: "Tracks", graphic: "Drawings", component: "Components", zone: "Zones" } as const;
+const TITLES = { pad: "Pad", via: "Via", track: "Track", text: "Text", graphic: "Drawing", component: "Component", zone: "Zone" } as const;
+const PLURALS = { pad: "Pads", via: "Vias", track: "Tracks", text: "Texts", graphic: "Drawings", component: "Components", zone: "Zones" } as const;
 
 /** Properties of what is selected, or of the board when nothing is. Those of components, tracks and vias can be edited. */
 export function Inspector() {
@@ -47,48 +44,49 @@ function SingleObject({ index }: { index: number }) {
     case KIND.via:
       return <CopperProperties items={[index]} />;
     default:
-      return <FetchedObject index={index} />;
+      return <OwnFacts index={index} />;
   }
 }
 
-/** Zones and drawings can't be edited yet. They stay in the worker, so one is fetched when it is looked at. */
-function FetchedObject({ index }: { index: number }) {
-  const { controller } = useStudio();
-  const { scene } = controller;
-  const kind = KIND_NAMES[scene.kind[index]!] as SourceObject["kind"];
-  const source = scene.source[index]!;
+/** Zones, drawings and texts of the board. */
+function OwnFacts({ index }: { index: number }) {
+  const { live } = useStudio().controller;
+  const own = live.ownAt(index)!;
   const len = useLength();
-  const { data: found, error } = useAsync(() => controller.board.object(kind, source), [controller, kind, source]);
-  if (error) return <p className="px-3 py-2 text-xs text-danger">{errorMessage(error)}</p>;
   let rows: ReactNode = null;
-  if (found?.kind === "zone") {
-    const z = found.object;
-    const rules = z.keepout_rules ? Object.entries(z.keepout_rules).filter(([, allowed]) => allowed === false).map(([k]) => words(k)) : [];
+  if (own.kind === "zone") {
+    const z = own.now;
+    const rules = Object.entries(z.keepout ?? {}).filter(([, allowed]) => !allowed).map(([k]) => words(k));
     rows = (
       <>
         {z.name ? <Prop label="Name" value={z.name} /> : null}
         <Prop label="Type" value={z.keepout ? "Keep-out area" : "Copper zone"} mono={false} />
         {rules.length ? <Prop label="Keeps out" value={rules.join(", ")} mono={false} /> : null}
         <Prop label="Layers" value={z.layers.join(", ")} />
-        <Prop label="Outline area" value={`${z.area.toFixed(2)} mm²`} />
         {z.keepout ? null : (
           <>
-            <Prop label="Filled" value={z.filled ? "Yes, in the source file" : "No"} mono={false} />
-            <Prop label="Priority" value={z.priority === undefined ? "Unknown" : (z.priority ?? 0)} />
+            <Prop label="Priority" value={z.priority} />
             <Prop label="Clearance" value={len(z.clearance)} />
             <Prop label="Min. width" value={len(z.min_thickness)} />
           </>
         )}
       </>
     );
-  } else if (found?.kind === "graphic") {
-    const g = found.object;
+  } else if (own.kind === "graphic") {
+    const g = own.now;
     rows = (
       <>
-        <Prop label="Shape" value={words(g.kind)} mono={false} />
+        <Prop label="Shape" value={words(g.shape)} mono={false} />
         <Prop label="Layer" value={g.layer} />
         <Prop label="Line width" value={len(g.width)} />
         <Prop label="Filled" value={g.filled ? "Yes" : "No"} mono={false} />
+      </>
+    );
+  } else {
+    rows = (
+      <>
+        <Prop label="Text" value={own.now.text} />
+        <Prop label="Layer" value={own.now.layer} />
       </>
     );
   }

@@ -38,6 +38,11 @@ export function distanceTo(s: Scene, i: number, x: number, y: number): number {
       for (let k = a + 1; k + 3 < z; k += 2) d = Math.min(d, pointSegmentDistance(x, y, g[k]!, g[k + 1]!, g[k + 2]!, g[k + 3]!));
       return Math.max(0, d - g[a]!);
     }
+    case SHAPE.outline: {
+      let d = Infinity;
+      for (let k = a; k < z; k += 4) d = Math.min(d, pointSegmentDistance(x, y, g[k]!, g[k + 1]!, g[k + 2]!, g[k + 3]!));
+      return d;
+    }
     default: {
       if (insidePolygon(g, a, z, x, y)) return 0;
       let d = Infinity;
@@ -93,6 +98,9 @@ export function touchesRect(s: Scene, i: number, r: Bounds): boolean {
     case SHAPE.polyline:
       for (let k = a + 1; k + 3 < z; k += 2) if (segmentRectDistance(g[k]!, g[k + 1]!, g[k + 2]!, g[k + 3]!, r) <= g[a]!) return true;
       return s.shape[i] === SHAPE.area && insidePolygon(g, a + 1, z, r.minX, r.minY);
+    case SHAPE.outline:
+      for (let k = a; k < z; k += 4) if (segmentRectDistance(g[k]!, g[k + 1]!, g[k + 2]!, g[k + 3]!, r) === 0) return true;
+      return false;
     default:
       for (let k = a, j = z - 2; k < z; j = k, k += 2) if (segmentRectDistance(g[j]!, g[j + 1]!, g[k]!, g[k + 1]!, r) === 0) return true;
       return insidePolygon(g, a, z, r.minX, r.minY); // the rectangle may sit entirely inside

@@ -809,8 +809,8 @@ export class StudioController {
 
   /** A track or via with everything that it leads to, up to the pads. */
   selectChain(from: number): void {
-    const { scene, index, live: { copper, areas } } = this;
-    this.select(chainOf({ scene, index, copper, areas }, from).filter(this.drawn));
+    const { scene, index, live: { copper } } = this;
+    this.select(chainOf({ scene, index, copper }, from).filter(this.drawn));
   }
 
   /** Everything that can be picked. Pads are part of their component. */

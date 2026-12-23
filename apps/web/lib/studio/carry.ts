@@ -313,7 +313,7 @@ export class Carry implements Motion {
       const { shift, live } = this;
       this.shift = { x: 0, y: 0 };
       const boxes = this.passengers.map(({ part }, i) => renderComponent(applyState(part, this.place(placementOf(part)), live.flip), i, live.kindOf));
-      this.ghost = { drawing: this.draw(boxes, true) ?? live.drawable(boxes), boxes };
+      this.ghost = { drawing: this.draw(boxes, true) ?? live.drawable({ parts: boxes }), boxes };
       this.shift = shift;
     }
     return this.ghost;
@@ -335,6 +335,6 @@ export class Carry implements Motion {
       addStroke(paths.get(layer)!, live.track(i).width, path.slice(1).flatMap((b, k) => [path[k]!.x, path[k]!.y, b.x, b.y]));
     }
     const circles: Circle[] = [...vias].filter(([i]) => wanted(i)).map(([i, p]) => circleOf({ ...live.via(i), ...p }));
-    return paths.size || circles.length ? live.drawable(parts, new Map([...paths].map(([l, groups]) => [l, [...groups.values()]])), circles) : null;
+    return paths.size || circles.length ? live.drawable({ parts, tracks: new Map([...paths].map(([l, groups]) => [l, [...groups.values()]])), vias: circles }) : null;
   }
 }

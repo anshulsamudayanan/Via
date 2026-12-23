@@ -8,11 +8,11 @@
 
 import Delaunator from "delaunator";
 
-import type { Copper } from "./copper";
+import { areaOf, type Copper } from "./copper";
 import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
 import { KIND, netObjects, type Scene } from "./scene";
-import { type Area, overlap, touch } from "./shapes";
+import { overlap, touch } from "./shapes";
 import type { SpatialIndex } from "./spatial-index";
 
 /** Copper: an object of the scene, or `~k` for island k of its pours. */
@@ -48,8 +48,9 @@ interface Board {
   scene: Scene;
   index: SpatialIndex;
   copper: Copper;
-  areas: readonly Area[];
 }
+
+type Pours = Record<"now" | "before", Scene["pours"]>;
 
 const boxOf = ({ bounds: b }: Scene, i: number) => ({ minX: b[4 * i]!, minY: b[4 * i + 1]!, maxX: b[4 * i + 2]!, maxY: b[4 * i + 3]! });
 
@@ -71,11 +72,12 @@ class Union {
 }
 
 /** The copper of a net in pieces that hang together, largest group first. */
-export function groupsOf({ scene: s, index, copper, areas }: Board, net: number): Piece[][] {
+export function groupsOf({ scene: s, index, copper }: Board, net: number): Piece[][] {
   const pieces: Piece[] = netObjects(s, net).filter((i) => copper.on(i));
   const place = new Map(pieces.map((i, k) => [i, k]));
   const objects = pieces.length;
-  for (let k = 0; k < areas.length; k++) if (s.net[s.pours.zone[k]!] === net) pieces.push(~k);
+  const { pours } = s;
+  for (let k = 0; k < pours.length; k++) if (s.net[pours[k]!.zone] === net) pieces.push(~k);
   const sets = new Union(pieces.length);
 
   for (let a = 0; a < objects; a++) {
@@ -87,17 +89,16 @@ export function groupsOf({ scene: s, index, copper, areas }: Board, net: number)
       if (sets.root(a) !== sets.root(b) && touch(copper.shape(i), copper.shape(j))) sets.join(a, b);
     });
   }
-  const { layers, zone } = s.pours;
   for (let a = objects; a < pieces.length; a++) {
-    const k = ~pieces[a]!;
-    const on = copper.mask(layers[k]!);
-    const area = areas[k]!;
+    const pour = pours[~pieces[a]!]!;
+    const on = copper.mask(pour.layers);
+    const area = areaOf(pour);
     for (let b = 0; b < a; b++) {
       if (sets.root(a) === sets.root(b)) continue;
       const other = pieces[b]!;
       const joined = other >= 0
         ? copper.on(other) & on && overlap(area.box, boxOf(s, other)) && area.touches(copper.shape(other))
-        : copper.mask(layers[~other]!) & on && zone[~other] !== zone[k] && area.meets(areas[~other]!);
+        : copper.mask(pours[~other]!.layers) & on && pours[~other]!.zone !== pour.zone && area.meets(areaOf(pours[~other]!));
       if (joined) sets.join(a, b);
     }
   }
@@ -113,12 +114,12 @@ export function groupsOf({ scene: s, index, copper, areas }: Board, net: number)
 }
 
 /** Where a connection to a piece may end: a pad's or via's centre, a track's ends, the corners of anything else. */
-function anchors({ scene: s, copper, areas }: Board, piece: Piece, add: (x: number, y: number) => void): void {
+function anchors({ scene: s, copper }: Board, piece: Piece, add: (x: number, y: number) => void): void {
   if (piece >= 0 && s.kind[piece] === KIND.pad) {
     const { x, y } = copper.pad(piece).position;
     return add(x, y);
   }
-  const line = piece < 0 ? areas[~piece]!.corners : copper.shape(piece).line;
+  const line = piece < 0 ? s.pours[~piece]!.corners : copper.shape(piece).line;
   const step = s.kind[piece] === KIND.via ? Infinity : s.kind[piece] === KIND.track ? line.length - 2 : 2;
   for (let k = 0; k < line.length; k += step) add(line[k]!, line[k + 1]!);
 }
@@ -167,9 +168,10 @@ export function linesBetween(board: Board, groups: readonly Piece[][]): Omit<Mis
 }
 
 /** Marks the lines that join what was one piece before: as many as it takes to put every such piece together again. */
-function markApart(lines: readonly Omit<Missing, "apart">[], now: readonly Piece[][], before: readonly Piece[][]): Missing[] {
-  const was = new Map(before.flatMap((g, k) => g.map((p) => [p, k] as const)));
-  const parts = now.map((g) => new Set(g.flatMap((p) => was.get(p) ?? [])));
+function markApart(lines: readonly Omit<Missing, "apart">[], now: readonly Piece[][], before: readonly Piece[][], pours: Pours): Missing[] {
+  // An object keeps its index, but the islands may have been counted anew.
+  const was = new Map(before.flatMap((g, k) => g.map((p) => [p < 0 ? pours.before[~p]! : p, k] as const)));
+  const parts = now.map((g) => new Set(g.flatMap((p) => was.get(p < 0 ? pours.now[~p]! : p) ?? [])));
   const sets = new Union(now.length);
   return lines.map((line) => {
     const [a, b] = [sets.root(line.from.group), sets.root(line.to.group)];
@@ -237,10 +239,10 @@ export class Connectivity {
 
   /** Places on the net's copper that a piece isn't connected to: x and y of each. */
   pointsBeyond(net: number, piece: Piece | null): number[] {
-    const { scene, index, copper, areas } = this.live;
+    const { scene, index, copper } = this.live;
     const points: number[] = [];
     if (scene.unknownPours.includes(net)) return points;
-    for (const group of this.groups(net)) if (piece === null || !group.includes(piece)) for (const p of group) anchors({ scene, index, copper, areas }, p, (x, y) => void points.push(x, y));
+    for (const group of this.groups(net)) if (piece === null || !group.includes(piece)) for (const p of group) anchors({ scene, index, copper }, p, (x, y) => void points.push(x, y));
     return points;
   }
 
@@ -248,8 +250,8 @@ export class Connectivity {
     const { live } = this;
     const { objects, nets } = live.takeChanges();
     if (this.started && !objects.size && !nets.size) return;
-    const { scene, index, copper, areas } = live;
-    const board = { scene, index, copper, areas };
+    const { scene, index, copper } = live;
+    const board = { scene, index, copper };
     const unknown = new Set(scene.unknownPours);
     const original = { scene: live.original, copper: live.originalCopper };
 
@@ -258,8 +260,8 @@ export class Connectivity {
       const lines = unknown.has(net) ? [] : linesBetween(board, groups).map((l) => ({ ...l, net }));
       let missing: Missing[] = lines.map((l) => ({ ...l, apart: false }));
       if (lines.length && nets.has(net)) {
-        if (!this.before.has(net)) this.before.set(net, groupsOf({ ...original, index: live.originalIndex, areas }, net));
-        missing = markApart(lines, groups, this.before.get(net)!);
+        if (!this.before.has(net)) this.before.set(net, groupsOf({ ...original, index: live.originalIndex }, net));
+        missing = markApart(lines, groups, this.before.get(net)!, { now: scene.pours, before: original.scene.pours });
       }
       this.nets[net] = { groups, missing };
     }
@@ -282,14 +284,14 @@ export class Connectivity {
 // ------------------------------------------------------------------ in words
 
 function name(s: Scene, i: Piece): string {
-  if (i < 0) return `the pour on ${s.layerSets[s.pours.layers[~i]!]![0]}`;
+  if (i < 0) return `the pour on ${s.layerSets[s.pours[~i]!.layers]![0]}`;
   if (s.kind[i] === KIND.pad) return s.labels[i]!.replace(/\.$/, ""); // a pad without a number
   if (s.kind[i] === KIND.via) return "a via";
   return `a ${s.kind[i] === KIND.track ? "track" : "drawing"} on ${s.layerSets[s.layers[i]!]![0]}`;
 }
 
 /** Objects to select for pieces of copper: for a pour, its zone. */
-export const objectsOf = ({ pours }: Scene, pieces: readonly Piece[]): number[] => [...new Set(pieces.map((p) => (p < 0 ? pours.zone[~p]! : p)))];
+export const objectsOf = ({ pours }: Scene, pieces: readonly Piece[]): number[] => [...new Set(pieces.map((p) => (p < 0 ? pours[~p]!.zone : p)))];
 
 /** One end of a missing connection: a pad, or other copper with a pad that it leads to. */
 function endName(s: Scene, { piece }: End, group: readonly Piece[]): string {

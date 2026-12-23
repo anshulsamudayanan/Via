@@ -4,12 +4,13 @@
  */
 
 import { ApiError, type ViaClient } from "@via/api-client";
-import type { DesignStats } from "@via/types";
+import type { DesignStats, ViaDef } from "@via/types";
 
-import { boardInfo, sourceObject } from "@/lib/studio/board-info";
+import { boardInfo } from "@/lib/studio/board-info";
+import { type BoardObjects, boardObjects } from "@/lib/studio/board-objects";
 import { buildScene, type Scene, studioModel } from "@/lib/studio/scene";
 
-import type { BoardInfo, FromWorker, SourceObject, ToWorker } from "./board-protocol";
+import type { BoardInfo, FromWorker, ToWorker } from "./board-protocol";
 import { type NetGeometry, netGeometry } from "./overlay";
 import { buildRenderModel, type RenderModel } from "./render-model";
 
@@ -21,11 +22,14 @@ export interface LoadedBoard {
   dispose(): void;
 }
 
-/** A board opened in VIA Studio: also its pickable scene, board facts and single objects on request. */
+/** A board opened in VIA Studio: also its pickable scene and board facts. */
 export interface StudioBoard extends LoadedBoard {
   scene: Scene;
   info: BoardInfo;
-  object(kind: SourceObject["kind"], index: number): Promise<SourceObject | null>;
+  /** Zones, drawings and texts as the revision has them. */
+  objects: BoardObjects;
+  /** A via exactly as parsed. */
+  via(index: number): Promise<ViaDef | null>;
 }
 
 function normalizedUrl(designId: string, revisionId?: string): string {
@@ -52,13 +56,13 @@ function load(client: ViaClient, designId: string, revisionId: string | undefine
   return new Promise<LoadedBoard | StudioBoard>((resolve, reject) => {
     let nextId = 1;
     const pending = new Map<number, (g: NetGeometry) => void>();
-    const pendingObjects = new Map<number, (o: SourceObject | null) => void>();
+    const pendingVias = new Map<number, (v: ViaDef | null) => void>();
     const dispose = () => {
       worker.terminate();
       for (const done of pending.values()) done({ segments: [], circles: [] });
       pending.clear();
-      for (const done of pendingObjects.values()) done(null);
-      pendingObjects.clear();
+      for (const done of pendingVias.values()) done(null);
+      pendingVias.clear();
     };
     signal.addEventListener("abort", () => {
       dispose();
@@ -88,11 +92,11 @@ function load(client: ViaClient, designId: string, revisionId: string | undefine
           ...(m.studio
             ? {
                 ...m.studio,
-                object: (kind: SourceObject["kind"], index: number) =>
-                  new Promise<SourceObject | null>((done) => {
+                via: (index: number) =>
+                  new Promise<ViaDef | null>((done) => {
                     const id = nextId++;
-                    pendingObjects.set(id, done);
-                    worker.postMessage({ type: "object", id, kind, index } satisfies ToWorker);
+                    pendingVias.set(id, done);
+                    worker.postMessage({ type: "via", id, index } satisfies ToWorker);
                   }),
               }
             : {}),
@@ -100,9 +104,9 @@ function load(client: ViaClient, designId: string, revisionId: string | undefine
       } else if (m.type === "nets") {
         pending.get(m.id)?.(m.geometry);
         pending.delete(m.id);
-      } else if (m.type === "object") {
-        pendingObjects.get(m.id)?.(m.result);
-        pendingObjects.delete(m.id);
+      } else if (m.type === "via") {
+        pendingVias.get(m.id)?.(m.via);
+        pendingVias.delete(m.id);
       }
     };
     worker.postMessage({ type: "load", url: normalizedUrl(designId, revisionId), studio } satisfies ToWorker);
@@ -121,7 +125,8 @@ async function loadInline(client: ViaClient, designId: string, revisionId: strin
       ? {
           scene: buildScene(design, model),
           info: boardInfo(design),
-          object: async (kind: SourceObject["kind"], index: number) => sourceObject(design, kind, index),
+          objects: boardObjects(design),
+          via: async (index: number) => design.vias[index] ?? null,
         }
       : {}),
   };
