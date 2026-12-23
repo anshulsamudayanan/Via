@@ -48,7 +48,7 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 20, box.y + box.height - 20, { steps: 5 });
   await page.mouse.up();
-  await expect(properties.getByRole("heading", { level: 2 })).toHaveText("19 objects"); // 4 parts, 8 tracks, 1 via, 1 zone, 5 drawings
+  await expect(properties.getByRole("heading", { level: 2 })).toHaveText("20 objects"); // 4 parts, 8 tracks, 1 via, 1 zone, 5 drawings, 1 text
   await page.keyboard.press("Escape");
   await expect(properties.getByRole("heading", { level: 2 })).toHaveText("Board");
 
