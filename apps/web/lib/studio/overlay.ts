@@ -13,6 +13,7 @@ import { drawLayers, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
 
 import type { Missing } from "./connectivity";
+import type { Drawing } from "./drawing";
 import type { Handle } from "./editor";
 import { drawText } from "./labels";
 import { circleOf, type LiveBoard } from "./live-board";
@@ -315,6 +316,24 @@ export function drawRoute(ctx: CanvasRenderingContext2D, live: LiveBoard, { rout
   ctx.setLineDash([4 * px, 4 * px]);
   line({ start: route.end, end: guide }, px);
   ctx.setLineDash([]);
+}
+
+/** What the tools for shapes and texts are drawing, as it will look on the board, and the corners that it has so far. */
+export function drawShape(ctx: CanvasRenderingContext2D, live: LiveBoard, { preview: { own, path, closes }, corners }: Drawing, frame: Frame, options: LayerOptions): void {
+  const px = begin(ctx, frame);
+  const colors = VIEWER_COLORS[frame.theme];
+  if (own.length) drawLayers(ctx, live.drawable({ own }), options);
+  ctx.strokeStyle = colors.selection;
+  ctx.fillStyle = colors.background;
+  ctx.lineWidth = 1.5 * px;
+  ctx.beginPath();
+  path.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.stroke();
+  corners.forEach(([x, y], k) => {
+    const r = (k ? HANDLE_PX / 2 : closes ? 1.5 * HANDLE_PX : HANDLE_PX) * px;
+    ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
+  });
 }
 
 /** `keep`: draws over what is on the canvas already. */

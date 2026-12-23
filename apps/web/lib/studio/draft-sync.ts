@@ -259,7 +259,7 @@ export class DraftSync {
   async fill(): Promise<void> {
     const { editor, state, live } = this.c;
     if (this.state.filling || this.state.saving || !state.editable) return;
-    this.c.routing.stop();
+    this.c.finishDrawing();
     this.set({ filling: true });
     let problem: string | null = null;
     try {
@@ -301,7 +301,7 @@ export class DraftSync {
   /** Makes the next revision of the edits in effect. */
   async save(): Promise<void> {
     if (this.state.saving || !this.c.state.editable) return;
-    this.c.routing.stop(); // what was clicked of a track is saved too
+    this.c.finishDrawing(); // what was clicked of a track or a shape is saved too
     this.c.setEditable(false);
     this.set({ saving: true, failure: null });
     try {

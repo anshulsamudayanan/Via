@@ -364,7 +364,7 @@ export function onto(line: ArrayLike<number>, x: number, y: number): Point {
 export type Chosen<T> = T & { from: string };
 
 /** The value that occurs most often. */
-function usual<T>(values: Iterable<T>): T | null {
+export function usual<T>(values: Iterable<T>): T | null {
   const count = new Map<T, number>();
   for (const v of values) count.set(v, (count.get(v) ?? 0) + 1);
   let best: T | null = null;

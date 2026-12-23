@@ -296,12 +296,9 @@ export class SceneWriter {
   }
 }
 
-/** Kinds of layers that Studio shows although nothing is on them: those one draws on. */
-const DRAWN_ON = new Set(["copper", "silkscreen", "fabrication", "edge", "solder_mask", "documentation"]);
-
-/** The render model Studio works on: with the other side of every layer in use, so that parts can be flipped to it, and the layers to route and draw on. */
+/** The render model Studio works on: with all layers of the board, so that one can draw on them, and the other side of every layer in use, so that parts can be flipped to it. */
 export const studioModel = (design: PCBDesign): RenderModel =>
-  buildRenderModel(design, (used) => [...used.map(layerFlip(design.layers)), ...design.layers.filter((l) => DRAWN_ON.has(l.kind)).map((l) => l.name)]);
+  buildRenderModel(design, (used) => [...used.map(layerFlip(design.layers)), ...design.layers.map((l) => l.name)]);
 
 export function buildScene(design: PCBDesign, model: RenderModel): Scene {
   const w = new SceneWriter(design.layers, layerKinds(design.layers));

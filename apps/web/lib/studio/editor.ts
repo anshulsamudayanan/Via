@@ -87,6 +87,7 @@ export class Editor {
   load(transactions: readonly Transaction[], cursor: number): void {
     this.cancel();
     this.c.routing.cancel();
+    this.c.drawing.cancel();
     this.nudged = null;
     const touched = this.history.set(transactions, cursor);
     if (touched.size) this.live.update(touched, this.history);
@@ -101,7 +102,7 @@ export class Editor {
   /** Takes back the last edit, or else the last click of what is still going on. */
   undo = (): void => {
     if (this.carrying) this.cancel();
-    else if (!this.c.routing.back()) this.goTo(this.history.cursor - 1);
+    else if (!this.c.routing.back() && !this.c.drawing.back()) this.goTo(this.history.cursor - 1);
   };
   redo = (): void => this.goTo(this.history.cursor + 1);
 
@@ -111,7 +112,7 @@ export class Editor {
    */
   commit(label: string, changes: Edit[], select: readonly string[] = [], replaces = 0): boolean {
     if (!changes.length) return false;
-    this.c.routing.stop();
+    this.c.finishDrawing();
     const done = this.history.transactions.slice(0, this.history.cursor - replaces);
     const objects = new Set([...this.history.edited(), ...changes.map((c) => c.target.id)]).size;
     const full = objects > MAX_SAVED_CHANGES || done.length >= MAX_TRANSACTIONS || done.reduce((n, t) => n + t.changes.length, changes.length) > MAX_DRAFT_CHANGES;
@@ -371,7 +372,7 @@ export class Editor {
   }
 
   private carry(move: Motion, from: Point | null, label: string, ids: string[], to: Point | null = this.c.cursor): void {
-    this.c.routing.stop();
+    this.c.finishDrawing();
     this.carrying = { move, from: from ?? move.lead, label, ids };
     this.hideCarried();
     if (!from && to) this.carryTo(to.x, to.y);
@@ -403,7 +404,7 @@ export class Editor {
     else this.commit(label, move.edits(), ids);
   }
 
-  private refuse(problem: string): void {
+  refuse(problem: string): void {
     this.notify(`That isn't possible: ${problem.replace("the rect ", "the rectangle ")}.`);
   }
 
