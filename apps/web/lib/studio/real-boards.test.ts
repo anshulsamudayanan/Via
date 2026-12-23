@@ -4,11 +4,18 @@ import type { PCBDesign } from "@via/types";
 import { describe, expect, it } from "vitest";
 
 import { buildRenderModel } from "@/lib/pcb/render-model";
-import { engine, realBoards } from "@/test/engine";
+import { engine, parseProject, projectBoards, realBoards } from "@/test/engine";
+import { openBoard } from "@/test/studio-board";
 
+import { Carry, type Motion } from "./carry";
+import { placementOf } from "./component-state";
+import { Connectivity, missingText } from "./connectivity";
+import { EditHistory } from "./edits";
 import { objectsAt, objectsIn } from "./hit-test";
-import { buildScene, KIND } from "./scene";
+import { LiveBoard } from "./live-board";
+import { buildScene, KIND, SHAPE } from "./scene";
 import { SpatialIndex } from "./spatial-index";
+import { TrackDrag } from "./track-drag";
 
 /*
  * Real KiCad 5.1 to 9.0 boards, parsed by VIA's own engine (test/engine.ts).
@@ -64,4 +71,50 @@ describe.skipIf(!realBoards.length)("real KiCad boards", () => {
     const all = objectsIn(scene, index, index.extent!, true, () => true);
     expect(all).toHaveLength(scene.count - count("pad"));
   }, 60_000);
+
+  // Older boards have tracks that run through pads and vias, and tracks that end halfway along others.
+  it.each(projectBoards.filter((b) => b.includes("_9.0.")).map((b) => [path.basename(b), b]))("%s: nothing comes apart when parts, vias and tracks are moved", (_name, board) => {
+    // Without its pours: what those connect is only known again once KiCad has filled them.
+    const live = new LiveBoard(openBoard({ ...parseProject(board), zones: [] }));
+    const { scene: s } = live;
+    const history = new EditHistory();
+    const connectivity = new Connectivity(live);
+    connectivity.groups(0);
+    const lost: string[] = [];
+    let moved = 0;
+    const move = (what: string, motion: Motion) => {
+      live.update(history.set([{ label: "", changes: motion.edits() }], 1), history);
+      for (const m of connectivity.missing) if (m.apart) lost.push(`${what}: ${missingText(s, m, connectivity.groups(m.net))}`);
+      live.update(history.set([], 0), history);
+      moved++;
+    };
+    const { count } = s;
+    for (let i = 0; i < count; i++) {
+      if (s.kind[i] === KIND.component) {
+        const part = live.part(i).source;
+        const carry = () => new Carry(live, { parts: [{ id: s.ids[i]!, at: i, part }] }, placementOf(part), true);
+        const [shifted, turned] = [carry(), carry()];
+        shifted.moveBy(1.3, 0.7);
+        turned.rotate(90);
+        move(`${part.reference} moved`, shifted);
+        move(`${part.reference} turned`, turned);
+      }
+      if (i % 40) continue; // the others by sample: all of them take minutes
+      if (s.kind[i] === KIND.via) {
+        const via = new Carry(live, { copper: new Map([[i, "whole"]]) }, live.via(i), true);
+        via.moveBy(0.6, -0.4);
+        move(`via ${i}`, via);
+      } else if (s.kind[i] === KIND.track && s.shape[i] === SHAPE.capsule) {
+        const { start, end } = live.track(i);
+        for (const mm of [0.4, -1.3]) {
+          const length = Math.hypot(end.x - start.x, end.y - start.y) / mm;
+          const slide = new TrackDrag(live, i);
+          slide.moveBy((start.y - end.y) / length, (end.x - start.x) / length);
+          move(`track ${i}`, slide);
+        }
+      }
+    }
+    expect(moved).toBeGreaterThan(140);
+    expect(lost).toEqual([]);
+  }, 120_000);
 });

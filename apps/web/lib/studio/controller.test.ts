@@ -9,6 +9,7 @@ import { openBoard } from "@/test/studio-board";
 import { type PointerInput, StudioController } from "./controller";
 import { boardMessages } from "./messages";
 import { drawSelection } from "./overlay";
+import { MAX_TRANSACTIONS, type Transaction } from "./edits";
 import { DEFAULT_PANELS, DEFAULT_PREFS, loadPanels, loadPrefs, savePanels, savePrefs } from "./preferences";
 import { exists, KIND_NAMES } from "./scene";
 
@@ -434,6 +435,17 @@ describe("editing", () => {
     expect([part("R1")[0], c.viewport!.tx > tx]).toEqual([113, true]);
   });
 
+  it("refuses what is more than can be kept, and leaves what was done before as it was", () => {
+    const target = { kind: "component", id: c.scene.ids[find("component:R1")]! } as const;
+    const all = Array.from({ length: MAX_TRANSACTIONS }, (): Transaction => ({ label: "Unlock R1", changes: [{ kind: "edit_component", target, after: { locked: false } }] }));
+    c.editor.load(all, all.length);
+    click(110, 110);
+    for (let k = 0; k < 3; k++) c.editor.nudge(1, 0); // the later ones have nothing to join
+    expect(says).toHaveBeenCalledTimes(3);
+    expect(says).toHaveBeenLastCalledWith("This is as much as VIA keeps unsaved. Save the board to go on.");
+    expect([c.editor.history.transactions, part("R1")]).toEqual([all, [110, 110, 0, "top"]]);
+  });
+
   it("nudges by grid steps, and quick ones are one step to undo", () => {
     vi.useFakeTimers();
     click(110, 110);
@@ -645,6 +657,23 @@ describe("editing", () => {
       c.select([copper("d1")]);
       c.editor.flip(); // it goes through the whole board, so nothing changes
       expect(steps()).toHaveLength(1);
+    });
+
+    it("doesn't flip a via that isn't on all layers, also not while it is being moved", () => {
+      const d = structuredClone(design);
+      Object.assign(d.vias[0]!, { via_type: "blind", layers: ["F.Cu"] });
+      c = new StudioController(studioBoard(d), { ...DEFAULT_PREFS });
+      c.resize(1000, 600, 1);
+      c.setEditable(true);
+      c.editor.onNotice(says);
+      c.select([copper("d1")]);
+      c.editor.flip();
+      c.editor.pickUp({ x: 118, y: 110 });
+      c.editor.carryTo(119, 110);
+      c.editor.flip();
+      expect(says.mock.calls).toEqual([["Blind and buried vias can't be flipped."], ["Blind and buried vias can't be flipped."]]);
+      c.editor.drop();
+      expect(run("d1")).toEqual([119, 110]);
     });
 
     it("deletes them, shows what came apart, and brings them back", () => {

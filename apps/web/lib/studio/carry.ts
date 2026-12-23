@@ -7,14 +7,15 @@
 
 import type { Footprint, Point } from "@via/types";
 
-import { type Circle, type RenderComponent, renderComponent, type StrokeGroup } from "@/lib/pcb/render-model";
+import { addStroke, type Circle, type RenderComponent, renderComponent, type StrokeGroup } from "@/lib/pcb/render-model";
 import { rotate } from "@/lib/pcb/geometry";
 
 import { angle, applyState, carrier, type NewComponentState, type Placement, placementOf, round6 } from "./component-state";
-import type { Edit, TrackState } from "./edits";
+import type { Edit, TrackNow, TrackState } from "./edits";
 import { distanceTo } from "./hit-test";
-import { addTrack, circleOf, type Drawable, type LiveBoard } from "./live-board";
+import { circleOf, type Drawable, type LiveBoard } from "./live-board";
 import { KIND, SHAPE } from "./scene";
+import { pointSegmentDistance, touch } from "./shapes";
 
 /** Something that is moved with the pointer: parts and copper as they are (`Carry`), or a track between its neighbours (`TrackDrag`). */
 export interface Motion {
@@ -58,8 +59,15 @@ export interface Load {
 interface Held {
   start?: number;
   end?: number;
+  /** What is attached to it between its ends, in order. Without `by` it stays where it is. */
+  between?: readonly { at: Point; by: number | undefined }[];
 }
 const MOTION = -1;
+/** A held track as it is now: from its start to its end, with a corner wherever it would lose what is attached to it. */
+interface Bent {
+  path: readonly Point[];
+  layer: string;
+}
 
 const EPS = 1e-6;
 const same = (a: Point, b: Point) => Math.abs(a.x - b.x) <= EPS && Math.abs(a.y - b.y) <= EPS;
@@ -71,6 +79,57 @@ export function trackEdit(live: LiveBoard, i: number, to: TrackState): Edit[] {
   if (same(start, end)) return [{ kind: "remove_track", target: live.target(i), after: {} }];
   const after: TrackState = { ...(same(start, was.start) ? {} : { start }), ...(same(end, was.end) ? {} : { end }), ...(to.layer && to.layer !== was.layer ? { layer: to.layer } : {}) };
   return Object.keys(after).length ? [{ kind: "edit_track", target: live.target(i), after }] : [];
+}
+
+/** A new track like another one, somewhere else. The server takes labels of up to 300 characters; a net's name can be longer. */
+export const pieceOf = ({ width, layer, net }: TrackNow, start: Point, end: Point, id: string = crypto.randomUUID()): Edit => ({
+  kind: "add_track", target: { kind: "track", id, label: net.slice(0, 300) }, after: { start, end, width, layer, net },
+});
+
+/** A place between the ends of a straight track where other copper of its net is attached. */
+export interface Tie {
+  object: number;
+  /** The end of another track that is there. Null: the track runs through a pad or via. */
+  which: "start" | "end" | null;
+  at: Point;
+  /** How far that is from the track's start, in mm. */
+  along: number;
+}
+
+/** All of a track's, from its start on. */
+export function tiesOf(live: LiveBoard, i: number): Tie[] {
+  const { scene: s, index, copper } = live;
+  const { start, end } = live.track(i);
+  const [dx, dy] = [end.x - start.x, end.y - start.y];
+  const length = Math.hypot(dx, dy);
+  const ties: Tie[] = [];
+  const add = (object: number, which: Tie["which"], p: Point) => {
+    const along = ((p.x - start.x) * dx + (p.y - start.y) * dy) / length;
+    if (along > EPS && along < length - EPS) ties.push({ object, which, at: { x: round6(start.x + (along / length) * dx), y: round6(start.y + (along / length) * dy) }, along });
+  };
+  const holds = (k: number, p: Point) => distanceTo(s, k, p.x, p.y) <= EPS;
+  const [minX, minY, maxX, maxY] = s.bounds.subarray(4 * i, 4 * i + 4) as unknown as [number, number, number, number];
+  index.each({ minX, minY, maxX, maxY }, (k) => {
+    if (k === i || s.net[k] !== s.net[i] || !(copper.on(k) & copper.on(i))) return;
+    if (s.kind[k] === KIND.track) {
+      const t = live.track(k);
+      for (const which of ["start", "end"] as const) if (holds(i, t[which])) add(k, which, t[which]);
+    } else if ((s.kind[k] === KIND.pad || s.kind[k] === KIND.via) && !holds(k, start) && !holds(k, end) && touch(copper.shape(i), copper.shape(k))) {
+      add(k, null, s.kind[k] === KIND.pad ? copper.pad(k).position : live.via(k));
+    }
+  });
+  return ties.sort((a, b) => a.along - b.along);
+}
+
+/** Leaves out the corners that aren't needed: where the line goes straight on, and within `reach` of another one. */
+function straightened(path: readonly Point[], reach: number): Point[] {
+  const out = [path[0]!];
+  const last = path.at(-1)!;
+  for (let k = 1; k < path.length - 1; k++) {
+    const [p, a, b] = [path[k]!, out.at(-1)!, path[k + 1]!];
+    if (Math.min(Math.hypot(p.x - a.x, p.y - a.y), Math.hypot(p.x - last.x, p.y - last.y)) > reach && pointSegmentDistance(p.x, p.y, a.x, a.y, b.x, b.y) > 1e-5) out.push(p);
+  }
+  return [...out, last];
 }
 
 /** Where an end of a track is, once the track is as `to` says. */
@@ -159,7 +218,10 @@ export class Carry implements Motion {
     }
     const { tracks, vias } = this.followers();
     for (const [i, p] of vias) if (!same(p, live.via(i))) edits.push({ kind: "edit_via", target: live.target(i), after: p });
-    for (const [i, to] of tracks) edits.push(...trackEdit(live, i, to));
+    for (const [i, { path, layer }] of tracks) {
+      edits.push(...trackEdit(live, i, { start: path[0]!, end: path[1]!, layer }));
+      for (let k = 2; k < path.length; k++) edits.push(pieceOf({ ...live.track(i), layer }, path[k - 1]!, path[k]!));
+    }
     return edits;
   }
 
@@ -171,33 +233,30 @@ export class Carry implements Motion {
   }
 
   /** Where the held tracks and vias are now. */
-  private followers(): { tracks: Map<number, TrackState>; vias: Map<number, Point> } {
+  private followers(): { tracks: Map<number, Bent>; vias: Map<number, Point> } {
     const { live, own, mirrored } = this;
     const { tracks, vias } = this.holding();
     const carriers = this.passengers.map(({ part }) => carrier(placementOf(part), this.place(placementOf(part))));
-    const move = (by: number) => carriers[by] ?? this.point;
+    const move = (p: Point, by: number | undefined) => (by === undefined ? p : (carriers[by] ?? this.point)(p));
     return {
-      vias: new Map([...vias].map(([i, by]) => [i, move(by)(live.via(i))])),
-      tracks: new Map([...tracks].map(([i, { start, end }]) => {
+      vias: new Map([...vias].map(([i, by]) => [i, move(live.via(i), by)])),
+      tracks: new Map([...tracks].map(([i, { start, end, between = [] }]) => {
         const t = live.track(i);
-        return [i, {
-          ...(start === undefined ? {} : { start: move(start)(t.start) }),
-          ...(end === undefined ? {} : { end: move(end)(t.end) }),
-          ...(mirrored && own.get(i) === "whole" ? { layer: live.flip(t.layer) } : {}),
-        }];
+        const path = straightened([move(t.start, start), ...between.map(({ at, by }) => move(at, by)), move(t.end, end)], t.width / 2);
+        return [i, { path, layer: mirrored && own.get(i) === "whole" ? live.flip(t.layer) : t.layer }];
       })),
     };
   }
 
   /**
    * The copper that is moved, and what is attached to it and to the parts' pads: vias centred in a pad, and straight
-   * tracks that end in a pad, a via or another track. A track stays behind when it is locked, an arc, or on a layer that
-   * what holds it leaves when it is flipped.
+   * tracks that end in a pad, a via or another track, or run through a pad or via. A track stays behind when it is
+   * locked, an arc, or on a layer that what holds it leaves when it is flipped.
    */
   private holding(): { tracks: Map<number, Held>; vias: Map<number, number> } {
     if (this.held) return this.held;
     const { live, own, passengers, mirrored } = this;
-    const { scene: s, index, flip } = live;
+    const { scene: s, index, copper, flip } = live;
     const tracks = new Map<number, Held>();
     const vias = new Map<number, number>();
     for (const [i, what] of own) {
@@ -205,20 +264,22 @@ export class Carry implements Motion {
       else tracks.set(i, { ...(what === "end" ? {} : { start: MOTION }), ...(what === "start" ? {} : { end: MOTION }) });
     }
     const inside = (k: number, i: number, at: number) => distanceTo(s, k, s.geom[s.geomStart[i]! + at]!, s.geom[s.geomStart[i]! + at + 1]!) <= EPS;
-    /** What object `k` holds on to. A flip takes it to other layers, unless it goes through the whole board. */
+    /** Whether they share a layer, also after a flip. That takes `k` to other layers, unless it goes through the whole board. */
+    const meets = (k: number, i: number) => {
+      const [now, on] = [s.layerSets[s.layers[k]!]!, s.layerSets[s.layers[i]!]!];
+      return on.some((l) => now.includes(l)) && (!mirrored || s.kind[k] === KIND.via || on.some((l) => now.includes(flip(l))));
+    };
+    /** What object `k` holds on to. */
     const hold = (k: number, by: number) => {
-      const now = s.layerSets[s.layers[k]!]!;
-      const then = mirrored && s.kind[k] !== KIND.via ? now.map(flip) : now;
       const [minX, minY, maxX, maxY] = s.bounds.subarray(4 * k, 4 * k + 4) as unknown as [number, number, number, number];
       index.each({ minX, minY, maxX, maxY }, (i) => {
-        const on = s.layerSets[s.layers[i]!]!;
-        if (s.locked[i] || own.has(i) || s.net[i] !== s.net[k] || !on.some((l) => now.includes(l)) || !on.some((l) => then.includes(l))) return;
+        if (s.locked[i] || own.has(i) || s.net[i] !== s.net[k] || !meets(k, i)) return;
         if (s.kind[i] === KIND.via && s.kind[k] === KIND.pad && !vias.has(i) && inside(k, i, 0)) vias.set(i, by);
         if (s.kind[i] !== KIND.track || s.shape[i] !== SHAPE.capsule) return;
         const held = { ...tracks.get(i) };
         if (held.start === undefined && inside(k, i, 0)) held.start = by;
         if (held.end === undefined && inside(k, i, 2)) held.end = by;
-        if (held.start !== undefined || held.end !== undefined) tracks.set(i, held);
+        if (held.start !== undefined || held.end !== undefined || (s.kind[k] !== KIND.track && touch(copper.shape(i), copper.shape(k)))) tracks.set(i, held);
       });
     };
     if (this.follow) {
@@ -227,6 +288,13 @@ export class Carry implements Motion {
       });
       for (const [i, by] of [...vias]) hold(i, by);
       for (const [i, what] of own) if (what === "whole" && s.kind[i] === KIND.track) hold(i, MOTION);
+      // A track that goes along as a whole, from pad to pad of one part, takes its branches along.
+      for (const [i, { start, end }] of [...tracks]) if (!own.has(i) && start !== undefined && start === end) hold(i, start);
+      const carried = new Map(passengers.map(({ at }, by) => [at, by]));
+      const holder = ({ object: k, which }: Tie) => (which ? tracks.get(k)?.[which] : s.kind[k] === KIND.via ? vias.get(k) : carried.get(s.parent[k]!));
+      for (const [i, held] of tracks) {
+        if (own.get(i) !== "whole") held.between = tiesOf(live, i).map((tie) => ({ at: tie.at, by: holder(tie), object: tie.object })).filter(({ object, by }) => by === undefined || meets(object, i));
+      }
     }
     return (this.held = { tracks, vias });
   }
@@ -236,7 +304,8 @@ export class Carry implements Motion {
   places(): (i: number, p: Point) => Point {
     const { live, live: { scene: { kind } } } = this;
     const { tracks, vias } = this.followers();
-    return (i, p) => (kind[i] === KIND.track ? endAt(live, i, p, tracks.get(i)) : kind[i] === KIND.via ? (vias.get(i) ?? p) : this.point(p));
+    const ends = (path: readonly Point[] | undefined) => path && { start: path[0]!, end: path.at(-1)! };
+    return (i, p) => (kind[i] === KIND.track ? endAt(live, i, p, ends(tracks.get(i)?.path)) : kind[i] === KIND.via ? (vias.get(i) ?? p) : this.point(p));
   }
 
   rigid(): { drawing: Drawable; boxes: readonly RenderComponent[] } {
@@ -260,11 +329,10 @@ export class Carry implements Motion {
     const { tracks, vias } = this.followers();
     const wanted = (i: number) => (own.get(i) === "whole") === whole;
     const paths = new Map<string, Map<number, StrokeGroup>>();
-    for (const [i, to] of tracks) {
+    for (const [i, { path, layer }] of tracks) {
       if (!wanted(i)) continue;
-      const layer = to.layer ?? live.track(i).layer;
       if (!paths.has(layer)) paths.set(layer, new Map());
-      addTrack(paths.get(layer)!, live.scene, i, to.start, to.end);
+      addStroke(paths.get(layer)!, live.track(i).width, path.slice(1).flatMap((b, k) => [path[k]!.x, path[k]!.y, b.x, b.y]));
     }
     const circles: Circle[] = [...vias].filter(([i]) => wanted(i)).map(([i, p]) => circleOf({ ...live.via(i), ...p }));
     return paths.size || circles.length ? live.drawable(parts, new Map([...paths].map(([l, groups]) => [l, [...groups.values()]])), circles) : null;

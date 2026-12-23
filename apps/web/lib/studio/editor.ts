@@ -89,20 +89,25 @@ export class Editor {
   };
   redo = (): void => this.goTo(this.history.cursor + 1);
 
-  /** `select`: ids of the objects to have selected afterwards. `replaces`: how many of the last transactions this one stands for. */
-  commit(label: string, changes: Edit[], select: readonly string[] = [], replaces = 0): void {
-    if (!changes.length) return;
+  /**
+   * `select`: ids of the objects to have selected afterwards. `replaces`: how many of the last transactions this one
+   * stands for. False when nothing was done.
+   */
+  commit(label: string, changes: Edit[], select: readonly string[] = [], replaces = 0): boolean {
+    if (!changes.length) return false;
     this.c.routing.stop();
     const done = this.history.transactions.slice(0, this.history.cursor - replaces);
     const objects = new Set([...this.history.edited(), ...changes.map((c) => c.target.id)]).size;
-    if (changes.length > MAX_SAVED_CHANGES) return this.notify("That changes more objects than VIA can save at once.");
-    if (objects > MAX_SAVED_CHANGES || done.length >= MAX_TRANSACTIONS || done.reduce((n, t) => n + t.changes.length, changes.length) > MAX_DRAFT_CHANGES) {
-      return this.notify("This is as much as VIA keeps unsaved. Save the board to go on.");
+    const full = objects > MAX_SAVED_CHANGES || done.length >= MAX_TRANSACTIONS || done.reduce((n, t) => n + t.changes.length, changes.length) > MAX_DRAFT_CHANGES;
+    if (full) {
+      this.notify(changes.length > MAX_SAVED_CHANGES ? "That changes more objects than VIA can save at once." : "This is as much as VIA keeps unsaved. Save the board to go on.");
+      return false;
     }
     this.load([...done, { label: label.slice(0, 200), changes }], done.length + 1);
     // A track can be gone: its two ends were moved together.
     const left = select.map((id) => this.live.find(id)!).filter((i) => exists(this.live.scene, i));
     if (left.length) this.c.reveal(left, true);
+    return true;
   }
 
   // ---------------------------------------------------------------- clearance
@@ -337,9 +342,9 @@ export class Editor {
 
   /** To the other side of the board. */
   flip(): void {
-    const { copper, stack } = this.live;
-    const partly = (i: number) => this.live.scene.kind[i] === KIND.via && copper.on(i) !== copper.layers(stack);
-    if (this.enabled && !this.carrying && this.selected().some(partly)) return this.notify("Blind and buried vias can't be flipped.");
+    const { copper, stack, scene: { kind } } = this.live;
+    const items = this.carrying ? this.carrying.ids.flatMap((id) => this.live.find(id) ?? []) : this.selected();
+    if (this.enabled && items.some((i) => kind[i] === KIND.via && copper.on(i) !== copper.layers(stack))) return this.notify("Blind and buried vias can't be flipped.");
     this.act("Flip", (move) => move.flip());
   }
 
@@ -382,8 +387,7 @@ export class Editor {
     const now = Date.now();
     const joins = this.nudged?.items === items.join() && now - this.nudged.at < SAME_NUDGE_MS;
     const before = joins ? this.history.transactions[this.history.cursor - 1]!.changes : [];
-    this.commit(this.label("Move", items), mergeEdits([...before, ...edits]), [], before.length ? 1 : 0);
-    this.nudged = { items: items.join(), at: now };
+    if (this.commit(this.label("Move", items), mergeEdits([...before, ...edits]), [], before.length ? 1 : 0)) this.nudged = { items: items.join(), at: now };
     return true;
   }
 

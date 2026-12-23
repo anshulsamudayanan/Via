@@ -91,6 +91,65 @@ describe("moving parts", () => {
     expect(edits.c5).toEqual({ start: { x: 111.825, y: 110.2 } }); // on the back, where the pad isn't
   });
 
+  describe("what is attached halfway along a track", () => {
+    /** A via on c2 at (120, 105), which is in the middle of nowhere otherwise. */
+    const withVia = () => open((d) => d.vias.push({ ...d.vias[0]!, id: id("d2"), net: "VCC", position: { x: 120, y: 105 } }));
+    const added = (edits: Edit[]) => edits.flatMap((e) => (e.kind === "add_track" ? [[e.after.start.x, e.after.start.y, e.after.end.x, e.after.end.y, e.after.width, e.after.layer, e.after.net]] : []));
+    const changed = (edits: Edit[]) => by(edits.filter((e) => e.kind !== "add_track"));
+
+    it("stays attached to a via: the track gets a corner there", () => {
+      const b = withVia();
+      // The corner of c1 and c2 is moved up by 2.
+      const c = new Carry(b.live, { copper: new Map([[b.at(id("c1")), "end"], [b.at(id("c2")), "start"]]) }, { x: 109.175, y: 105 }, true);
+      c.moveBy(0, -2);
+      expect(changed(c.edits())).toEqual({ c1: { end: { x: 109.175, y: 103 } }, c2: { start: { x: 109.175, y: 103 }, end: { x: 120, y: 105 } } });
+      expect(added(c.edits())).toEqual([[120, 105, 140, 105, 0.25, "F.Cu", "VCC"]]);
+      b.commit(c.edits());
+      expect(b.issues()).toEqual([]);
+    });
+
+    it("follows a via that the track runs through", () => {
+      const b = withVia();
+      const c = new Carry(b.live, { copper: new Map([[b.at(id("d2")), "whole"]]) }, { x: 120, y: 105 }, true);
+      c.moveBy(1, 2);
+      expect(changed(c.edits())).toEqual({ d2: { x: 121, y: 107 }, c2: { end: { x: 121, y: 107 } } });
+      expect(added(c.edits())).toEqual([[121, 107, 140, 105, 0.25, "F.Cu", "VCC"]]);
+      c.moveBy(3, 0); // along the track, which stays as it is then
+      expect(c.edits()).toHaveLength(1);
+    });
+
+    it("follows a part's pad that the track runs through", () => {
+      // c1 goes on through R1.1, 3 mm farther down.
+      const b = open((d) => (d.tracks[0]!.start = { x: 109.175, y: 113 }));
+      const edits = moved(b, [R1], 1, 0);
+      expect(changed(edits)).toEqual({ "01": { x: 111, y: 110 }, c1: { end: { x: 110.175, y: 110 } }, c4: { start: { x: 111.825, y: 110 } } });
+      expect(added(edits)).toEqual([[110.175, 110, 109.175, 105, 0.25, "F.Cu", "VCC"]]);
+    });
+
+    it("stays attached to a track that branches off, or takes it along with a part that has both ends", () => {
+      const branch = (d: PCBDesign, x: number) => d.tracks.push({ ...d.tracks[1]!, id: id("c9"), start: { x, y: 107 }, end: { x: 109.175, y: 107 } });
+      const b = open((d) => branch(d, 105));
+      const edits = moved(b, [R1], 1, 0);
+      expect([changed(edits).c1, changed(edits).c9, added(edits)]).toEqual([{ start: { x: 110.175, y: 110 }, end: { x: 109.175, y: 107 } }, undefined, [[109.175, 107, 109.175, 105, 0.25, "F.Cu", "VCC"]]]);
+
+      // From J1.1 to J1.2, both on VCC here, and from the middle of that to the right.
+      const bridge = open((d) => {
+        d.components[2]!.pads[1]!.net = "VCC";
+        const { 1: c2 } = d.tracks;
+        d.tracks.push({ ...c2!, id: id("c9"), start: { x: 140, y: 115 }, end: { x: 140, y: 117.54 } }, { ...c2!, id: id("ca"), start: { x: 140, y: 116 }, end: { x: 145, y: 116 } });
+      });
+      const parts = changed(moved(bridge, [J1], 0, 2));
+      expect([parts.c9, parts.ca]).toEqual([{ start: { x: 140, y: 117 }, end: { x: 140, y: 119.54 } }, { start: { x: 140, y: 118 } }]);
+    });
+
+    it("comes apart when nothing is meant to follow", () => {
+      const b = withVia();
+      const c = new Carry(b.live, { copper: new Map([[b.at(id("d2")), "whole"]]) }, { x: 120, y: 105 }, false);
+      c.moveBy(1, 2);
+      expect(by(c.edits())).toEqual({ d2: { x: 121, y: 107 } });
+    });
+  });
+
   it("turns and flips a group around one point, and each part with it", () => {
     const b = open();
     const c = b.carry([R1, J1], { x: 120, y: 110 } as Placement);
@@ -166,7 +225,19 @@ describe("sliding a track", () => {
     const branch = (end: { x: number; y: number }, locked = false) => open((d) => d.tracks.push({ ...d.tracks[1]!, id: id("c9"), start: { x: 120, y: 105 }, end, locked }));
     expect(slide(branch({ x: 120, y: 108 }), "c2", 0, -1).edits.c9).toEqual({ start: { x: 120, y: 104 } });
     expect(slide(branch({ x: 123, y: 108 }), "c2", 0, -1).edits.c9).toEqual({ start: { x: 119, y: 104 } }); // at 45 degrees
-    expect(slide(branch({ x: 120, y: 108 }, true), "c2", 0, -1).edits.c9).toBeUndefined();
+  });
+
+  it("leads back to what it runs through, and to a branch that is locked", () => {
+    const via = open((d) => d.vias.push({ ...d.vias[0]!, id: id("d2"), net: "VCC", position: { x: 120, y: 105 } })); // 0.6 wide
+    expect(slide(via, "c2", 0, -1).added).toEqual([[120, 105, 120, 104]]);
+    expect(slide(via, "c2", 0, -0.2).added).toEqual([]); // it still runs through it
+    // c1 is what the via is on now, so c2 can come no farther than there: at y = 107 instead of 110.
+    const below = open((d) => d.vias.push({ ...d.vias[0]!, id: id("d2"), net: "VCC", position: { x: 109.175, y: 107 } }));
+    expect(slide(below, "c2", 0, 20).edits).toMatchObject({ c1: { end: { x: 109.175, y: 107 } }, c2: { start: { x: 109.175, y: 107 }, end: { x: 140, y: 107 } } });
+
+    const locked = open((d) => d.tracks.push({ ...d.tracks[1]!, id: id("c9"), start: { x: 120, y: 105 }, end: { x: 120, y: 108 }, locked: true }));
+    expect(slide(locked, "c2", 0, -1)).toMatchObject({ edits: { c2: { start: { y: 104 } } }, added: [[120, 105, 120, 104]] });
+    expect(slide(locked, "c2", 0, 1).added).toEqual([]); // along the branch, so it is still on it
   });
 
   it("leaves a locked neighbour, an arc and a junction where they are", () => {

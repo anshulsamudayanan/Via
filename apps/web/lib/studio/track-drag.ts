@@ -2,14 +2,15 @@
  * A straight track slid sideways, parallel to itself, with everything that is connected to it staying connected.
  *
  * At a corner the neighbour becomes longer or shorter, so all angles stay what they were. Where the track ends in
- * something that has to stay (a pad, a via, a junction, an arc), it is led back there by a short piece of new track.
+ * something that has to stay (a pad, a via, a junction, an arc), or runs through it, a short piece of new track leads
+ * back there.
  */
 
 import type { Point } from "@via/types";
 
 import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
 
-import { endAt, type Motion, NO_SNAP, trackEdit } from "./carry";
+import { endAt, type Motion, NO_SNAP, pieceOf, tiesOf, trackEdit } from "./carry";
 import { round6 } from "./component-state";
 import type { Edit, TrackNow } from "./edits";
 import { distanceTo } from "./hit-test";
@@ -31,6 +32,13 @@ interface Neighbour {
 }
 /** What the dragged track's own end does. */
 type End = { kind: "free" } | ({ kind: "corner" } & Neighbour) | { kind: "fixed"; pieces: [string, string] };
+/** A pad or via that the dragged track runs through, or another track that ends on it and has to stay. */
+interface Stop {
+  object: number;
+  from: Point;
+  at: number;
+  piece: string;
+}
 
 export class TrackDrag implements Motion {
   shift: Point = { x: 0, y: 0 };
@@ -41,7 +49,8 @@ export class TrackDrag implements Motion {
   private readonly along: Point;
   private readonly normal: Point;
   private readonly ends: readonly [End, End];
-  private readonly branches: readonly Neighbour[];
+  private readonly branches: Neighbour[] = [];
+  private readonly stops: Stop[] = [];
   private readonly least: number;
   private readonly most: number;
   private readonly hold: Point;
@@ -55,7 +64,14 @@ export class TrackDrag implements Motion {
     this.normal = { x: -this.along.y, y: this.along.x };
     this.hold = this.spot(from ? Math.min(Math.max(this.measure(from).along, 0), this.length) : this.length / 2, 0);
     this.ends = [this.endAt("start"), this.endAt("end")];
-    this.branches = this.findBranches();
+    const corners = this.ends.flatMap((e) => (e.kind === "corner" ? [e.track] : []));
+    for (const { object, which, at, along } of tiesOf(live, i)) {
+      if (!which || !this.movable(object)) this.stops.push({ object, from: at, at: along, piece: crypto.randomUUID() });
+      else if (!corners.includes(object)) {
+        const branch = this.neighbour(object, which, along);
+        this.branches.push({ ...branch, slope: branch.slope || 0 });
+      }
+    }
     [this.least, this.most] = [-this.limit(-1), this.limit(1)];
   }
 
@@ -80,7 +96,7 @@ export class TrackDrag implements Motion {
     const { moved, pieces } = this.now();
     return [
       ...[...moved].flatMap(([i, to]) => trackEdit(live, i, to)),
-      ...pieces.map(({ id, start, end }): Edit => ({ kind: "add_track", target: { kind: "track", id, label: track.net.slice(0, 300) }, after: { start, end, width: track.width, layer: track.layer, net: track.net } })),
+      ...pieces.map(({ id, start, end }) => pieceOf(track, start, end, id)),
     ];
   }
 
@@ -143,19 +159,26 @@ export class TrackDrag implements Motion {
     const start = this.spot(first, by);
     // Nothing is left of it when both corners have met.
     moved.set(i, { start, end: last - first < 1e-3 ? start : this.spot(last, by) });
-    for (const b of this.branches) put(b.track, b.which, this.spot(Math.min(Math.max(b.at + by * b.slope, first), last), by));
+    const beside = (at: number) => this.spot(Math.min(Math.max(at, first), last), by);
+    for (const b of this.branches) put(b.track, b.which, beside(b.at + by * b.slope));
+    for (const { object, from, at, piece } of this.stops) {
+      const to = beside(at);
+      if (by && distanceTo(this.live.scene, object, to.x, to.y) > EPS) pieces.push({ id: piece, start: from, end: to });
+    }
     return { moved, pieces };
   }
 
-  /** How far it can be moved to one side (`sign`) until a neighbour or the track itself is used up. */
+  /** How far it can be moved to one side (`sign`) until a neighbour is used up, or would lose what is attached to it, or nothing is left of the track itself. */
   private limit(sign: 1 | -1): number {
-    const { ends, length } = this;
+    const { live, ends, length } = this;
     let limit = Infinity;
-    for (const e of ends) {
-      if (e.kind !== "corner") continue;
-      const far = this.measure(this.live.track(e.track)[e.which === "start" ? "end" : "start"]).aside * sign;
-      if (far > 0) limit = Math.min(limit, far);
-    }
+    const stopAt = (p: Point) => {
+      const far = this.measure(p).aside * sign;
+      if (far > EPS) limit = Math.min(limit, far);
+    };
+    const corners = ends.flatMap((e) => (e.kind === "corner" ? [e] : []));
+    for (const { track, which } of corners) stopAt(live.track(track)[which === "start" ? "end" : "start"]);
+    for (const { track } of [...corners, ...this.branches]) for (const { at } of tiesOf(live, track)) stopAt(at);
     const slope = (e: End) => (e.kind === "corner" ? e.slope : 0);
     const growth = sign * (slope(ends[1]) - slope(ends[0]));
     const fixed = ends.filter((e) => e.kind === "fixed").length;
@@ -204,24 +227,5 @@ export class TrackDrag implements Motion {
       if (corner && !Number.isNaN(corner.slope)) return { kind: "corner", ...corner };
     }
     return { kind: "fixed", pieces: [crypto.randomUUID(), crypto.randomUUID()] };
-  }
-
-  /** Tracks that end somewhere along this one. */
-  private findBranches(): Neighbour[] {
-    const { live: { scene: s, index }, i, length } = this;
-    const found: Neighbour[] = [];
-    const corners = this.ends.flatMap((e) => (e.kind === "corner" ? [e.track] : []));
-    const [minX, minY, maxX, maxY] = s.bounds.subarray(4 * i, 4 * i + 4) as unknown as [number, number, number, number];
-    index.each({ minX, minY, maxX, maxY }, (k) => {
-      if (k === i || s.net[k] !== s.net[i] || s.layers[k] !== s.layers[i] || !this.movable(k) || corners.includes(k)) return;
-      const t = this.live.track(k);
-      for (const which of ["start", "end"] as const) {
-        const { along } = this.measure(t[which]);
-        if (along <= EPS || along >= length - EPS || distanceTo(s, i, t[which].x, t[which].y) > EPS) continue;
-        const branch = this.neighbour(k, which, along);
-        found.push({ ...branch, slope: branch.slope || 0 });
-      }
-    });
-    return found;
   }
 }
