@@ -10,7 +10,8 @@ import copy
 from pathlib import Path
 
 import pytest
-from via_opt import Constraints, Objective, ValidationStatus, optimize
+from via_opt import Constraints, Objective, ValidationStatus, apply, as_edits, optimize
+from via_opt.export import compare
 
 from via_pcb import parse_pcb
 
@@ -42,3 +43,17 @@ def test_failed_candidates_are_never_ranked(path):
     for c in result.candidates:
         if c.validation.status == ValidationStatus.FAILED:
             assert c.score is None or c.score.value is None
+
+
+@pytest.mark.parametrize("path", BOARDS, ids=lambda p: p.name)
+def test_studio_can_take_every_candidate(path):
+    """What Studio does for a proposal gives the board the optimizer measured and checked."""
+    design = load(path)
+    result = optimize(design, OBJECTIVES, Constraints())
+    assert result.candidates
+    for c in result.candidates:
+        mine = apply(design, [e for ch in c.changes for e in as_edits(design, ch)])
+        theirs = apply(design, c.changes)
+        assert mine.outline.bbox == theirs.outline.bbox
+        mine.outline = theirs.outline  # drawn with other lines, to the same shape
+        assert compare(theirs, mine) == [], c.key

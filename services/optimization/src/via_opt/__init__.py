@@ -7,6 +7,7 @@ from via_opt.candidates import Candidate, CandidateStatus, Score, Validation, Va
 from via_opt.changes import EXPORTABLE, Change, ChangeKind, Target, apply, collapse, resolve, without_noops
 from via_opt.comparison import dominates, pareto_front
 from via_opt.constraints import Constraints, Requirement
+from via_opt.edits import as_edits
 from via_opt.engine import OPTIMIZER_VERSION, OptimizationResult, optimize
 from via_opt.lifecycle import lifecycle
 from via_opt.modules import MODULES, ModuleSpec
@@ -34,6 +35,7 @@ __all__ = [
     "Validation",
     "ValidationStatus",
     "apply",
+    "as_edits",
     "collapse",
     "dominates",
     "lifecycle",

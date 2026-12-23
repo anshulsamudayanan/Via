@@ -66,7 +66,7 @@ class ChangeKind(StrEnum):
 EXPORTABLE = set(ChangeKind)
 
 #: Kinds that set part of an object's state, and the kind that can set all of it.
-_STATE_KINDS = {
+STATE_KINDS = {
     ChangeKind.MOVE_COMPONENT: ChangeKind.EDIT_COMPONENT, ChangeKind.ROTATE_COMPONENT: ChangeKind.EDIT_COMPONENT,
     ChangeKind.EDIT_COMPONENT: ChangeKind.EDIT_COMPONENT,
     ChangeKind.SET_TRACK_WIDTH: ChangeKind.EDIT_TRACK, ChangeKind.SET_TRACK_ENDS: ChangeKind.EDIT_TRACK,
@@ -173,7 +173,7 @@ def collapse(changes: list[Change]) -> list[Change]:
         key = (ch.kind.value, "") if ch.kind in _OF_THE_BOARD else (ch.target.kind, ch.target.id)
         old = net.get(key)
         if old is None:
-            net[key] = ch.model_copy(update={"kind": _STATE_KINDS.get(ch.kind, ch.kind)})
+            net[key] = ch.model_copy(update={"kind": STATE_KINDS.get(ch.kind, ch.kind)})
         elif old.kind in _REMOVES:
             raise ValueError(f"{ch.target.name} was deleted earlier and can't be changed")
         elif ch.kind in _REMOVES:
@@ -181,7 +181,7 @@ def collapse(changes: list[Change]) -> list[Change]:
                 del net[key]
             else:
                 net[key] = ch
-        elif ch.kind in _STATE_KINDS or (ch.kind == old.kind and ch.kind not in _ADDS):
+        elif ch.kind in STATE_KINDS or (ch.kind == old.kind and ch.kind not in _ADDS):
             net[key] = old.model_copy(update={"after": _merge(old.after, ch.after)})
         else:
             raise ValueError(f"{ch.target.name} is changed in two ways that can't be combined")
@@ -580,7 +580,7 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
     gone: set[str] = set()
     for ch in changes:
         a, tid = ch.after, ch.target.id
-        if ch.kind in _COMPONENT_KINDS and ch.kind in _STATE_KINDS:
+        if ch.kind in _COMPONENT_KINDS and ch.kind in STATE_KINDS:
             set_state(comps[tid], a, flip)
         elif ch.kind == ChangeKind.ADD_COMPONENT:
             out.components.append(_new_component(bases[a["copy_of"]], ch, flip))
