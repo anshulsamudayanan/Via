@@ -7,10 +7,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query, status
 
-from via_api.deps import DB, Client, CurrentAuth, Storage
-from via_api.errors import error_responses
+from via_api.deps import DB, Client, CurrentAuth, Limiter, Queue, Storage
+from via_api.errors import APIError, error_responses
+from via_api.jobs import import_job_id
+from via_api.models import DesignRevision
 from via_api.models.base import utcnow
-from via_api.models.enums import ProjectRole
+from via_api.models.enums import AnalysisStatus, ProjectRole, RevisionStatus
+from via_api.parsing.importer import import_run, mark_failed
+from via_api.ratelimit import UPLOADS_PER_USER
 from via_api.schemas.common import DEFAULT_LIMIT, MAX_LIMIT, Page
 from via_api.schemas.pcb import (
     DesignDetail,
@@ -104,4 +108,34 @@ def delete_design(design_id: uuid.UUID, db: DB, storage: Storage, client: Client
 def get_revision(revision_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> RevisionOut:
     """One revision: processing status, parse warnings, object counts, or the failure reason."""
     revision, _ = svc.get_revision(db, ctx.user.id, revision_id)
+    return svc.revision_out(db, revision)
+
+
+@router.post("/revisions/{revision_id}/reimport", response_model=RevisionOut, status_code=status.HTTP_202_ACCEPTED,
+             responses=error_responses(401, 403, 404, 409, 429, 503))  # fmt: skip
+def reimport_revision(revision_id: uuid.UUID, db: DB, ctx: CurrentAuth, limiter: Limiter, queue: Queue) -> RevisionOut:
+    """Read the stored file of an `outdated` revision again with the current parser (background job).
+
+    The board, its number and the ids of its objects stay the same; what older versions of VIA didn't read is added.
+    Poll `GET /revisions/{id}` until `status` is `ready`. If it is still `outdated` then, reading failed and the
+    revision is as before. Does nothing for a revision that isn't outdated, or is being read already."""
+    _, design = svc.get_revision(db, ctx.user.id, revision_id)
+    _, project, _ = svc.get_design(db, ctx.user.id, design.id, ProjectRole.EDITOR, action="update this design")
+    access.ensure_active(project)
+    revision = db.get_one(DesignRevision, revision_id, with_for_update=True, populate_existing=True)
+    if not svc.revision_out(db, revision).outdated:
+        return svc.revision_out(db, revision)
+    limiter.hit(UPLOADS_PER_USER, str(ctx.user.id))
+    run = import_run(db, revision)
+    revision.status = RevisionStatus.PENDING
+    run.status, run.attempt, run.heartbeat_at = AnalysisStatus.QUEUED, 1, None
+    run.job_id = import_job_id(revision_id, 1)
+    db.commit()
+    try:
+        queue.enqueue_import(revision_id)
+    except Exception as exc:
+        mark_failed(db, revision, "queue_unavailable", "Processing couldn't be started.")
+        db.commit()
+        raise APIError(503, "queue_unavailable", "Processing couldn't be started. Please try again shortly.") from exc
+    db.refresh(revision)
     return svc.revision_out(db, revision)

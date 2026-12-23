@@ -24,7 +24,7 @@ from via_api.models.enums import AnalysisKind, AnalysisStatus, ConsentScope, Pro
 from via_api.services import access, activity, consent
 from via_api.services import designs as design_svc
 from via_api.services.activity import ClientInfo
-from via_api.services.analysis import _load_design, _needs_reimport, fail_run, resolve_profile
+from via_api.services.analysis import REIMPORT_FAILED, ReimportError, current_design, fail_run, resolve_profile
 from via_api.services.auth import AuthContext
 from via_api.storage import ObjectNotFoundError, StorageBackend, StorageError
 
@@ -118,11 +118,11 @@ def process(
         db.commit()
         return run
     try:
-        design = _load_design(db, storage, revision)
-        if _needs_reimport(design):
-            reimport(revision.id)
-            db.refresh(revision)
-            design = _load_design(db, storage, revision)
+        design = current_design(db, storage, revision, reimport)
+    except ReimportError:
+        fail_run(db, run, *REIMPORT_FAILED)
+        db.commit()
+        return run
     except (ObjectNotFoundError, StorageError, OSError, ValueError):
         fail_run(db, run, "design_unavailable", "The parsed design couldn't be loaded. Try re-uploading it.")
         db.commit()

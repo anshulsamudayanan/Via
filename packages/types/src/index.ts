@@ -228,6 +228,8 @@ export interface Revision {
   source_sha256: string;
   parser_version: string | null;
   schema_version: string | null;
+  /** An older version of VIA read this file, so what is read by now is missing (`revisions.reimport`). */
+  outdated: boolean;
   imported_at: string | null;
   error_code: string | null;
   error_message: string | null;

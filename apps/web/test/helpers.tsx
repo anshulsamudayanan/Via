@@ -33,7 +33,7 @@ export function project(overrides: Partial<Project> = {}): Project {
 export function revision(overrides: Partial<Revision> = {}): Revision {
   return {
     id: "r1", design_id: "d1", project_id: "p1", revision_number: 1, status: "ready", source_format: "kicad",
-    source_sha256: "a".repeat(64), parser_version: "0.1.0", schema_version: "1.0.0", imported_at: "2026-11-21T10:00:00Z",
+    source_sha256: "a".repeat(64), parser_version: "0.1.0", schema_version: "1.3.0", outdated: false, imported_at: "2026-11-21T10:00:00Z",
     error_code: null, error_message: null, warnings: [],
     object_counts: { component_count: 4, net_count: 3, layer_count: 18, copper_layer_count: 2 },
     created_by: { id: "u1", display_name: "Ada Lovelace" }, created_at: "2026-11-21T10:00:00Z",

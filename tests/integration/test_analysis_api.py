@@ -13,9 +13,10 @@ from sqlalchemy import select
 
 from tests.integration.conftest import register
 from via_api import jobs
-from via_api.models import AnalysisRun, DesignFile, PCBGeometry
+from via_api.models import AnalysisRun, DesignFile, DesignRevision, PCBGeometry
 from via_api.models.base import utcnow
 from via_api.models.enums import AnalysisStatus
+from via_api.parsing.importer import source_file
 from via_api.storage import LocalStorage
 
 REF = (Path(__file__).resolve().parents[1] / "engineering" / "fixtures" / "via_reference_v8.kicad_pcb").read_text()
@@ -256,6 +257,13 @@ def test_designs_parsed_with_an_older_schema_are_reimported(client, broken, db, 
     assert run["status"] == "succeeded" and run["design_schema_version"] == "1.3.0"
     restored = json.loads(gzip.decompress(storage.get(file.storage_key)))
     assert restored["schema_version"] == "1.3.0"
+
+    # When the file can't be read again, the analysis says so, and the board stays as it was.
+    storage.put(file.storage_key, gzip.compress(json.dumps(doc).encode()), content_type="application/gzip")
+    storage.delete(source_file(db, db.get(DesignRevision, uuid.UUID(revision["id"]))).storage_key)
+    run = client.get(f"/api/v1/analysis-runs/{start(client, design['id']).json()['id']}").json()
+    assert (run["status"], run["error_code"]) == ("failed", "reimport_failed")
+    assert client.get(f"/api/v1/pcb/{design['id']}").status_code == 200
 
 
 def test_compare_rejects_runs_of_other_designs(client, broken):

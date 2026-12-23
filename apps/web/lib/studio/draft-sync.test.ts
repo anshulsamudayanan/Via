@@ -258,3 +258,54 @@ describe("saving", () => {
     expect(savedAs).toHaveBeenCalledWith("r2");
   });
 });
+
+describe("filling the zones", () => {
+  const E1 = "a1f0b6a4-0000-4000-8000-0000000000e1";
+  const triangle = { layer: "B.Cu", path: [1_020_000, 1_020_000, 180_000, 0, 0, 180_000], stroke: 0 };
+  const done = { status: "done" as const, kicad_version: "9.0.6", rules: "defaults" as const, ids: [E1], copper: [[triangle]] };
+  const corners = () => c.live.scene.pours.map((p) => [...p.corners]);
+  let notices: string[];
+  beforeEach(() => {
+    notices = [];
+    c.editor.onNotice((m) => void notices.push(m));
+  });
+
+  it("has KiCad fill what is on the screen, as one step that can be undone", async () => {
+    server.fills = [{ status: "running" }, done];
+    const before = corners();
+    to(111);
+    void sync.fill();
+    expect(sync.state.filling).toBe(true);
+    void sync.fill(); // once is enough
+    await pass(400);
+    expect([labels(), server.filledVersions, c.live.filling.by]).toEqual([["Move R1"], [server.version], null]);
+    await pass(700);
+    expect([sync.state.filling, corners(), c.live.filling]).toEqual([false, [[102, 102, 120, 102, 120, 120, 102, 102]], { by: { kicad_version: "9.0.6", rules: "defaults" }, outdated: false }]);
+    await pass(600);
+    expect(labels()).toEqual(["Move R1", "Fill zones"]);
+    expect(server.transactions[1]!.changes).toEqual([{ kind: "fill_zones", target: { kind: "zones", id: "zones" }, after: {} }]);
+    to(112);
+    expect(c.live.filling.outdated).toBe(true); // R1 has copper
+    c.editor.undo();
+    c.editor.undo();
+    expect([corners(), c.live.filling.by]).toEqual([before, null]);
+    expect(notices).toEqual([]);
+  });
+
+  it("changes nothing when it doesn't work out", async () => {
+    server.fills = [{ status: "failed", message: "KiCad is busy." }, done, done];
+    void sync.fill();
+    await pass(400);
+    void sync.fill();
+    to(111); // the board isn't what KiCad has filled any more
+    await pass(400);
+    expect([notices, sync.state.filling, c.live.filling.by]).toEqual([["KiCad is busy.", expect.stringContaining("was changed while KiCad")], false, null]);
+    // Saving fills the zones too.
+    server.statuses = [{ status: "applied", result_revision_id: "r2" }];
+    await pass(600);
+    void sync.fill();
+    void sync.save();
+    await pass(1000);
+    expect([savedAs.mock.calls, labels(), notices.length, sync.state.filling]).toEqual([[["r2"]], ["Move R1"], 2, false]);
+  });
+});

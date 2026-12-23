@@ -458,10 +458,15 @@ export class StudioController {
     this.viewListeners.forEach((l) => l());
   }
 
+  /** The board as large as its outline, or everything on it when it has none. */
+  private get extent(): Bounds {
+    return this.live.outline.bounds ?? this.board.model.bounds;
+  }
+
   fit = (): void => {
     const { width, height } = this.size;
     if (!width || !height) return;
-    const vp = fitViewport(this.board.model.bounds, width, height);
+    const vp = fitViewport(this.extent, width, height);
     this.fitScale = vp.scale;
     this.setViewport(vp);
     this.fitted = true;
@@ -470,13 +475,13 @@ export class StudioController {
   /** Shows everything, including what lies outside the board outline. */
   fitAll = (): void => {
     const { width, height } = this.size;
-    if (width && height) this.setViewport(fitViewport(this.index.extent ?? this.board.model.bounds, width, height));
+    if (width && height) this.setViewport(fitViewport(this.index.extent ?? this.extent, width, height));
   };
 
   /** Far enough out to see everything with room around it. */
   private get minScale(): number {
     const { width, height } = this.size;
-    return Math.min(this.fitScale / 5, fitViewport(this.index.extent ?? this.board.model.bounds, width, height).scale / 2);
+    return Math.min(this.fitScale / 5, fitViewport(this.index.extent ?? this.extent, width, height).scale / 2);
   }
 
   zoom(direction: 1 | -1): void {

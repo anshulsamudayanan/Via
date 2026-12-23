@@ -28,8 +28,8 @@ export function circleThrough(a: Vec, b: Vec, c: Vec): { cx: number; cy: number;
 /** How far the straight pieces of an arc may stray from it, in mm. As in via_pcb/analysis/shapes.py. */
 const ARC_TOLERANCE = 0.002;
 
-/** Polyline through an arc defined by start, mid and end points (flat [x0, y0, x1, y1, ...]). */
-export function arcPolyline(start: Vec, mid: Vec, end: Vec): number[] {
+/** Polyline through an arc defined by start, mid and end points (flat [x0, y0, x1, y1, ...]). `step`: at most this angle from one to the next. */
+export function arcPolyline(start: Vec, mid: Vec, end: Vec, step?: number): number[] {
   const circ = circleThrough(start, mid, end);
   if (!circ) return [start[0], start[1], end[0], end[1]];
   const { cx, cy, r } = circ;
@@ -39,7 +39,7 @@ export function arcPolyline(start: Vec, mid: Vec, end: Vec): number[] {
   const ccw = (from: number, to: number) => (((to - from) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
   let sweep = ccw(a0, a1);
   if (ccw(a0, am) > sweep) sweep -= 2 * Math.PI;
-  const step = Math.min(Math.max(2 * Math.acos(Math.max(1 - ARC_TOLERANCE / r, -1)), Math.PI / 360), Math.PI / 18); // 0.5 to 10 degrees
+  step ??= Math.min(Math.max(2 * Math.acos(Math.max(1 - ARC_TOLERANCE / r, -1)), Math.PI / 360), Math.PI / 18); // 0.5 to 10 degrees
   const steps = Math.max(2, Math.ceil(Math.abs(sweep) / step));
   const out: number[] = [];
   for (let i = 0; i <= steps; i++) {

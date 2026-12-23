@@ -198,15 +198,24 @@ describe("pcb.upload", () => {
     await client.drafts.discard("d1", "r1");
     await client.drafts.save("d1", { revision_id: "r1", version: "v1" });
     await client.changes.status("cs1");
+    fetch.mockResolvedValueOnce(new Response(null, { status: 202 }));
+    expect(await client.drafts.fill("d1", { revision_id: "r1", version: "v1" })).toBeUndefined();
+    await client.drafts.filled("d1", "r1", "v1");
+    await client.drafts.filled("d1", "r1", null);
+    await client.revisions.reimport("r1");
     expect(fetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).method, (init as RequestInit).body ?? null])).toEqual([
       ["/api/v1/designs/d%201/draft?revision_id=r1", "GET", null],
       ["/api/v1/designs/d1/draft", "PATCH", JSON.stringify(update)],
       ["/api/v1/designs/d1/draft?revision_id=r1", "DELETE", null],
       ["/api/v1/designs/d1/draft/save", "POST", JSON.stringify({ revision_id: "r1", version: "v1" })],
       ["/api/v1/change-sets/cs1?include_changes=false", "GET", null],
+      ["/api/v1/designs/d1/draft/fill", "POST", JSON.stringify({ revision_id: "r1", version: "v1" })],
+      ["/api/v1/designs/d1/draft/fill?revision_id=r1&version=v1", "GET", null],
+      ["/api/v1/designs/d1/draft/fill?revision_id=r1", "GET", null],
+      ["/api/v1/revisions/r1/reimport", "POST", null],
     ]);
     // An edit made just before the page is left still gets through, unless it is more than browsers allow.
     await client.drafts.update("d1", { ...update, append: Array(200).fill(update.append[0]) });
-    expect(fetch.mock.calls.map(([, init]) => Boolean((init as RequestInit).keepalive))).toEqual([false, true, false, false, false, false]);
+    expect(fetch.mock.calls.map(([, init]) => Boolean((init as RequestInit).keepalive))).toEqual([false, true, ...Array(8).fill(false)]);
   });
 });

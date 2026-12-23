@@ -47,7 +47,7 @@ export function useBoard<T>(work: (controller: StudioController) => T, version?:
   return useMemo(() => work(controller), [controller, now]);
 }
 
-const NOTHING_TO_STORE: SyncState = { store: "stored", problem: null, saving: false, failure: null };
+const NOTHING_TO_STORE: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
 const never = () => () => undefined;
 const nothing = () => NOTHING_TO_STORE;
 

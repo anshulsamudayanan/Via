@@ -30,6 +30,7 @@ from via_api.models.enums import (
     RevisionStatus,
     UploadOutcome,
 )
+from via_api.parsing.importer import is_outdated
 from via_api.schemas.pcb import (
     DesignAnalysisBrief,
     DesignDetail,
@@ -145,6 +146,7 @@ def revision_out(db: Session, revision: DesignRevision) -> RevisionOut:
         source_sha256=revision.source_sha256,
         parser_version=revision.parser_version,
         schema_version=revision.schema_version,
+        outdated=revision.status == RevisionStatus.READY and is_outdated(revision.schema_version),
         imported_at=revision.imported_at,
         error_code=revision.error_code,
         error_message=revision.error_message,

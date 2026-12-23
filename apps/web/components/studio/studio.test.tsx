@@ -55,7 +55,7 @@ describe("Studio", () => {
     expect(value("Size")).toBe("50.00 × 30.00 mm");
     expect(value("Pads")).toBe("7");
     expect(screen.getByRole("list", { name: "Components" }).querySelectorAll("li")).toHaveLength(4);
-    expect(screen.getByRole("list", { name: "Messages" }).textContent).toContain("Text on the board isn't parsed");
+    expect(screen.getByRole("list", { name: "Messages" }).textContent).toContain("Texts are drawn in a plain typeface");
   });
 
   it("shows a component's properties, and its pads' nets", async () => {
@@ -214,6 +214,54 @@ describe("Studio", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("Storage is down");
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(screen.getByRole("application")).toBeTruthy());
+  });
+});
+
+describe("a board that an older version of VIA has read", () => {
+  const outdated = design({ current_revision: revision({ outdated: true }), revisions: [revision({ outdated: true })] });
+  const normalizedNow = vi.fn();
+  const old = (revisions: Record<string, unknown>, role = "owner") => client({
+    projects: { get: vi.fn().mockResolvedValue(project({ my_role: role as "owner" })) },
+    designs: { get: vi.fn().mockResolvedValue(outdated) },
+    drafts: { ...new DraftServer().drafts },
+    pcb: { normalized: normalizedNow },
+    revisions,
+  });
+  beforeEach(() => {
+    navigation.search = new URLSearchParams();
+    normalizedNow.mockReset().mockResolvedValue(normalized);
+  });
+
+  it("is read again before it opens for editing", async () => {
+    const get = vi.fn().mockImplementation(async () => {
+      expect(normalizedNow).not.toHaveBeenCalled();
+      return revision();
+    });
+    const reimport = vi.fn().mockResolvedValue(revision({ status: "pending" }));
+    renderWith(<Studio />, old({ get, reimport }));
+    await screen.findByRole("application", undefined, { timeout: 5000 });
+    expect([reimport.mock.calls, get.mock.calls.length]).toEqual([[["r1"]], 1]);
+    expect(screen.queryByRole("button", { name: /^View only/ })).toBeNull();
+  }, 10_000);
+
+  it("opens as it is when that doesn't work, or for people who can't edit it", async () => {
+    // As VIA stored it before drawings had ids.
+    normalizedNow.mockResolvedValue({ ...normalized, graphics: normalized.graphics.map((g) => ({ ...g, id: undefined })) });
+    const reimport = vi.fn().mockRejectedValue(new ApiError(503, "queue_unavailable", "Processing couldn't be started."));
+    const failed = renderWith(<Studio />, old({ reimport }));
+    expect(await screen.findByRole("button", { name: "View only. An older version of VIA has read this file, and reading it again didn't work. Upload the board again to edit it." })).toBeTruthy();
+    failed.unmount();
+    await open(old({ reimport }, "viewer"));
+    expect(reimport).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits while somebody else has it read again", async () => {
+    const busy = design({ current_revision: revision({ status: "processing" }), revisions: [revision({ status: "processing" })] });
+    const c = old({});
+    c.designs.get = vi.fn().mockResolvedValueOnce(busy).mockResolvedValue(design());
+    renderWith(<Studio />, c);
+    expect(await screen.findByText("VIA is reading the board")).toBeTruthy();
+    expect(await screen.findByRole("application", undefined, { timeout: 3000 })).toBeTruthy();
   });
 });
 

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from tests.integration.conftest import register
-from via_api.models import ActivityLog, DesignFile, PCBComponent, UploadRecord
+from via_api.models import ActivityLog, DesignFile, DesignRevision, PCBComponent, UploadRecord
+from via_api.parsing.importer import source_file
+from via_api.storage import LocalStorage
 from via_pcb import ENGINE_VERSION, SCHEMA_VERSION, PCBDesign
 
 FIXTURES = Path(__file__).resolve().parents[1] / "engineering" / "fixtures"
@@ -307,3 +310,50 @@ def test_oversized_requests_are_refused_before_reading_the_body(settings, db):
     # Rejected by the middleware: no auth lookup, no body parsing, no upload record.
     assert resp.status_code == 413
     assert db.scalar(select(UploadRecord)) is None
+
+
+def test_a_revision_from_an_older_parser_is_read_again(client, project, db, settings, job_queue):
+    """Studio asks for it: what older versions didn't read is missing from their design."""
+    body = upload(client, project["id"]).json()
+    design_id, revision_id = body["design"]["id"], body["revision"]["id"]
+    again = f"/api/v1/revisions/{revision_id}/reimport"
+
+    def outdated() -> bool:
+        return client.get(f"/api/v1/revisions/{revision_id}").json()["outdated"]
+
+    assert not outdated()
+    assert client.post(again).status_code == 202 and job_queue.enqueued == [uuid.UUID(revision_id)]  # nothing to do
+
+    def as_before_1_3() -> None:
+        revision = db.get(DesignRevision, uuid.UUID(revision_id))
+        revision.schema_version = "1.2.0"
+        db.commit()
+
+    as_before_1_3()
+    ids = [c["id"] for c in client.get(f"/api/v1/pcb/{design_id}/normalized").json()["components"]]
+    events = db.scalar(select(func.count()).select_from(ActivityLog))
+    assert outdated()
+    job_queue.run = False
+    assert client.post(again).json()["status"] == "pending"
+    assert client.post(again).json()["status"] == "pending"  # the second tab waits for the same job
+    assert job_queue.enqueued == [uuid.UUID(revision_id)] * 2
+    job_queue.run = True
+    job_queue.enqueue_import(uuid.UUID(revision_id))
+    revision = client.get(f"/api/v1/revisions/{revision_id}").json()
+    assert (revision["status"], revision["schema_version"], revision["outdated"]) == ("ready", SCHEMA_VERSION, False)
+    assert ids == [c["id"] for c in client.get(f"/api/v1/pcb/{design_id}/normalized").json()["components"]]
+    assert db.scalar(select(func.count()).select_from(ActivityLog)) == events  # nobody has done anything
+
+    # Whatever goes wrong, the board that was there stays.
+    as_before_1_3()
+    job_queue.fail = True
+    assert client.post(again).status_code == 503 and outdated()
+    job_queue.fail = False
+    source = source_file(db, db.get(DesignRevision, uuid.UUID(revision_id)))
+    LocalStorage(settings.local_storage_path).delete(source.storage_key)
+    assert client.post(again).json()["status"] == "ready" and outdated()
+    assert client.get(f"/api/v1/pcb/{design_id}/normalized").status_code == 200
+
+    # It needs the right to edit, and a project that isn't archived.
+    client.post(f"/api/v1/projects/{project['id']}/archive")
+    assert client.post(again).json()["error"]["code"] == "project_archived"

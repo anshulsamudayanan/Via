@@ -809,7 +809,7 @@ describe("board messages", () => {
     d.components[0]!.pads[0]!.shape = "custom";
     d.constraints.rules_source = "project_file";
     const m = boardMessages(studioBoard(d));
-    expect(m.map((x) => x.about)).toEqual(["unknown_token", "Outline", "Identity", "Pads", "Text"]);
+    expect(m.map((x) => x.about)).toEqual(["Unknown token", "Outline", "Identity", "Pads", "Text"]);
     expect(m[3]!.text).toMatch(/^1 custom.* is drawn/);
   });
 

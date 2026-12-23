@@ -13,7 +13,7 @@ from via_api.errors import APIError, error_responses
 from via_api.models import DesignFile, PCBComponent, PCBGeometry, PCBLayer, PCBNet
 from via_api.models.enums import DesignFileKind, ProjectRole
 from via_api.parsing.importer import mark_failed
-from via_api.ratelimit import Limit
+from via_api.ratelimit import UPLOADS_PER_USER
 from via_api.schemas.common import DEFAULT_LIMIT, MAX_LIMIT, Page
 from via_api.schemas.pcb import (
     BoardSummary,
@@ -33,7 +33,6 @@ from via_api.storage import ObjectNotFoundError, StorageError
 
 router = APIRouter(prefix="/pcb", tags=["pcb"])
 
-UPLOADS_PER_USER = Limit("upload-user", 60, 3600)
 IMPORT_PATH = "/api/v1/pcb/import"
 
 

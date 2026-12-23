@@ -58,17 +58,29 @@ def import_run(db: Session, revision: DesignRevision) -> AnalysisRun:
     return run
 
 
+def is_outdated(schema_version: str | None) -> bool:
+    """Whether an older version of the engine read this design, so that what it reads by now is missing."""
+
+    def minor(version: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in version.split(".")[:2])
+
+    return minor(schema_version or "0.0") < minor(SCHEMA_VERSION)
+
+
 def mark_failed(db: Session, revision: DesignRevision, code: str, message: str) -> None:
-    now = utcnow()
-    revision.status = RevisionStatus.FAILED
-    revision.error_code = code
-    revision.error_message = message
-    revision.imported_at = None
     run = import_run(db, revision)
     run.status = AnalysisStatus.FAILED
     run.error_code = code
     run.error_message = message
-    run.finished_at = now
+    run.finished_at = utcnow()
+    if revision.imported_at is not None:
+        # It was only being read again. The board stays as it was read before.
+        logger.warning("Reading revision %s again failed: %s", revision.id, code)
+        revision.status = RevisionStatus.READY
+        return
+    revision.status = RevisionStatus.FAILED
+    revision.error_code = code
+    revision.error_message = message
     activity.record(
         db,
         DESIGN_PARSE_FAILED,
@@ -267,20 +279,22 @@ def process_revision(
         current = db.get(DesignRevision, parent.current_revision_id) if parent.current_revision_id else None
         if current is None or (first_import and current.revision_number <= revision.revision_number):
             parent.current_revision_id = revision.id
-        parent.updated_at = now
-    activity.record(
-        db,
-        DESIGN_PARSED,
-        actor_id=revision.created_by_id,
-        project_id=revision.project_id,
-        target_type="revision",
-        target_id=revision.id,
-        details={
-            "revision": revision.revision_number,
-            "components": design.stats.component_count,
-            "nets": design.stats.net_count,
-            "warnings": len(design.warnings),
-        },
-    )
+        if first_import:
+            parent.updated_at = now
+    if first_import:
+        activity.record(
+            db,
+            DESIGN_PARSED,
+            actor_id=revision.created_by_id,
+            project_id=revision.project_id,
+            target_type="revision",
+            target_id=revision.id,
+            details={
+                "revision": revision.revision_number,
+                "components": design.stats.component_count,
+                "nets": design.stats.net_count,
+                "warnings": len(design.warnings),
+            },
+        )
     db.commit()
     return revision

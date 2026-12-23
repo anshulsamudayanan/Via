@@ -349,6 +349,8 @@ export function createViaClient(options: ClientOptions = {}) {
     },
     revisions: {
       get: (id: string, signal?: AbortSignal) => request<Revision>(`/api/v1/revisions/${enc(id)}`, { signal }),
+      /** Reads the file of an `outdated` revision again; follow it with `get` until it is ready. */
+      reimport: (id: string) => request<Revision>(`/api/v1/revisions/${enc(id)}/reimport`, { method: "POST" }),
     },
     files: {
       list: (projectId: string) => request<ProjectFile[]>(`/api/v1/files${q({ project_id: projectId })}`),

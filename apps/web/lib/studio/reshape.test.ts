@@ -126,7 +126,8 @@ describe("the board outline", () => {
     expect(last()).toEqual({ a1: { points: [[100, 100], [120, 100]] }, add_graphic: { shape: "line", points: [[120, 100], [150, 100]], width: 0.05, layer: "Edge.Cuts" } });
     select("a1");
     drag([120, 100], [120, 95]); // the new corner: both lines go there
-    expect(Object.values(last())).toEqual([{ points: [[100, 100], [120, 95]] }, { points: [[120, 95], [150, 100]] }]);
+    const { a1, ...added } = last();
+    expect([a1, ...Object.values(added)]).toEqual([{ points: [[100, 100], [120, 95]] }, { points: [[120, 95], [150, 100]] }]);
     const corner = c.editor.handles.find((h) => h.at.x === 120)!.grip as Exclude<typeof grip, string>;
     c.editor.withoutCorner(at("a1"), corner)!();
     expect(last()).toEqual({ a1: { points: [[100, 100], [150, 100]] }, remove_graphic: {} });

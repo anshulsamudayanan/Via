@@ -1,5 +1,5 @@
 import { ApiError } from "@via/api-client";
-import type { DesignDraft, DraftUpdate } from "@via/types";
+import type { DesignDraft, DraftFill, DraftUpdate } from "@via/types";
 import { vi } from "vitest";
 
 const down = new ApiError(0, "network_error", "Could not reach the VIA API.");
@@ -19,6 +19,9 @@ export class DraftServer {
   /** Whether nobody has made a newer revision. */
   current = true;
   saved = vi.fn();
+  /** What KiCad says to the next requests for the copper of the zones. */
+  fills: DraftFill[] = [];
+  filledVersions: (string | null)[] = [];
   discarded = 0;
 
   readonly drafts = {
@@ -51,6 +54,12 @@ export class DraftServer {
       if (this.version === null || body.version !== this.version) throw conflict;
       return { id: "cs1" };
     },
+    fill: async (_design: string, body: { version: string | null }) => {
+      if (body.version !== this.version) throw conflict;
+      this.filledVersions.push(body.version);
+    },
+    filled: async (_design: string, _revision: string, version: string | null): Promise<DraftFill> =>
+      this.filledVersions.includes(version) ? (this.fills.shift() ?? { status: "running" }) : { status: "failed", message: "Filling stopped unexpectedly. Please try again." },
   };
   readonly changes = { status: async () => this.statuses.shift() ?? { status: "applying" } };
 }

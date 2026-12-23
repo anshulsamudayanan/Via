@@ -90,6 +90,10 @@ function drawings({ model }: Pick<LiveBoard, "model">) {
   ]);
 }
 
+/** The outline as the engine describes it. */
+const outline = ({ outline: { closed, area, bounds: b } }: LiveBoard): Pick<PCBDesign["outline"], "closed" | "area" | "bbox"> => ({ closed, area, bbox: b && { min_x: b.minX, min_y: b.minY, max_x: b.maxX, max_y: b.maxY } });
+const outlineOf = ({ outline: { closed, area, bbox } }: Objects) => ({ closed, area, bbox });
+
 const empty: PCBDesign = { ...(fixture as unknown as PCBDesign), tracks: [], vias: [], zones: [], graphics: [], texts: [], outline: { graphics: [], closed: false, bbox: null, area: null } };
 const boards = [...ownBoards, ...realBoards];
 const named = boards.length ? boards.map((b) => [path.basename(b), b] as const) : [["(no engine)", ""] as const];
@@ -112,6 +116,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit a part the same way"
     expect(sceneDifferences(live.scene, fresh.scene)).toEqual([]);
     expect(differences(live.model.layers.map((l) => l.parts), fresh.model.layers.map((l) => l.parts)).slice(0, 5)).toEqual([]);
     expect(differences(live.model.holes, fresh.model.holes).slice(0, 5)).toEqual([]);
+    expect(differences(outline(live), outlineOf(after))).toEqual([]);
 
     // And back: undone, nothing is left of it.
     live.update(history.set(history.transactions, 0), history);
@@ -145,6 +150,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit zones, drawings, tex
     expect(differences(live.model.layers.map((l) => l.parts), fresh.model.layers.map((l) => l.parts)).slice(0, 5)).toEqual([]);
     expect(strokes(live)).toEqual(strokes(fresh));
     expect(live.layers).toEqual(after.layers);
+    expect(differences(outline(live), outlineOf(after))).toEqual([]);
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(fresh)));
 
     const layer = new Map([...before.graphics, ...before.outline.graphics, ...(before.texts ?? [])].map((o) => [o.id, o.layer]));
@@ -155,6 +161,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit zones, drawings, tex
     expect(drawings(live)).toEqual(drawings(was));
     expect(differences(live.model.layers.map((l) => l.parts), was.model.layers.map((l) => l.parts)).slice(0, 5)).toEqual([]);
     expect(live.layers).toEqual(before.layers);
+    expect(differences(outline(live), outlineOf(before))).toEqual([]);
     expect(live.filling).toEqual({ by: null, outdated: false });
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(was)));
   }, 60_000);
@@ -189,8 +196,9 @@ describe.skipIf(!boards.length)("the engine takes what Studio makes of zones, dr
     }
     const changes = mergeEdits(history.transactions.flatMap((t) => t.changes));
     expect(new Set(changes.map((e) => e.kind))).toEqual(new Set(own.flatMap((i) => [`add_${KIND_NAMES[s.kind[i]!]}`, `edit_${KIND_NAMES[s.kind[i]!]}`])));
-    const { fresh } = edited(file, changes);
+    const { fresh, after } = edited(file, changes);
     expect(sceneDifferences(live.scene, fresh.scene)).toEqual([]);
+    expect(differences(outline(live), outlineOf(after))).toEqual([]);
     expect(drawings(live)).toEqual(drawings(fresh));
   }, 60_000);
 });

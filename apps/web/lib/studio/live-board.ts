@@ -19,12 +19,13 @@ import {
 } from "@/lib/pcb/render-model";
 
 import {
-  abilities, type Abilities, asGraphic, type GraphicFacts, type GraphicNow, keepsFill, layerWith, movesCopper, newGraphic, newText, newZone, setGraphic, type TextFacts, type TextNow,
+  abilities, type Abilities, asGraphic, type Corner, EDGE, type GraphicFacts, type GraphicNow, keepsFill, layerWith, movesCopper, newGraphic, newText, newZone, setGraphic, type TextFacts, type TextNow,
   withCopperLayers, type ZoneFacts, type ZoneNow,
 } from "./board-objects";
 import { applyState, copperStack, type LayerFlip, layerFlip, newComponent } from "./component-state";
 import { Copper } from "./copper";
 import { type Edit, type EditHistory, STACKUP, type TrackNow, type ViaNow } from "./edits";
+import { boardOutline, type Outline } from "./outline";
 import { exists, groupByNet, KIND, KIND_NAMES, type Pour, type Scene, SceneWriter, SHAPE } from "./scene";
 import { boundsOf } from "./shapes";
 import { SpatialIndex } from "./spatial-index";
@@ -88,6 +89,7 @@ export class LiveBoard {
   private savedCopper: Copper | null = null;
   private grid: SpatialIndex | null = null;
   private savedGrid: SpatialIndex | null = null;
+  private edges: Outline | null = null;
   private drawn: RenderModel;
   /** Layers whose drawings have to be collected again before the next frame: those of components, tracks, or the board itself. */
   private readonly stale = { parts: new Set<string>(), tracks: new Set<string>(), own: new Set<string>(), vias: false, holes: false };
@@ -238,6 +240,14 @@ export class LiveBoard {
     return (this.grid ??= new SpatialIndex(this.scene));
   }
 
+  /** What the drawings on Edge.Cuts make, those of footprints included. */
+  get outline(): Outline {
+    return (this.edges ??= boardOutline([
+      ...this.own.graphic.flatMap((g) => (g?.layer === EDGE ? { kind: g.shape, points: g.points } : [])),
+      ...this.components().flatMap((c) => c.source.graphics.flatMap((g) => (g.layer === EDGE ? { kind: g.kind, points: g.points.map((p): Corner => [p.x, p.y]) } : []))),
+    ]));
+  }
+
   get model(): RenderModel {
     const { stale } = this;
     if (stale.parts.size || stale.tracks.size || stale.own.size || stale.vias || stale.holes) this.redraw();
@@ -322,7 +332,7 @@ export class LiveBoard {
     }
     this.pour(history);
     Object.assign(scene, groupByNet(scene.net, scene.nets.length));
-    this.grid = null;
+    this.grid = this.edges = null;
   }
 
   /** The layer table after the edits in effect. */

@@ -35,12 +35,13 @@ from via_api.models import (
 )
 from via_api.models.base import utcnow
 from via_api.models.enums import AnalysisKind, AnalysisStatus, FindingStatus, ProjectRole, RevisionStatus
+from via_api.parsing.importer import is_outdated
 from via_api.services import access, activity
 from via_api.services import designs as design_svc
 from via_api.services.activity import ClientInfo
 from via_api.services.auth import AuthContext
 from via_api.storage import ObjectNotFoundError, StorageBackend, StorageError
-from via_pcb import SCHEMA_VERSION, PCBDesign
+from via_pcb import PCBDesign
 from via_pcb.analysis import ANALYSIS_VERSION, AnalysisResult, default_engine, default_registry
 from via_pcb.analysis.profiles import BUILTIN, DEFAULT_PROFILE, ManufacturingProfile
 
@@ -198,11 +199,24 @@ def _load_design(db: Session, storage: StorageBackend, revision: DesignRevision)
     return PCBDesign.model_validate_json(gzip.decompress(storage.get(file.storage_key)))
 
 
-def _needs_reimport(design: PCBDesign) -> bool:
-    """Designs parsed before schema 1.1 have no object ids, which findings need."""
-    major, minor = (int(p) for p in design.schema_version.split(".")[:2])
-    cur_major, cur_minor = (int(p) for p in SCHEMA_VERSION.split(".")[:2])
-    return (major, minor) < (cur_major, cur_minor)
+REIMPORT_FAILED = ("reimport_failed", "The design couldn't be re-parsed with the current parser.")
+
+
+class ReimportError(Exception):
+    """An older version of the engine read this design, and reading its file again failed."""
+
+
+def current_design(db: Session, storage: StorageBackend, revision: DesignRevision, reimport: Any) -> PCBDesign:
+    """The design as this version of the engine reads it. ``reimport(revision_id)`` reads an outdated one again."""
+    design = _load_design(db, storage, revision)
+    if is_outdated(design.schema_version):
+        logger.info("Revision %s was parsed with schema %s; re-importing", revision.id, design.schema_version)
+        reimport(revision.id)
+        db.refresh(revision)
+        design = _load_design(db, storage, revision)
+        if is_outdated(design.schema_version):
+            raise ReimportError
+    return design
 
 
 def process_analysis(
@@ -242,16 +256,11 @@ def process_analysis(
         db.commit()
         return run
     try:
-        design = _load_design(db, storage, revision)
-        if _needs_reimport(design):
-            logger.info("Revision %s was parsed with schema %s; re-importing", revision.id, design.schema_version)
-            reimport(revision.id)
-            db.refresh(revision)
-            if revision.status != RevisionStatus.READY:
-                fail_run(db, run, "reimport_failed", "The design couldn't be re-parsed with the current parser.")
-                db.commit()
-                return run
-            design = _load_design(db, storage, revision)
+        design = current_design(db, storage, revision, reimport)
+    except ReimportError:
+        fail_run(db, run, *REIMPORT_FAILED)
+        db.commit()
+        return run
     except (ObjectNotFoundError, StorageError, OSError, ValueError) as exc:
         logger.error("Design for analysis run %s unavailable: %s", run.id, exc)
         fail_run(db, run, "design_unavailable", "The parsed design couldn't be loaded. Try re-uploading it.")

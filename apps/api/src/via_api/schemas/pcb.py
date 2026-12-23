@@ -46,6 +46,8 @@ class RevisionOut(APIModel):
     source_sha256: str
     parser_version: str | None
     schema_version: str | None
+    #: An older version of VIA read this file: what is read by now is missing (`POST /revisions/{id}/reimport`).
+    outdated: bool
     imported_at: datetime | None
     error_code: str | None
     error_message: str | None

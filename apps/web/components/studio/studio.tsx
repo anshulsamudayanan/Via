@@ -1,6 +1,6 @@
 "use client";
 
-import { ApiError } from "@via/api-client";
+import { ApiError, type ViaClient } from "@via/api-client";
 import type { DesignDetail, DesignDraft, Project, Revision } from "@via/types";
 import { Button, cn, EmptyState, ErrorState, Spinner, useToast } from "@via/ui";
 import { FolderX } from "lucide-react";
@@ -43,6 +43,17 @@ export function Studio() {
     if (revisionId) router.replace(`${page}/studio`);
   };
 
+  // useAsync keeps the previous design while another loads; don't show it under the new address.
+  const shown = design.data?.id === designId ? design.data : undefined;
+  const revision = revisionId ? shown?.revisions.find((r) => r.id === revisionId) : shown?.current_revision;
+  // Somebody has opened it that an older version of VIA had read.
+  const reading = revision?.status === "pending" || revision?.status === "processing";
+  const { reload } = design;
+  useEffect(() => {
+    const timer = reading && setInterval(reload, POLL_MS);
+    return () => void (timer && clearInterval(timer));
+  }, [reading, reload]);
+
   const error = design.error ?? project.error;
   if (error) {
     const missing = error instanceof ApiError && (error.status === 404 || error.status === 422);
@@ -61,9 +72,8 @@ export function Studio() {
       </Centred>
     );
   }
-  // useAsync keeps the previous design while another loads; don't show it under the new address.
-  if (!design.data || !project.data || design.data.id !== designId) return <Centred><Spinner label="Opening Studio" /></Centred>;
-  const revision = revisionId ? design.data.revisions.find((r) => r.id === revisionId) : design.data.current_revision;
+  if (!shown || !project.data) return <Centred><Spinner label="Opening Studio" /></Centred>;
+  if (reading) return <Centred><Spinner label="VIA is reading the board" /></Centred>;
   if (!revision || revision.status !== "ready") {
     return (
       <Centred>
@@ -75,7 +85,23 @@ export function Studio() {
       </Centred>
     );
   }
-  return <BoardGate key={design.data.id} project={project.data} design={design.data} revision={revision} back={back} openCurrent={openCurrent} />;
+  return <BoardGate key={shown.id} project={project.data} design={shown} revision={revision} back={back} openCurrent={openCurrent} />;
+}
+
+const POLL_MS = 1000;
+
+/** Has VIA read a revision's file again. If that doesn't work, the board opens as the older version of VIA has read it. */
+async function readAgain(client: ViaClient, id: string, signal: AbortSignal): Promise<void> {
+  try {
+    let { status } = await client.revisions.reimport(id);
+    while (status === "pending" || status === "processing") {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      signal.throwIfAborted();
+      ({ status } = await client.revisions.get(id, signal));
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+  }
 }
 
 const Centred = ({ children }: { children: ReactNode }) => <main id="main" className="flex h-dvh items-center justify-center bg-background p-6">{children}</main>;
@@ -106,6 +132,7 @@ function BoardGate(props: OpenProps) {
   const savedFrom = useRef<string | null>(null);
   const editor = project.my_role !== "viewer" && !project.archived_at;
   const opened = useAsync(async (signal): Promise<Opened> => {
+    if (editor && revision.outdated) await readAgain(client, revision.id, signal);
     const [board, draft] = await Promise.allSettled([
       loadStudioBoard(client, design.id, revision.id, signal),
       editor ? client.drafts.get(design.id, revision.id, signal) : null,
@@ -143,7 +170,7 @@ function whyReadOnly({ project, design, revision }: OpenProps, board: StudioBoar
   if (project.my_role === "viewer") return "You can view this project, but not edit it.";
   if (project.archived_at) return "This project is archived.";
   if (revision.id !== design.current_revision?.id) return "Only the current revision can be edited.";
-  if (!board.scene.stableIds) return "This revision was imported by an older parser and has no lasting object ids. Upload the board again to edit it.";
+  if (!board.scene.stableIds) return "An older version of VIA has read this file, and reading it again didn't work. Upload the board again to edit it.";
   return null;
 }
 

@@ -7,13 +7,13 @@
  */
 
 import { ApiError, type ViaClient } from "@via/api-client";
-import type { DesignDraft, DraftUpdate } from "@via/types";
+import type { DesignDraft, DraftFill, DraftUpdate } from "@via/types";
 
 import { errorMessage } from "@/lib/errors";
 import { uuid } from "@/lib/uuid";
 
 import type { StudioController } from "./controller";
-import { storedEdit, type Transaction } from "./edits";
+import { type Edit, storedEdit, type Transaction, ZONES } from "./edits";
 
 export interface SyncState {
   /**
@@ -25,6 +25,8 @@ export interface SyncState {
   /** What is wrong, until it is over. */
   problem: string | null;
   saving: boolean;
+  /** KiCad is filling the zones of the board as it was when that was asked for. */
+  filling: boolean;
   /** Why the last attempt to save failed. `outdated`: the design has a newer revision, so it would fail again. */
   failure: { message: string; refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[]; outdated?: boolean } | null;
 }
@@ -44,11 +46,14 @@ interface History {
 const CONFLICT = "draft_conflict";
 const OUTDATED = "base_not_current";
 
+/** Before asking for the (k+1)th time whether something is done. */
+const pause = (k: number) => new Promise((resolve) => setTimeout(resolve, POLL_MS[Math.min(k, POLL_MS.length - 1)]));
+
 /** Whether the same request may work later. After signing in again in another tab, for instance. */
 const temporary = (err: unknown) => err instanceof ApiError && (err.isNetworkError || err.status >= 500 || err.status === 429 || err.status === 401);
 
 export class DraftSync {
-  state: SyncState = { store: "stored", problem: null, saving: false, failure: null };
+  state: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
   private readonly listeners = new Set<() => void>();
   /** What the server has. */
   private stored!: History & { version: string | null };
@@ -64,7 +69,7 @@ export class DraftSync {
     private readonly designId: string,
     private readonly revisionId: string,
     private readonly c: StudioController,
-    private readonly draft: DesignDraft,
+    readonly draft: DesignDraft,
     /** The edits are in a new revision now. */
     private readonly onSaved: (revisionId: string) => void,
   ) {
@@ -250,6 +255,49 @@ export class DraftSync {
     return this.state.store === "stored";
   }
 
+  /** Has KiCad fill the zones of the board as it is. Their copper comes as one step, which can be undone. */
+  async fill(): Promise<void> {
+    const { editor, state, live } = this.c;
+    if (this.state.filling || this.state.saving || !state.editable) return;
+    this.c.routing.stop();
+    this.set({ filling: true });
+    let problem: string | null = null;
+    try {
+      const { transactions, cursor } = this.history;
+      const same = () => this.history.transactions === transactions && this.history.cursor === cursor;
+      const filled = (await this.settled()) && same() ? await this.filled() : null;
+      if (filled?.status === "failed") problem = filled.message;
+      else if (this.state.saving || !this.live) return; // a save fills the zones itself
+      else if (!same()) problem = "The board was changed while KiCad was filling the zones. Fill them again.";
+      else if (filled?.status === "done") {
+        const edit: Edit = { kind: "fill_zones", target: { kind: "zones", id: ZONES }, after: {} };
+        live.addFill(edit, filled);
+        editor.commit("Fill zones", [edit]);
+      }
+    } catch (err) {
+      problem = errorMessage(err, "The zones couldn't be filled. Please try again.");
+    } finally {
+      this.set({ filling: false });
+      if (problem) editor.notify(problem);
+    }
+  }
+
+  /** What KiCad makes of the zones of the version that is stored. */
+  private async filled(): Promise<Exclude<DraftFill, { status: "running" }> | null> {
+    const { version } = this.stored;
+    await this.api.drafts.fill(this.designId, { revision_id: this.revisionId, version });
+    for (let k = 0; this.live; k++) {
+      await pause(k);
+      try {
+        const now = await this.api.drafts.filled(this.designId, this.revisionId, version);
+        if (now.status !== "running") return now;
+      } catch (err) {
+        if (!temporary(err)) throw err;
+      }
+    }
+    return null;
+  }
+
   /** Makes the next revision of the edits in effect. */
   async save(): Promise<void> {
     if (this.state.saving || !this.c.state.editable) return;
@@ -279,7 +327,7 @@ export class DraftSync {
   /** Waits until a save is done. */
   private async finish(id: string): Promise<void> {
     for (let k = 0; this.live; k++) {
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS[Math.min(k, POLL_MS.length - 1)]));
+      await pause(k);
       try {
         const set = await this.api.changes.status(id);
         if (set.status === "applying") continue;

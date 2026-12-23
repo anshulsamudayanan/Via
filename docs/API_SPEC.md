@@ -124,7 +124,8 @@ Invitations and organization role management are not part of Stage 1.
 | GET | `/api/v1/designs/{id}` | viewer | Plus all `revisions` (newest first) |
 | PATCH | `/api/v1/designs/{id}` | editor | `{name?, description?}` |
 | DELETE | `/api/v1/designs/{id}` | editor | Deletes revisions, parsed rows **and stored objects** → `204` |
-| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `imported_at`, source file metadata |
+| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `imported_at`, source file metadata |
+| POST | `/api/v1/revisions/{id}/reimport` | editor | Reads the stored file of an `outdated` revision (one that an older version of VIA has parsed) again with the current parser → `202`; follow it with `GET`. The board, its number and the ids of its objects stay the same, and what older versions didn't read is added. When it fails the revision stays as it was, still `outdated`. Does nothing for a revision that isn't, or is being read already. `409 project_archived`, `429`, `503 queue_unavailable` |
 | GET | `/api/v1/files?project_id=` | viewer | Original uploads: name, size, SHA-256, design and revision |
 | GET | `/api/v1/files/{id}/download` | viewer | The original bytes as `application/octet-stream` + `Content-Disposition: attachment` |
 
