@@ -9,11 +9,14 @@ import fixture from "@/test/fixtures/reference-board.json";
 import { openBoard } from "@/test/studio-board";
 
 import { movesCopper } from "./board-objects";
+import { Carry, type Item } from "./carry";
 import { takesNet } from "./component-state";
 import { Connectivity } from "./connectivity";
-import { type Edit, EditHistory } from "./edits";
+import { type Edit, EditHistory, mergeEdits } from "./edits";
 import { LiveBoard } from "./live-board";
-import { exists, KIND, type Scene } from "./scene";
+import { copies } from "./new-parts";
+import { gripsOf, Reshape } from "./reshape";
+import { exists, KIND, KIND_NAMES, type Scene } from "./scene";
 
 /*
  * Every part of every board is moved, turned, flipped, renamed, rewired and copied twice: by the engine that writes
@@ -91,8 +94,8 @@ const empty: PCBDesign = { ...(fixture as unknown as PCBDesign), tracks: [], via
 const boards = [...ownBoards, ...realBoards];
 const named = boards.length ? boards.map((b) => [path.basename(b), b] as const) : [["(no engine)", ""] as const];
 
-function edited(file: string, what: "parts" | "copper" | "board") {
-  const result = engine<Result>([path.join(process.cwd(), "test/edit_parity.py"), file, what]);
+function edited(file: string, what: "parts" | "copper" | "board" | Edit[]) {
+  const result = engine<Result>([path.join(process.cwd(), "test/edit_parity.py"), file, typeof what === "string" ? what : "stdin"], typeof what === "string" ? undefined : Buffer.from(JSON.stringify(what)));
   const board = (objects: Objects) => openBoard({ ...empty, ...objects, source: { ...empty.source, ...result.source }, nets: result.nets.map((name, code) => ({ code, name })) });
   const live = new LiveBoard(board(result.before));
   return { ...result, live, history: new EditHistory(), was: board(result.before), fresh: board(result.after) };
@@ -154,6 +157,41 @@ describe.skipIf(!boards.length)("Studio and the engine edit zones, drawings, tex
     expect(live.layers).toEqual(before.layers);
     expect(live.filling).toEqual({ by: null, outdated: false });
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(was)));
+  }, 60_000);
+});
+
+describe.skipIf(!boards.length)("the engine takes what Studio makes of zones, drawings and texts", () => {
+  it.each(named)("%s", (_name, file) => {
+    const { live, history } = edited(file, []);
+    const { scene: s } = live;
+    const own = Array.from({ length: s.count }, (_, i) => i).filter((i) => live.ownAt(i));
+    const commit = (changes: Edit[]) => live.update(history.set([...history.transactions, { label: "", changes }], history.cursor + 1), history);
+    const carry = (items: Item[], change: (move: Carry) => void) => {
+      const move = new Carry(live, { items }, { x: 100, y: 80 }, true);
+      change(move);
+      commit(move.edits());
+    };
+    carry(copies(live, own), (move) => move.moveBy(3, -2));
+    const item = (at: number): Item => ({ id: s.ids[at]!, at, own: live.ownAt(at)! });
+    carry(own.filter((_, k) => k % 3 === 0).map(item), (move) => move.rotate(90));
+    carry(own.filter((_, k) => k % 3 === 1).map(item), (move) => move.flip());
+    carry(own.filter((_, k) => k % 3 === 2).map(item), (move) => move.moveBy(0.25, 0.5));
+    // Every corner and edge, but of large shapes only some: each step costs the whole shape again.
+    for (const i of own) {
+      const { length } = gripsOf(live.ownAt(i)!);
+      for (let k = 0; k < length; k += Math.ceil(length / 12)) {
+        const grip = gripsOf(live.ownAt(i)!)[k];
+        if (!grip) break; // some corners have met
+        const move = new Reshape(live, i, grip, k % 2 === 0);
+        move.moveBy(0.31, -0.17);
+        if (!move.problem()) commit(move.edits());
+      }
+    }
+    const changes = mergeEdits(history.transactions.flatMap((t) => t.changes));
+    expect(new Set(changes.map((e) => e.kind))).toEqual(new Set(own.flatMap((i) => [`add_${KIND_NAMES[s.kind[i]!]}`, `edit_${KIND_NAMES[s.kind[i]!]}`])));
+    const { fresh } = edited(file, changes);
+    expect(sceneDifferences(live.scene, fresh.scene)).toEqual([]);
+    expect(drawings(live)).toEqual(drawings(fresh));
   }, 60_000);
 });
 

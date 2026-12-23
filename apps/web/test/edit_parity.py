@@ -2,6 +2,7 @@
 its zones, drawings, texts and layers.
 
 Usage: python -I edit_parity.py BOARD parts|copper|board. Prints the parsed objects, the edits, and the engine's result.
+With "stdin" the edits are read from there, to see whether the engine takes those that Studio made.
 """
 
 import json
@@ -192,6 +193,8 @@ def main() -> None:
         changes = copper_changes(design, list(copper), nets)
     elif sys.argv[2] == "board":
         changes = board_changes(design, list(copper), nets)
+    elif sys.argv[2] == "stdin":
+        changes = [(e["kind"], e["target"]["id"], e["after"]) for e in json.load(sys.stdin)]
     else:
         design.tracks, design.vias, design.zones = [], [], []  # not edited here, and slow to copy
         changes = part_changes(design, set(copper), nets)

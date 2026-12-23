@@ -12,10 +12,11 @@ import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
 import { drawLayers, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
 
-import type { Motion } from "./carry";
 import type { Missing } from "./connectivity";
+import type { Handle } from "./editor";
 import { drawText } from "./labels";
 import { circleOf, type LiveBoard } from "./live-board";
+import type { Motion } from "./motion";
 import type { Leg } from "./route";
 import type { Routing } from "./routing";
 import { KIND, SHAPE, type Scene } from "./scene";
@@ -180,16 +181,18 @@ export function drawMissing(ctx: CanvasRenderingContext2D, missing: Iterable<Pic
 
 const HANDLE_PX = 4;
 
-/** The places where a track can be taken hold of. Drawn over the selection. */
-export function drawHandles(ctx: CanvasRenderingContext2D, at: readonly Point[], frame: Frame): void {
+/** Where the selected object can be taken hold of: a square for a corner or end, a small one for an edge. Those with less room than `room` mm to the next one are left out. Drawn over the selection. */
+export function drawHandles(ctx: CanvasRenderingContext2D, handles: readonly Handle[], room: number, frame: Frame): void {
   const px = begin(ctx, frame, true);
   const colors = VIEWER_COLORS[frame.theme];
   ctx.fillStyle = colors.background;
   ctx.strokeStyle = colors.selection;
   ctx.lineWidth = 1.5 * px;
-  for (const { x, y } of at) {
-    ctx.fillRect(x - HANDLE_PX * px, y - HANDLE_PX * px, 2 * HANDLE_PX * px, 2 * HANDLE_PX * px);
-    ctx.strokeRect(x - HANDLE_PX * px, y - HANDLE_PX * px, 2 * HANDLE_PX * px, 2 * HANDLE_PX * px);
+  for (const { at: { x, y }, grip, room: own } of handles) {
+    if (own < room) continue;
+    const r = (typeof grip !== "string" && grip.what === "edge" ? HANDLE_PX / 2 : HANDLE_PX) * px;
+    ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    ctx.strokeRect(x - r, y - r, 2 * r, 2 * r);
   }
 }
 

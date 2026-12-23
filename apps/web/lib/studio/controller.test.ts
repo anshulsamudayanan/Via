@@ -719,9 +719,8 @@ describe("editing", () => {
         return says.mock.lastCall?.[0];
       };
       const [arc, track] = [copper("c6"), copper("c4")];
-      expect(refuses([arc], () => c.editor.pickUp())).toBe("Arcs can't be moved yet. Their width, layer and net can be changed, and they can be deleted.");
+      expect(refuses([arc], () => c.editor.pickUp())).toBe("Curved tracks can't be moved yet. Their width, layer and net can be changed, and they can be deleted.");
       expect(refuses([track], () => c.editor.duplicate())).toBe("Tracks and vias can't be duplicated. Route new ones with X.");
-      expect(refuses([find("zone:GND")], () => c.editor.remove())).toBe("Zones and drawings can't be edited yet.");
       c.select([track]);
       c.editor.lock(true);
       expect(refuses([track], () => c.editor.remove())).toBe("This track is locked. Unlock it in its properties first.");

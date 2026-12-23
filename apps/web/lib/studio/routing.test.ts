@@ -11,7 +11,7 @@ import { openBoard } from "@/test/studio-board";
 import { StudioController } from "./controller";
 import type { Edit } from "./edits";
 import { DEFAULT_PREFS } from "./preferences";
-import { NO_SNAP } from "./carry";
+import { NO_SNAP } from "./motion";
 import { bend, foothold, type Route, trackWidth, viaSize } from "./route";
 import { exists, KIND, KIND_NAMES, netObjects, SHAPE } from "./scene";
 

@@ -20,9 +20,9 @@ export const ownBoards = fs.existsSync(python) ? boardsIn(own) : [];
 export const projectBoards = realBoards.filter((f) => fs.existsSync(f.replace(/pcb$/, "pro")));
 if (process.env.VIA_REQUIRE_REAL_BOARDS && !projectBoards.length) throw new Error("Real boards are required here: run scripts/fetch_real_fixtures.py");
 
-/** Runs a Python module or script, and reads the JSON it prints. */
-export function engine<T>(args: string[], input?: string): T {
-  const out = execFileSync(python, ["-I", "-B", ...args], { input: input ? fs.readFileSync(input) : undefined, maxBuffer: 1 << 28 });
+/** Runs a Python module or script, and reads the JSON it prints. `input`: a file for it to read, or what is in one. */
+export function engine<T>(args: string[], input?: string | Buffer): T {
+  const out = execFileSync(python, ["-I", "-B", ...args], { input: typeof input === "string" ? fs.readFileSync(input) : input, maxBuffer: 1 << 28 });
   return JSON.parse(out.toString()) as T;
 }
 

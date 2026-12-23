@@ -7,7 +7,8 @@ import { buildRenderModel } from "@/lib/pcb/render-model";
 import { engine, parseProject, projectBoards, realBoards } from "@/test/engine";
 import { openBoard } from "@/test/studio-board";
 
-import { Carry, type Motion } from "./carry";
+import { Carry } from "./carry";
+import type { Motion } from "./motion";
 import { placementOf } from "./component-state";
 import { Connectivity, missingText } from "./connectivity";
 import { EditHistory } from "./edits";

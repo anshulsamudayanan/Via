@@ -9,12 +9,14 @@
 import type { Point } from "@via/types";
 
 import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
+import { uuid } from "@/lib/uuid";
 
-import { endAt, type Motion, NO_SNAP, pieceOf, tiesOf, trackEdit } from "./carry";
+import { endAt, pieceOf, tiesOf, trackEdit } from "./carry";
 import { round6 } from "./component-state";
 import type { Edit, TrackNow } from "./edits";
 import { distanceTo } from "./hit-test";
 import { addTrack, type Drawable, type LiveBoard } from "./live-board";
+import { type Motion, NO_SNAP } from "./motion";
 import { KIND, SHAPE } from "./scene";
 
 const EPS = 1e-6;
@@ -66,7 +68,7 @@ export class TrackDrag implements Motion {
     this.ends = [this.endAt("start"), this.endAt("end")];
     const corners = this.ends.flatMap((e) => (e.kind === "corner" ? [e.track] : []));
     for (const { object, which, at, along } of tiesOf(live, i)) {
-      if (!which || !this.movable(object)) this.stops.push({ object, from: at, at: along, piece: crypto.randomUUID() });
+      if (!which || !this.movable(object)) this.stops.push({ object, from: at, at: along, piece: uuid() });
       else if (!corners.includes(object)) {
         const branch = this.neighbour(object, which, along);
         this.branches.push({ ...branch, slope: branch.slope || 0 });
@@ -226,6 +228,6 @@ export class TrackDrag implements Motion {
       const corner = its && this.neighbour(k, its, 0);
       if (corner && !Number.isNaN(corner.slope)) return { kind: "corner", ...corner };
     }
-    return { kind: "fixed", pieces: [crypto.randomUUID(), crypto.randomUUID()] };
+    return { kind: "fixed", pieces: [uuid(), uuid()] };
   }
 }

@@ -7,7 +7,8 @@
 
 import type { Point } from "@via/types";
 
-import { NO_SNAP, type Snap } from "./carry";
+import { uuid } from "@/lib/uuid";
+
 import { type Conflict, conflictText } from "./clearance";
 import { round6 } from "./component-state";
 import type { Piece } from "./connectivity";
@@ -15,6 +16,7 @@ import type { StudioController } from "./controller";
 import { areaOf } from "./copper";
 import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
+import { NO_SNAP, type Snap } from "./motion";
 import { type Chosen, foothold, Route, type Start, trackWidth, type ViaSize, viaSize } from "./route";
 import { KIND } from "./scene";
 import { disc } from "./shapes";
@@ -168,7 +170,7 @@ export class Routing {
     const { x, y, size: { diameter, drill } } = spot;
     const net = this.live.scene.nets[spot.net]?.name ?? "";
     this.spot = null;
-    c.editor.commit(`Add a via${net && ` to ${net}`}`, [{ kind: "add_via", target: { kind: "via", id: crypto.randomUUID(), label: net.slice(0, 300) }, after: { x, y, diameter, drill, net } }]);
+    c.editor.commit(`Add a via${net && ` to ${net}`}`, [{ kind: "add_via", target: { kind: "via", id: uuid(), label: net.slice(0, 300) }, after: { x, y, diameter, drill, net } }]);
   }
 
   // ---------------------------------------------------------------- the route

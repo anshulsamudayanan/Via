@@ -15,13 +15,13 @@ import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { drawBoard, type LayerOptions, type ObjectToggles } from "@/lib/pcb/renderer";
 import { fitViewport, focusOn, panBy, screenToWorld, type Viewport, zoomAt } from "@/lib/pcb/viewport";
 
-import type { Motion } from "./carry";
 import { chainOf, type End, type Missing, objectsOf } from "./connectivity";
-import { Editor } from "./editor";
+import { Editor, type Handle } from "./editor";
 import { GRID_SIZES, snap, type Units, visibleStep } from "./grid";
 import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
 import { LiveBoard } from "./live-board";
+import type { Motion } from "./motion";
 import { drawCarried, drawHandles, drawMissing, drawNet, drawPointer, drawRoute, drawSelection } from "./overlay";
 import type { Corners, ViaSize } from "./route";
 import { Routing } from "./routing";
@@ -381,8 +381,7 @@ export class StudioController {
     const items = this.editor.carrying || (moving && selection.length > HEAVY_SELECTION) ? NOTHING : selection;
     const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
     drawSelection(ctx, this.scene, items, this.selectionPads, frame);
-    const { handles } = this.editor;
-    if (handles !== null) drawHandles(ctx, [this.live.track(handles).start, this.live.track(handles).end], frame);
+    drawHandles(ctx, this.editor.handles, (1.5 * HANDLE_REACH_PX) / this.vp.scale, frame);
   }
 
   private paintOverlay(): void {
@@ -644,7 +643,7 @@ export class StudioController {
         this.gesture = this.state.tool === "route" && !this.routing.route ? null : { type: "draw" };
       } else if (handle && !g.additive) {
         this.gesture = { type: "carry" };
-        this.editor.pickUpEnd(handle, { x: from[0], y: from[1] });
+        this.editor.pickUpHandle(handle, { x: from[0], y: from[1] });
       } else if (this.editor.grabs(under)) {
         this.gesture = { type: "carry" };
         this.editor.pickUp({ x: from[0], y: from[1] }, under);
@@ -671,8 +670,8 @@ export class StudioController {
     return this.state.tool === "route" || this.state.tool === "via";
   }
 
-  /** The end of the selected track that is at a screen point. */
-  private handleAt(x: number, y: number) {
+  /** The handle of the selected object that is at a screen point. */
+  handleAt(x: number, y: number): Handle | null {
     return this.vp && !this.draws ? this.editor.handleAt(...screenToWorld(this.vp, x, y), HANDLE_REACH_PX / this.vp.scale) : null;
   }
 

@@ -1,5 +1,5 @@
 /**
- * Editing parts, tracks and vias: what the canvas, the keyboard and the panels can do to the board.
+ * Editing the board: what the canvas, the keyboard and the panels can do to it.
  *
  * Every action ends in one transaction, which `EditHistory` keeps and `LiveBoard` puts into effect. Nothing is
  * written to the board's file here; draft-sync.ts keeps the transactions on the server until they are saved.
@@ -7,14 +7,17 @@
 
 import type { Point } from "@via/types";
 
-import { Carry, type Load, type Motion, type Passenger } from "./carry";
+import { graphicProblem, type GraphicState, type TextState, zoneProblem, type ZoneState } from "./board-objects";
+import { Carry, type Load, type Passenger } from "./carry";
 import { Clearance, type Conflict } from "./clearance";
 import { type ComponentState, type Placement, placementOf, takesNet } from "./component-state";
 import { Connectivity } from "./connectivity";
 import type { StudioController } from "./controller";
 import { type Edit, EditHistory, MAX_DRAFT_CHANGES, MAX_SAVED_CHANGES, MAX_TRANSACTIONS, mergeEdits, type TrackState, type Transaction, type ViaState } from "./edits";
-import type { LiveBoard } from "./live-board";
-import { anotherOf, duplicates } from "./new-parts";
+import type { LiveBoard, Own } from "./live-board";
+import type { Motion } from "./motion";
+import { anotherOf, copies, duplicates } from "./new-parts";
+import { cornerAdded, cornerRemoved, edgeAt, endsAt, type Grip, gripsOf, lineGrip, Reshape } from "./reshape";
 import { exists, KIND, SHAPE } from "./scene";
 import { disc } from "./shapes";
 import { TrackDrag } from "./track-drag";
@@ -25,6 +28,18 @@ const SAME_NUDGE_MS = 1000;
 const MAX_CHECKED = 500;
 
 export type TrackEnd = "start" | "end";
+
+/** Where the selected object can be taken hold of to change its shape: an end of a track, or a corner or edge of a zone or drawing. */
+export interface Handle {
+  i: number;
+  grip: TrackEnd | Grip;
+  at: Point;
+  /** How far the next one is, in mm. */
+  room: number;
+}
+
+const DRAWINGS = { line: "a line", arc: "an arc", circle: "a circle", rect: "a rectangle", polygon: "a polygon" } as const;
+const MANY: Record<number, string> = { [KIND.component]: "parts", [KIND.track]: "tracks", [KIND.via]: "vias", [KIND.zone]: "zones", [KIND.graphic]: "drawings", [KIND.text]: "texts" };
 
 export interface Carrying {
   move: Motion;
@@ -45,6 +60,7 @@ export class Editor {
   private found: { selection: readonly number[]; items: readonly number[] } = { selection: [], items: [] };
   private checked: { version: number; selection: readonly number[]; conflict: Conflict | null } | null = null;
   private rules: { version: number; clearance: Clearance } | null = null;
+  private held: { version: number; selection: readonly number[]; handles: readonly Handle[] } | null = null;
   /** The nudges that the next one may still join. */
   private nudged: { items: string; at: number } | null = null;
 
@@ -123,7 +139,7 @@ export class Editor {
   get conflict(): Conflict | null {
     const { version, selection } = this.c.state;
     if (this.checked?.version !== version || this.checked.selection !== selection) {
-      const copper = this.selected().filter((i) => !this.isPart(i));
+      const copper = this.selected().filter(this.isCopper);
       const lack = (c: Conflict | null) => (c ? c.needed - c.gap : 0);
       const conflict = copper.length > MAX_CHECKED ? null : copper.map((i) => this.conflictOf(i)).reduce((worst, c) => (lack(c) > lack(worst) ? c : worst), null);
       this.checked = { version, selection, conflict };
@@ -140,18 +156,20 @@ export class Editor {
 
   // ---------------------------------------------------------------- what an action applies to
 
-  /** The selected parts, tracks and vias. A pad stands for its part: it can't leave its footprint. */
+  /** What is selected. A pad stands for its part: it can't leave its footprint. */
   selected(): readonly number[] {
     const { selection } = this.c.state;
     if (this.found.selection !== selection) {
       const { kind, parent } = this.live.scene;
-      const items = selection.map((i) => (kind[i] === KIND.pad ? parent[i]! : i)).filter((i) => kind[i] === KIND.component || kind[i] === KIND.track || kind[i] === KIND.via);
-      this.found = { selection, items: [...new Set(items)] };
+      this.found = { selection, items: [...new Set(selection.map((i) => (kind[i] === KIND.pad ? parent[i]! : i)))] };
     }
     return this.found.items;
   }
 
   private isPart = (i: number): boolean => this.live.scene.kind[i] === KIND.component;
+  private isCopper = (i: number): boolean => this.live.scene.kind[i] === KIND.track || this.live.scene.kind[i] === KIND.via;
+  /** A zone, drawing or text of the board. */
+  private isOwn = (i: number): boolean => !this.isPart(i) && !this.isCopper(i);
   private isArc = (i: number): boolean => this.live.scene.kind[i] === KIND.track && this.live.scene.shape[i] !== SHAPE.capsule;
 
   /** Those of them that aren't locked, and can be moved if that is what it is `for`. Says why when that leaves nothing. */
@@ -162,34 +180,51 @@ export class Editor {
     const unlocked = items.filter((i) => !locked[i]);
     const free = purpose === "move" ? unlocked.filter((i) => !this.isArc(i)) : unlocked;
     if (free.length) return free;
-    if (unlocked.length) this.notify("Arcs can't be moved yet. Their width, layer and net can be changed, and they can be deleted.");
-    else if (items.length === 1) this.notify(`${this.name(items[0]!).replace(/^a /, "This ")} is locked. Unlock it in its properties first.`);
+    if (unlocked.length) this.notify("Curved tracks can't be moved yet. Their width, layer and net can be changed, and they can be deleted.");
+    else if (items.length === 1) this.notify(`${this.name(items[0]!).replace(/^an? /, "This ")} is locked. Unlock it in its properties first.`);
     else if (items.length) this.notify("All of these are locked. Unlock them first.");
-    else if (this.c.state.selection.length) this.notify("Zones and drawings can't be edited yet.");
     return free;
   }
 
-  private name(i: number): string {
-    const { kind, labels } = this.live.scene;
-    return kind[i] === KIND.track ? "a track" : kind[i] === KIND.via ? "a via" : labels[i] || "a part";
+  /** What an object is called in a sentence: "R1", "a track", "a rectangle". */
+  name(i: number): string {
+    const { live, live: { scene: { kind, labels } } } = this;
+    switch (kind[i]) {
+      case KIND.track:
+        return "a track";
+      case KIND.via:
+        return "a via";
+      case KIND.zone:
+        return live.zone(i).keepout ? "a keep-out area" : "a zone";
+      case KIND.graphic:
+        return DRAWINGS[live.graphic(i).shape];
+      case KIND.text:
+        return "a text";
+      default:
+        return labels[i] || "a part";
+    }
   }
 
   /** "Move R1", "Delete 3 tracks". */
   private label(verb: string, items: readonly number[]): string {
     if (items.length === 1) return `${verb} ${this.name(items[0]!)}`;
     const { kind } = this.live.scene;
-    const [first] = items;
-    const one = items.every((i) => kind[i] === kind[first!]);
-    return `${verb} ${items.length} ${!one ? "objects" : kind[first!] === KIND.track ? "tracks" : kind[first!] === KIND.via ? "vias" : "parts"}`;
+    const one = items.every((i) => kind[i] === kind[items[0]!]);
+    return `${verb} ${items.length} ${(one && MANY[kind[items[0]!]!]) || "objects"}`;
   }
 
   private passenger = (at: number): Passenger => ({ id: this.live.scene.ids[at]!, at, part: this.live.part(at).source });
 
   private loadOf(items: readonly number[]): Required<Load> {
-    return { parts: items.filter(this.isPart).map(this.passenger), copper: new Map(items.filter((i) => !this.isPart(i)).map((i) => [i, "whole"])) };
+    const { ids } = this.live.scene;
+    return {
+      parts: items.filter(this.isPart).map(this.passenger),
+      items: items.filter(this.isOwn).map((at) => ({ id: ids[at]!, at, own: this.live.ownAt(at)! })),
+      copper: new Map(items.filter(this.isCopper).map((i) => [i, "whole"])),
+    };
   }
 
-  /** One object turns around its own middle, several around the grid point in the middle of them all. `near`: the end of a track that is kept on the grid. */
+  /** One object turns around its own middle, several around the grid point in the middle of them all. `near`: the end or corner closest to it is kept on the grid. */
   private start(load: Required<Load>, near: Point | null = null): Carry {
     const { live } = this;
     const copper = [...load.copper.keys()].map((i) => {
@@ -197,10 +232,15 @@ export class Editor {
       const { start, end } = live.track(i);
       return near && Math.hypot(end.x - near.x, end.y - near.y) < Math.hypot(start.x - near.x, start.y - near.y) ? [end, start] : [start, end];
     });
-    const at: Point[] = [...load.parts.map((p) => p.part.position), ...copper.flat()];
+    const shapes = load.items.map(({ own }) => {
+      const points = placesOf(own);
+      const nearest = near ? points.reduce((best, p) => (Math.hypot(p.x - near.x, p.y - near.y) < Math.hypot(best.x - near.x, best.y - near.y) ? p : best)) : points[0]!;
+      return [nearest, ...points];
+    });
+    const at: Point[] = [...load.parts.map((p) => p.part.position), ...copper.flat(), ...shapes.flat()];
     const middle = (v: number[]) => (Math.min(...v) + Math.max(...v)) / 2;
     const [mx, my] = [middle(at.map((p) => p.x)), middle(at.map((p) => p.y))];
-    const [x, y] = load.parts.length + load.copper.size === 1 ? [mx, my] : this.c.snapped(mx, my);
+    const [x, y] = load.parts.length + load.copper.size + load.items.length === 1 ? [mx, my] : this.c.snapped(mx, my);
     const lead = load.parts.length ? undefined : { x: at[0]!.x, y: at[0]!.y, rotation: 0, side: "top" as const };
     return new Carry(live, load, { x, y }, this.c.state.follow, lead);
   }
@@ -224,30 +264,55 @@ export class Editor {
     const free = this.free("move");
     if (!free.length) return;
     const items = [...free.filter((i) => at.includes(i)), ...free.filter((i) => !at.includes(i))];
-    // A single track slides between its neighbours. Without them following it is moved like anything else.
-    const move = items.length === 1 && this.live.scene.kind[items[0]!] === KIND.track && this.c.state.follow ? new TrackDrag(this.live, items[0]!, from) : this.start(this.loadOf(items), from);
-    this.carry(move, from, this.label("Move", items), items.map((i) => this.live.scene.ids[i]!));
+    this.carry(this.sliding(items, from) ?? this.start(this.loadOf(items), from), from, this.label("Move", items), items.map((i) => this.live.scene.ids[i]!));
   }
 
-  /** The end of the selected track that is within `reach` mm of a point. */
-  handleAt(x: number, y: number, reach: number): { track: number; which: TrackEnd } | null {
-    const track = this.handles;
-    if (track === null) return null;
-    const { start, end } = this.live.track(track);
-    const [a, b] = [Math.hypot(start.x - x, start.y - y), Math.hypot(end.x - x, end.y - y)];
-    return Math.min(a, b) <= reach ? { track, which: a <= b ? "start" : "end" } : null;
+  /** A single track, or a line that is joined to others, slides between its neighbours when they follow. Null: it is moved like anything else. */
+  private sliding(items: readonly number[], from: Point | null): Motion | null {
+    const { live } = this;
+    const [i, ...more] = items;
+    if (i === undefined || more.length || !this.c.state.follow) return null;
+    if (live.scene.kind[i] === KIND.track) return new TrackDrag(live, i, from);
+    const line = live.scene.kind[i] === KIND.graphic && live.graphic(i).shape === "line" ? live.graphic(i) : null;
+    return line?.points.some((p) => endsAt(live, line.layer, p, (k) => k === i).length) ? new Reshape(live, i, lineGrip(line, from), true) : null;
   }
 
-  /** The track whose ends can be taken hold of: a single selected one. */
-  get handles(): number | null {
-    const [i, ...more] = this.c.state.selection;
-    const { kind, locked } = this.live.scene;
-    return this.enabled && !this.carrying && i !== undefined && !more.length && kind[i] === KIND.track && !locked[i] && !this.isArc(i) ? i : null;
+  /** The handle within `reach` mm of a point: the nearest one, and a corner rather than an edge. */
+  handleAt(x: number, y: number, reach: number): Handle | null {
+    let found: Handle | null = null;
+    let nearest = reach;
+    for (const h of this.handles) {
+      const d = Math.hypot(h.at.x - x, h.at.y - y);
+      if (d > nearest || h.room < 1.5 * reach || (d === nearest && found)) continue;
+      nearest = d;
+      found = h;
+    }
+    return found;
   }
 
-  /** Takes hold of an end of a track. */
-  pickUpEnd({ track, which }: { track: number; which: TrackEnd }, from: Point): void {
-    this.carry(this.endOf(track, which), from, "Move a track's end", [this.live.scene.ids[track]!]);
+  /** Where a single selected object can be taken hold of. */
+  get handles(): readonly Handle[] {
+    const { selection, version } = this.c.state;
+    if (!this.enabled || this.carrying) return [];
+    if (this.held?.version !== version || this.held.selection !== selection) this.held = { version, selection, handles: this.handlesOf(selection) };
+    return this.held.handles;
+  }
+
+  private handlesOf([i, ...more]: readonly number[]): Handle[] {
+    if (i === undefined || more.length || this.live.scene.locked[i]) return [];
+    if (this.live.scene.kind[i] === KIND.track) {
+      if (this.isArc(i)) return [];
+      const track = this.live.track(i);
+      return (["start", "end"] as const).map((grip) => ({ i, grip, at: track[grip], room: Infinity }));
+    }
+    const own = this.live.ownAt(i);
+    return own ? gripsOf(own).map((grip) => ({ i, grip, at: grip.at, room: grip.room })) : [];
+  }
+
+  pickUpHandle({ i, grip }: Handle, from: Point): void {
+    const ids = [this.live.scene.ids[i]!];
+    if (typeof grip === "string") this.carry(this.endOf(i, grip), from, "Move a track's end", ids);
+    else this.carry(new Reshape(this.live, i, grip, this.c.state.follow), from, `Reshape ${this.name(i)}`, ids);
   }
 
   /** An end of a track, with the other tracks that end there or the via that joins them. */
@@ -272,24 +337,37 @@ export class Editor {
   }
 
   duplicate(): void {
-    const parts = this.enabled && !this.carrying ? this.selected().filter(this.isPart) : [];
-    if (!parts.length) {
-      if (this.enabled && this.selected().length) this.notify("Tracks and vias can't be duplicated. Route new ones with X.");
+    if (!this.enabled || this.carrying) return;
+    const { live } = this;
+    const items = this.selected();
+    const parts = items.filter(this.isPart);
+    const own = items.filter(this.isOwn);
+    if (!parts.length && !own.length) {
+      if (items.length) this.notify("Tracks and vias can't be duplicated. Route new ones with X.");
       return;
     }
-    this.carryNew(duplicates(this.live, this.history, parts), this.c.cursor);
+    if (own.some((i) => this.isRounded(i))) return this.notify("A shape with rounded edges can't be duplicated yet: VIA knows its edges as short lines only.");
+    const fonts = own.some((i) => live.scene.kind[i] === KIND.text && live.text(i).font);
+    this.carryNew({ parts: duplicates(live, this.history, parts), items: copies(live, own), copper: new Map() }, this.c.cursor, undefined, own.length ? this.label("Copy", [...parts, ...own]) : undefined);
+    if (fonts) this.notify("The copy of a text is in KiCad's own font.");
+  }
+
+  /** Its edges are known as short lines only. The file has them as arcs, so it can be moved but not turned or reshaped. */
+  private isRounded(i: number): boolean {
+    const own = this.live.ownAt(i);
+    return own !== null && own.kind !== "text" && own.now.rounded;
   }
 
   /** One more of a footprint that is on the board, held by its anchor. It comes to the pointer, or into view. */
   place(footprint: string): void {
     this.cancel();
     const part = this.enabled ? anotherOf(this.live, footprint) : null;
-    if (part) this.carryNew([part], null, this.c.cursor ?? this.c.centre);
+    if (part) this.carryNew({ parts: [part], items: [], copper: new Map() }, null, this.c.cursor ?? this.c.centre);
   }
 
-  private carryNew(parts: Passenger[], from: Point | null, to: Point | null = this.c.cursor): void {
-    const label = parts.length === 1 ? `Add ${parts[0]!.create!.reference}` : `Add ${parts.length} parts`;
-    this.carry(this.start({ parts, copper: new Map() }), from, label, parts.map((p) => p.id), to);
+  private carryNew(load: Required<Load>, from: Point | null, to: Point | null = this.c.cursor, label?: string): void {
+    const { parts, items } = load;
+    this.carry(this.start(load, from), from, label ?? (parts.length === 1 ? `Add ${parts[0]!.create!.reference}` : `Add ${parts.length} parts`), [...parts, ...items].map((p) => p.id), to);
   }
 
   private carry(move: Motion, from: Point | null, label: string, ids: string[], to: Point | null = this.c.cursor): void {
@@ -320,7 +398,13 @@ export class Editor {
     if (!this.carrying) return;
     const { move, label, ids } = this.carrying;
     this.stop();
-    this.commit(label, move.edits(), ids);
+    const problem = move instanceof Reshape ? move.problem() : null;
+    if (problem) this.refuse(problem);
+    else this.commit(label, move.edits(), ids);
+  }
+
+  private refuse(problem: string): void {
+    this.notify(`That isn't possible: ${problem.replace("the rect ", "the rectangle ")}.`);
   }
 
   cancel(): void {
@@ -351,7 +435,8 @@ export class Editor {
   private act(verb: string, change: (move: Carry) => void): void {
     if (this.carrying) {
       const { move } = this.carrying;
-      if (!(move instanceof Carry)) return; // a track that is sliding between its neighbours
+      if (!(move instanceof Carry)) return; // something that is sliding or changing its shape
+      if (this.carrying.ids.some((id) => this.isRounded(this.live.find(id) ?? -1))) return this.notify("A shape with rounded edges can only be moved.");
       change(move);
       this.hideCarried(); // other tracks may stay attached
       const { cursor } = this.c;
@@ -360,6 +445,7 @@ export class Editor {
     }
     const items = this.free("move");
     if (!items.length) return;
+    if (items.some((i) => this.isRounded(i))) return this.notify("A shape with rounded edges can only be moved. Turning or flipping it isn't possible yet.");
     const move = this.start(this.loadOf(items));
     change(move);
     this.commit(this.label(verb, items), move.edits(), items.map((i) => this.live.scene.ids[i]!));
@@ -367,7 +453,7 @@ export class Editor {
 
   /** Moves the selection, or what is being carried, by whole grid steps. False when there is nothing to move. */
   nudge(dx: number, dy: number): boolean {
-    const { grid, follow } = this.c.state;
+    const { grid } = this.c.state;
     if (this.carrying) {
       const { move } = this.carrying;
       move.moveBy(move.shift.x + dx * grid, move.shift.y + dy * grid);
@@ -379,8 +465,7 @@ export class Editor {
     if (!this.enabled || !this.selected().length) return false;
     const items = this.free("move");
     if (!items.length) return true;
-    const single = items.length === 1 && this.live.scene.kind[items[0]!] === KIND.track && follow;
-    const move = single ? new TrackDrag(this.live, items[0]!) : this.start(this.loadOf(items));
+    const move = this.sliding(items, null) ?? this.start(this.loadOf(items));
     move.moveBy(dx * grid, dy * grid);
     const edits = move.edits();
     if (!edits.length) return true;
@@ -399,13 +484,19 @@ export class Editor {
 
   // ---------------------------------------------------------------- properties
 
+  /** Whether the board's file has a place for an object being locked. */
+  canLock = (i: number): boolean => {
+    const { can, scene: { kind } } = this.live;
+    return kind[i] === KIND.text ? can.lockTexts : !this.isOwn(i) || can.zones;
+  };
+
   /** Locks or unlocks what is selected. */
   lock(locked: boolean): void {
-    const items = this.enabled && !this.carrying ? this.selected().filter((i) => Boolean(this.live.scene.locked[i]) !== locked) : [];
+    const items = this.enabled && !this.carrying ? this.selected().filter((i) => Boolean(this.live.scene.locked[i]) !== locked && this.canLock(i)) : [];
     if (items.length) this.commit(this.label(locked ? "Lock" : "Unlock", items), items.map((i) => this.edited(i, { locked })));
   }
 
-  private edited(i: number, after: ComponentState | TrackState | ViaState): Edit {
+  private edited(i: number, after: ComponentState | TrackState | ViaState | ZoneState | GraphicState | TextState): Edit {
     const target = this.live.target(i);
     return { kind: `edit_${target.kind}`, target, after } as Edit;
   }
@@ -440,6 +531,46 @@ export class Editor {
     if (this.enabled && items.length) this.commit(`${this.label("Edit", items)}: ${what}`, items.map((i) => this.edited(i, after)));
   }
 
+  /** Sets properties of zones, of drawings or of texts. An impossible shape is refused. */
+  editOwn(items: readonly number[], after: ZoneState | GraphicState | TextState, what: string): void {
+    if (!this.enabled || !items.length) return;
+    for (const i of items) {
+      const { kind, now } = this.live.ownAt(i)!;
+      const problem = kind === "zone" && ("outline" in after || "holes" in after) ? zoneProblem({ ...now, ...after }) : kind === "graphic" && "points" in after ? graphicProblem({ ...now, ...after }) : null;
+      if (problem) return this.refuse(problem);
+    }
+    this.commit(`${this.label("Edit", items)}: ${what}`, items.map((i) => this.edited(i, after)));
+  }
+
+  /** Puts a corner of a zone or drawing, or an end of a line, exactly where it was typed to be. What is joined to it goes along. */
+  moveCorner(i: number, k: number, to: Partial<Point>): void {
+    const grip = gripsOf(this.live.ownAt(i)!).find((g) => g.what === "corner" && g.k === k && !g.ring);
+    if (!this.enabled || this.live.scene.locked[i] || !grip) return;
+    const move = new Reshape(this.live, i, grip, this.c.state.follow);
+    move.moveBy((to.x ?? grip.at.x) - grip.at.x, (to.y ?? grip.at.y) - grip.at.y);
+    const problem = move.problem();
+    if (problem) this.refuse(problem);
+    else this.commit(`Reshape ${this.name(i)}`, move.edits(), [this.live.scene.ids[i]!]);
+  }
+
+  /** Where a corner can be added to a selected shape: on its edge next to a point. Null: it can't get one. */
+  cornerSpot(i: number, at: Point): Grip | null {
+    const own = this.enabled && !this.live.scene.locked[i] ? this.live.ownAt(i) : null;
+    return own && edgeAt(own, at);
+  }
+
+  addCorner(i: number, grip: Grip): void {
+    const { edits, ids } = { edits: cornerAdded(this.live, i, grip), ids: [this.live.scene.ids[i]!] };
+    if (edits.length) this.commit(`Add a corner to ${this.name(i)}`, edits, ids);
+    else this.notify("There is a corner already.");
+  }
+
+  /** Takes a corner away, or joins two lines that meet there. Null: that isn't possible. */
+  withoutCorner(i: number, grip: Grip): (() => void) | null {
+    const edits = cornerRemoved(this.live, i, grip);
+    return edits && (() => void this.commit(`Remove a corner of ${this.name(i)}`, edits, [this.live.scene.ids[i]!]));
+  }
+
   /** The pads that are one pin with this one, by their place in the footprint: those that share its number, if it has one. */
   pin(pad: number): number[] {
     const { scene, kindOf } = this.live;
@@ -457,4 +588,11 @@ export class Editor {
     const change = pin.filter((k) => pads[k]!.net !== net);
     if (change.length) this.edit(part, { pad_nets: Object.fromEntries(change.map((k) => [String(k), net])) }, `net of pad ${pads[pin[0]!]!.number || "without a number"}`);
   }
+}
+
+/** The points of a zone, drawing or text that say where it is. */
+function placesOf({ kind, now }: Own): Point[] {
+  if (kind === "text") return [{ x: now.x, y: now.y }];
+  const points = kind === "zone" ? now.outline : now.shape === "circle" ? now.points.slice(0, 1) : now.points;
+  return points.map(([x, y]) => ({ x, y }));
 }

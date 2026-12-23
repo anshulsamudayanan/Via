@@ -1,5 +1,5 @@
 /**
- * Parts, tracks and vias on their way to another place, with the copper that stays connected to them.
+ * Objects of the board on their way to another place, with what stays connected or joined to them.
  *
  * They share one motion: mirrored (a flip to the other side), turned, then shifted. A drag across the board and a
  * single key press use the same code, and nothing changes until the caller commits `edits()`.
@@ -9,34 +9,18 @@ import type { Footprint, Point } from "@via/types";
 
 import { addStroke, type Circle, type RenderComponent, renderComponent, type StrokeGroup } from "@/lib/pcb/render-model";
 import { rotate } from "@/lib/pcb/geometry";
+import { uuid } from "@/lib/uuid";
 
+import type { Ring } from "./board-objects";
 import { angle, applyState, carrier, type NewComponentState, type Placement, placementOf, round6 } from "./component-state";
 import type { Edit, TrackNow, TrackState } from "./edits";
 import { distanceTo } from "./hit-test";
-import { circleOf, type Drawable, type LiveBoard } from "./live-board";
+import { circleOf, type Drawable, type LiveBoard, type Own } from "./live-board";
+import { type Motion, NO_SNAP } from "./motion";
+import { added } from "./new-parts";
+import { endsAt, ownEdits, stretched } from "./reshape";
 import { KIND, SHAPE } from "./scene";
 import { pointSegmentDistance, touch } from "./shapes";
-
-/** Something that is moved with the pointer: parts and copper as they are (`Carry`), or a track between its neighbours (`TrackDrag`). */
-export interface Motion {
-  /** How far it has been moved. */
-  readonly shift: Point;
-  /** The point that is kept on the grid, where it is now. */
-  readonly lead: Point;
-  /** Moves everything by a distance, then the lead onto the grid. */
-  moveBy(x: number, y: number, snapped?: Snap): void;
-  edits(): Edit[];
-  /** Objects of the scene that are drawn by this meanwhile, not by the board. */
-  taken(): number[];
-  /** What keeps its shape: traced once, and drawn moved by `shift`. */
-  rigid(): { drawing: Drawable; boxes: readonly RenderComponent[] } | null;
-  /** Copper that doesn't, as it is now. */
-  copper(): Drawable | null;
-  /** Tells where places on the moved objects are now: an object of the scene, and the place as it was. */
-  places(): (i: number, p: Point) => Point;
-}
-export type Snap = (x: number, y: number) => readonly [number, number];
-export const NO_SNAP: Snap = (x, y) => [x, y];
 
 export interface Passenger {
   id: string;
@@ -48,9 +32,19 @@ export interface Passenger {
   create?: Omit<NewComponentState, keyof Placement>;
 }
 
+/** A zone, drawing or text that is moved as it is. */
+export interface Item {
+  id: string;
+  /** Its object in the scene, unless it isn't on the board yet. */
+  at?: number;
+  /** As it was picked up. */
+  own: Own;
+}
+
 /** What is to be moved. */
 export interface Load {
   parts?: readonly Passenger[];
+  items?: readonly Item[];
   /** Tracks and vias, as objects of the scene. Of a track that isn't moved as a whole: the one end that is. */
   copper?: ReadonlyMap<number, "whole" | "start" | "end">;
 }
@@ -82,7 +76,7 @@ export function trackEdit(live: LiveBoard, i: number, to: TrackState): Edit[] {
 }
 
 /** A new track like another one, somewhere else. The server takes labels of up to 300 characters; a net's name can be longer. */
-export const pieceOf = ({ width, layer, net }: TrackNow, start: Point, end: Point, id: string = crypto.randomUUID()): Edit => ({
+export const pieceOf = ({ width, layer, net }: TrackNow, start: Point, end: Point, id: string = uuid()): Edit => ({
   kind: "add_track", target: { kind: "track", id, label: net.slice(0, 300) }, after: { start, end, width, layer, net },
 });
 
@@ -145,10 +139,13 @@ export class Carry implements Motion {
   private mirrored = false;
   private ghost: { drawing: Drawable; boxes: readonly RenderComponent[] } | null = null;
   private held: { tracks: Map<number, Held>; vias: Map<number, number> } | null = null;
+  private readonly items: readonly Item[];
+  /** Lines and arcs that are joined to carried ones, by the ends that go along. */
+  private joined: Map<number, Set<"start" | "end">> | null = null;
 
   constructor(
     private readonly live: LiveBoard,
-    { parts = [], copper = new Map() }: Load,
+    { parts = [], items = [], copper = new Map() }: Load,
     /** Turns and flips go around this point. */
     private readonly pivot: Point,
     private readonly follow: boolean,
@@ -156,6 +153,7 @@ export class Carry implements Motion {
     private readonly anchor: Placement = parts[0] ? placementOf(parts[0].part) : { ...pivot, rotation: 0, side: "top" },
   ) {
     this.passengers = parts;
+    this.items = items;
     this.own = copper;
   }
 
@@ -190,7 +188,7 @@ export class Carry implements Motion {
   flip(): void {
     this.turn = angle(-this.turn);
     this.mirrored = !this.mirrored;
-    this.ghost = this.held = null;
+    this.ghost = this.held = this.joined = null;
   }
 
   moveBy(x: number, y: number, snapped = NO_SNAP): void {
@@ -216,6 +214,8 @@ export class Carry implements Motion {
       if (to.side !== from.side) after.side = to.side;
       if (Object.keys(after).length) edits.push({ kind: "edit_component", target: live.target(at!), after });
     }
+    for (const { id, at, own } of this.items) edits.push(...(at === undefined ? [added(id, this.moved(own), live.can)] : ownEdits(live, at, this.moved(own))));
+    for (const [i, own] of this.stretching()) edits.push(...ownEdits(live, i, own));
     const { tracks, vias } = this.followers();
     for (const [i, p] of vias) if (!same(p, live.via(i))) edits.push({ kind: "edit_via", target: live.target(i), after: p });
     for (const [i, { path, layer }] of tracks) {
@@ -225,12 +225,55 @@ export class Carry implements Motion {
     return edits;
   }
 
-  // ---------------------------------------------------------------- copper
-
   taken(): number[] {
     const { tracks, vias } = this.holding();
-    return [...this.passengers.flatMap((p) => p.at ?? []), ...tracks.keys(), ...vias.keys()];
+    return [...this.passengers.flatMap((p) => p.at ?? []), ...this.items.flatMap((p) => p.at ?? []), ...this.stretching().keys(), ...tracks.keys(), ...vias.keys()];
   }
+
+  // ---------------------------------------------------------------- zones, drawings and texts
+
+  /** One of them where it is now. */
+  private moved({ kind, now }: Own): Own {
+    const { turn, mirrored, live: { flip, kindOf, layers: table } } = this;
+    const ring = (r: Ring): Ring => r.map(([x, y]) => {
+      const p = this.point({ x, y });
+      return [p.x, p.y] as const;
+    });
+    if (kind === "zone") {
+      const layers = mirrored ? table.map((l) => l.name).filter((l) => now.layers.some((was) => flip(was) === l)) : now.layers;
+      return { kind, now: { ...now, outline: ring(now.outline), holes: now.holes.map(ring), layers } };
+    }
+    const layer = mirrored ? flip(now.layer) : now.layer;
+    if (kind === "graphic") return { kind, now: { ...now, points: ring(now.points), layer } };
+    // Only what belongs to a side is read from the other one when it is flipped.
+    const turned = mirrored && (layer !== now.layer || kindOf(layer) === "copper");
+    return { kind, now: { ...now, ...this.point(now), layer, rotation: angle(turn + (mirrored ? -now.rotation : now.rotation)), mirrored: now.mirrored !== turned } };
+  }
+
+  /** The lines and arcs that are joined to carried ones, where they are now. */
+  private stretching(): Map<number, Own> {
+    const { live, items, mirrored } = this;
+    if (!this.joined) {
+      this.joined = new Map();
+      const carried = new Set(items.map(({ at }) => at));
+      for (const { at, own: { kind, now } } of this.follow ? items : []) {
+        if (at === undefined || kind !== "graphic" || (now.shape !== "line" && now.shape !== "arc") || (mirrored && live.flip(now.layer) !== now.layer)) continue;
+        for (const p of [now.points[0]!, now.points.at(-1)!]) {
+          for (const { i, end } of endsAt(live, now.layer, p, (k) => carried.has(k))) this.joined.set(i, (this.joined.get(i) ?? new Set()).add(end));
+        }
+      }
+    }
+    return new Map([...this.joined].map(([i, ends]) => {
+      const g = live.graphic(i);
+      const to = (end: "start" | "end", [x, y]: Ring[number]) => {
+        const p = this.point({ x, y });
+        return ends.has(end) ? ([p.x, p.y] as const) : undefined;
+      };
+      return [i, { kind: "graphic", now: stretched(g, to("start", g.points[0]!), to("end", g.points.at(-1)!)) }];
+    }));
+  }
+
+  // ---------------------------------------------------------------- copper
 
   /** Where the held tracks and vias are now. */
   private followers(): { tracks: Map<number, Bent>; vias: Map<number, Point> } {
@@ -323,11 +366,11 @@ export class Carry implements Motion {
     return this.draw([], false);
   }
 
-  /** `whole`: the tracks and vias that are moved as they are, otherwise those that follow. */
+  /** `whole`: what is moved as it is, otherwise what follows. */
   private draw(parts: RenderComponent[], whole: boolean): Drawable | null {
-    const { live, own } = this;
+    const { live } = this;
     const { tracks, vias } = this.followers();
-    const wanted = (i: number) => (own.get(i) === "whole") === whole;
+    const wanted = (i: number) => (this.own.get(i) === "whole") === whole;
     const paths = new Map<string, Map<number, StrokeGroup>>();
     for (const [i, { path, layer }] of tracks) {
       if (!wanted(i)) continue;
@@ -335,6 +378,7 @@ export class Carry implements Motion {
       addStroke(paths.get(layer)!, live.track(i).width, path.slice(1).flatMap((b, k) => [path[k]!.x, path[k]!.y, b.x, b.y]));
     }
     const circles: Circle[] = [...vias].filter(([i]) => wanted(i)).map(([i, p]) => circleOf({ ...live.via(i), ...p }));
-    return paths.size || circles.length ? live.drawable({ parts, tracks: new Map([...paths].map(([l, groups]) => [l, [...groups.values()]])), vias: circles }) : null;
+    const own = whole ? this.items.map((item) => this.moved(item.own)) : [...this.stretching().values()];
+    return paths.size || circles.length || own.length ? live.drawable({ parts, tracks: new Map([...paths].map(([l, groups]) => [l, [...groups.values()]])), vias: circles, own }) : null;
   }
 }

@@ -7,13 +7,15 @@
 
 import type { DesignConstraintsSummary, Point } from "@via/types";
 
-import type { Snap } from "./carry";
+import { uuid } from "@/lib/uuid";
+
 import { type Clearance, classRule, type Conflict, KICAD_DEFAULTS } from "./clearance";
 import { round6 } from "./component-state";
 import type { Connectivity, Piece } from "./connectivity";
 import type { Edit } from "./edits";
 import { distanceTo } from "./hit-test";
 import type { LiveBoard } from "./live-board";
+import type { Snap } from "./motion";
 import { exists, KIND, netObjects, SHAPE } from "./scene";
 import { disc, gap, pointSegmentDistance, segment } from "./shapes";
 
@@ -317,7 +319,7 @@ export class Route {
   /** What puts everything that was clicked on the board, without tracks that would only double others. */
   edits(): Edit[] {
     const name = this.live.scene.nets[this.net]?.name ?? "";
-    const target = (kind: "track" | "via") => ({ kind, id: crypto.randomUUID(), label: name.slice(0, 300) });
+    const target = (kind: "track" | "via") => ({ kind, id: uuid(), label: name.slice(0, 300) });
     return [
       ...this.legs.filter((leg) => !this.isThere(leg)).map((leg): Edit => ({ kind: "add_track", target: target("track"), after: { ...leg, net: name } })),
       ...this.vias.map((v): Edit => ({ kind: "add_via", target: target("via"), after: { ...v, net: name } })),
