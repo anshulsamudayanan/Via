@@ -88,12 +88,9 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
             if not slots.acquire(blocking=False):
                 self._send(503, {"ok": False, "error": {"code": "busy", "message": "KiCad is busy; retry later."}})
                 return
+            status = 200
             try:
-                try:
-                    files = read_bundle(data, config.limits)
-                except BundleError as exc:
-                    self._send(400, {"ok": False, "error": {"code": "invalid_bundle", "message": str(exc)}})
-                    return
+                files = read_bundle(data, config.limits)
                 if self.path == "/drc":
                     payload = run_drc(files, config.limits, config.kicad_cli).to_json("report")
                 else:
@@ -101,9 +98,11 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
                 if "kicad" not in version:
                     version["kicad"] = kicad_version(config.kicad_cli)
                 payload["kicad_version"] = version["kicad"]
-                self._send(200, payload)
+            except BundleError as exc:
+                status, payload = 400, {"ok": False, "error": {"code": "invalid_bundle", "message": str(exc)}}
             finally:
-                slots.release()
+                slots.release()  # before the answer: whoever gets it may ask for the next thing at once
+            self._send(status, payload)
 
     return Handler
 

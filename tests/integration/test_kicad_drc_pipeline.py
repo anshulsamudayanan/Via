@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from tests.integration.conftest import register
+from via_api import eda
 
 FIXTURES = Path(__file__).resolve().parents[1] / "engineering" / "fixtures"
 REF = (FIXTURES / "via_reference_v8.kicad_pcb").read_bytes()
@@ -72,13 +73,23 @@ def test_bare_board_uses_default_rules(client, fake_eda):
     ("mode", "message"),
     [("fail", "KiCad couldn't load or check this board."), ("busy", "KiCad is busy; retry later.")],
 )
-def test_service_errors_skip_the_check_with_the_reason(client, fake_eda, mode, message):
+def test_service_errors_skip_the_check_with_the_reason(client, fake_eda, monkeypatch, mode, message):
+    monkeypatch.setattr(eda, "BUSY_WAIT_SECONDS", 0)
     _, behaviour = fake_eda
     behaviour["mode"] = mode
     run = analyse(client, "ref.kicad_pcb", REF)
     assert run["status"] == "succeeded"  # other checks still ran
     drc = next(c for c in run["checks"] if c["check_id"] == "kicad_drc")
     assert drc["status"] == "skipped" and message in drc["message"]
+
+
+def test_a_busy_kicad_is_asked_again(client, fake_eda, monkeypatch):
+    received, behaviour = fake_eda
+    behaviour["mode"] = "busy"
+    monkeypatch.setattr(eda.time, "sleep", lambda _: behaviour.update(mode="ok"))
+    run = analyse(client, "ref.kicad_pcb", REF)
+    assert len(received) == 2
+    assert next(c for c in run["checks"] if c["check_id"] == "kicad_drc")["status"] == "ok"
 
 
 def test_unreachable_service_skips_the_check(client, settings):

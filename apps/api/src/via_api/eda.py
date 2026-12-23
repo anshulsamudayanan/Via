@@ -51,10 +51,11 @@ class EdaClient:
         return self._post("drc", bundle)
 
     def fill(self, bundle: bytes) -> dict[str, Any]:
-        """Someone is waiting for this one, so when KiCad is busy it is worth trying again."""
-        return self._post("fill", bundle, until=time.monotonic() + BUSY_WAIT_SECONDS)
+        return self._post("fill", bundle)
 
-    def _post(self, path: str, bundle: bytes, until: float = 0) -> dict[str, Any]:
+    def _post(self, path: str, bundle: bytes, until: float | None = None) -> dict[str, Any]:
+        """When KiCad is busy with other boards, this waits for it: an answer without KiCad's would be incomplete."""
+        until = time.monotonic() + BUSY_WAIT_SECONDS if until is None else until
         req = urllib.request.Request(  # noqa: S310 - internal service URL from settings
             f"{self.base_url}/{path}",
             data=bundle,
