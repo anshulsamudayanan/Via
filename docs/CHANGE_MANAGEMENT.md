@@ -217,8 +217,10 @@ KiCad and compares the two: position, copper shape, text placement and justifica
 keep-outs, layers and nets, to within 3 nm, and every number of every track and via exactly. Over the
 fixture that holds every construct and the ten real boards (KiCad 5.1 to 9.0), 97,598 edits give 0
 differences with KiCad 9.0.6. With `--open`, KiCad 5.1.5, 6.0.2, 7.0.11, 8.0.9 and 9.0.6 open VIA's edits of
-the boards made for them and read the same parts, pads, tracks, vias and nets. The script needs Docker, so it is
-run by hand when `footprint_edit.py` or `track_edit.py` changes, not in CI.
+the boards made for them and read the same parts, pads, tracks, vias and nets. The same run edits, adds and removes
+zones, keep-out areas, drawings and texts, renames layers and changes their number, and each KiCad version reads every
+corner, setting, layer and the stackup as VIA wrote them. The script needs Docker, so it is run by hand when one of the
+`*_edit.py` modules changes, not in CI.
 
 ## Verification
 
@@ -230,6 +232,9 @@ run by hand when `footprint_edit.py` or `track_edit.py` changes, not in CI.
   of its drawings;
 - every track (width, ends, layer, net, lock);
 - every via (position, diameter, drill, layers, net, lock);
+- every zone (corners, cut-outs, layers, net, settings, rules, lock), drawing and text of the board;
+- the layer table and the stackup;
+- the copper of zones, when KiCad has filled them;
 - outline bounding box and closure;
 - object counts.
 

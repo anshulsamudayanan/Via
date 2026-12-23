@@ -166,7 +166,7 @@ All tables: UUID primary keys, `created_at`/`updated_at` as `timestamptz` in UTC
 
 1. `POST /api/v1/designs/{id}/analysis-runs`: auth, then `editor` on the project, then an active project and a parsed revision. An identical queued or running run is returned instead of a new one; otherwise the rate limit is applied and a `queued` run is created → `202`.
 2. Worker `analyze_run` (heartbeat, reaper-recoverable):
-   - loads the stored normalized design (schema 1.1+; older designs are re-imported first);
+   - loads the stored normalized design (stored by an older version of the parser: its file is read again first);
    - runs `via_pcb.analysis` checks in-process; analysis reads only VIA's own validated model, never vendor files;
    - persists findings, evidence and per-check provenance;
    - carries human review decisions over by fingerprint.

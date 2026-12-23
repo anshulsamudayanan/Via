@@ -36,8 +36,9 @@ model, then exploring them in a secure, project-based workspace.
 - **VIA Studio**: a full-window workspace for a parsed board. Select anything on the canvas, trace nets, work by
   layer and read exact properties and constraints. Move, turn, flip, copy, place and delete components, and edit
   their values, fields and nets. Draw tracks, place vias and reshape both, with missing connections, short circuits
-  and clearances shown live by KiCad's rules. Everything can be undone, and an unsaved draft survives a closed tab.
-  Saving edits your original KiCad file and makes the next revision. Outline and zone editing and checks inside
+  and clearances shown live by KiCad's rules. Draw and reshape the board outline, copper zones, keep-out areas, shapes
+  and texts, change the copper layers, and have KiCad fill the zones. Everything can be undone, and an unsaved draft
+  survives a closed tab. Saving edits your original KiCad file and makes the next revision. Checks and proposals inside
   Studio are next; see [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md).
 - **AI foundation:** provider interfaces, disabled unless configured; project data is
   only usable with the project owner's explicit consent.

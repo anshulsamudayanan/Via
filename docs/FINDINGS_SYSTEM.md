@@ -66,7 +66,7 @@ An **analysis run** (`analysis_runs`, `kind = pcb_analysis`) analyses one revisi
 - **Timing and attempts:** timings, `attempt`, `triggered_by`.
 
 Runs are **immutable history**. Re-running creates a new run; old runs and their findings stay.
-Designs parsed before schema 1.1 (no object ids) are re-imported with the current parser before
+Designs stored with an older version of the model are re-imported with the current parser before
 analysis; the run records the parser version actually used.
 
 Runs execute on the worker (`via_api.jobs.analyze_run`) with the same recovery as imports:

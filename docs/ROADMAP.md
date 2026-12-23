@@ -186,7 +186,7 @@ Decisions (owner, 2026-11-26):
   - findings, evidence and append-only review history;
   - run provenance: config, per-check outcome and version, analysis/parser/schema versions;
   - immutable run history.
-- **Worker:** `analyze_run` with the same heartbeat and reaper recovery as imports; designs parsed before schema 1.1 are re-imported first.
+- **Worker:** `analyze_run` with the same heartbeat and reaper recovery as imports; designs stored by an older version of the parser are re-imported first.
 - **API:**
   - checks catalog;
   - start (idempotent, rate limited), run history and status;
@@ -260,7 +260,11 @@ Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITE
   the whole board, live and with its pours; clearances by KiCad's rules while drawing. Model schema 1.2 (filled copper),
   new kinds of edits in the existing draft endpoints, no migration. Connections and clearances give KiCad 9.0.6's own
   numbers on the real boards.
-- **5.4 Advanced editing**, **5.5 Intelligence**, **5.6 Professionalization**: planned.
+- **5.4 Advanced editing ✅** draw and reshape the board outline, copper zones, keep-out areas, lines, shapes and texts;
+  settings of zones; the number, names and types of copper layers; zones filled by KiCad 9 itself, for a draft and when
+  saving. Model schema 1.3, three endpoints (fill a draft, ask for the result, read an old revision again), no migration.
+  KiCad 5 to 9 open what VIA writes and read the same zones, drawings, texts and layers.
+- **5.5 Intelligence**, **5.6 Professionalization**: planned.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 

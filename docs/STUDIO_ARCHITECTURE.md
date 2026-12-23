@@ -42,16 +42,16 @@ Two consequences:
 |---|---|---|---|
 | 1 | PCB data model | `services/pcb-engine` `via_pcb.models`; mirrored in `packages/types` | exists |
 | 2 | Rendering engine | `apps/web/lib/pcb` (render model, batches) and `apps/web/lib/studio` (scene, overlay) | 5.1 |
-| 3 | Editing engine | Operations in `via_opt.changes`, written to the file by `via_pcb.patch`, `footprint_edit` and `track_edit`; client document in `apps/web/lib/studio` | 5.2, 5.3 |
+| 3 | Editing engine | Operations in `via_opt.changes` and `board_objects`, written to the file by `via_pcb.patch`, `footprint_edit`, `track_edit`, `zone_edit`, `drawing_edit` and `layer_edit`; client document in `apps/web/lib/studio` | 5.2 to 5.4 |
 | 4 | Connectivity engine | `via_pcb.analysis.connectivity`, with a copy in `apps/web/lib/studio/connectivity.ts` for live feedback; both are held to KiCad's own counts | 5.3 |
 | 5 | Routing engine | `apps/web/lib/studio` (`route.ts`, `routing.ts`, `clearance.ts`); the server validates what comes out like any other edit | 5.3 |
 | 6 | Validation engine | `via_pcb.analysis` and KiCad DRC (`eda-runner`) | exists, wired in 5.5 |
 | 7 | Optimization engine | `services/optimization` | exists, wired in 5.5 |
 | 8 | AI integration | `services/ai-engine`; may only produce *proposed* changes | exists, wired in 5.5 |
 
-No new service, queue or database is needed.
+No new service, queue or database is needed. Zones are filled by KiCad itself, in the service that also runs its DRC.
 
-## 3. Editing (5.2 and 5.3)
+## 3. Editing (5.2 to 5.4)
 
 **One operation type.** An edit is a `Change`: it names an object by its stable id and says what its state *is*
 afterwards. The server reads the value before from the parsed design. A client value is never trusted.
@@ -70,7 +70,7 @@ save -> one change per object -> patch the original file -> parse it again and c
 | **Undo moves a cursor** | The board is always the revision plus the transactions up to the cursor, worked out per object. No inverse operations to get wrong |
 | **The draft is on the server, one per person and revision** | A crash or a closed tab loses nothing that was sent. Every write names the version it started from, so two tabs can't overwrite each other. Rules: [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts) |
 | **Saving is a change set** | Lineage, comparison, roll-back, follow-up analysis and the download come with it. A board file is stored per save, never per edit |
-| **The browser works out an edit by itself** | Dragging can't wait for a server. `component-state.ts` is the counterpart of `footprint_edit.py` and `track_edit.py`; `edit-parity.test.ts` holds both to the same result on every part, track and via of every test board. What is written is the server's result alone |
+| **The browser works out an edit by itself** | Dragging can't wait for a server. `component-state.ts` is the counterpart of `footprint_edit.py` and `track_edit.py`, and `board-objects.ts` that of `board_objects.py`; `edit-parity.test.ts` holds both to the same result on every part, track, via, zone, drawing and text of every test board. What is written is the server's result alone |
 | **Objects keep their place in the scene** | New parts get places behind the others, and removed ones keep theirs. Selection and undo never have to look for an object that has moved in the list |
 
 ### What moves with a part
@@ -115,8 +115,8 @@ are those of the board on the screen, saved or not.
   Delaunay triangulation (`delaunator`, as in KiCad). What the edits took apart is marked and listed first.
 - **Short circuits** are where copper of two nets touches. Those with a pour aren't looked for, because KiCad fills
   pours again around the new copper.
-- **Pours are as KiCad left them in the file.** VIA doesn't fill zones, so near a pour the picture is only right again
-  after pressing B in KiCad. Studio says so in its messages.
+- **Pours count as they were last filled.** After an edit that moves copper, what a zone connects may be different, and
+  Studio says that the zones are out of date until they are filled again.
 
 ### Clearances
 
@@ -127,6 +127,42 @@ marked. A part or track that is moved isn't refused, since it may be on its way 
 
 Not looked at: pours, which KiCad clears when it fills them, and custom rules (`.kicad_dru`). KiCad's own DRC, run
 after saving, has the last word.
+
+### Zones, the outline, drawings and texts
+
+Zones, keep-out areas, lines, rectangles, circles, arcs, polygons and texts are objects like parts and tracks: picked,
+moved, turned, flipped, copied, locked, deleted, and edited by exact numbers. Board edges are drawings on Edge.Cuts.
+([What is written to the file](CHANGE_MANAGEMENT.md#editing-zones))
+
+- **Drawing.** Each tool goes by clicks (or the arrow keys and Enter), with a bar for layer, net and sizes. An area is
+  finished by a click on its first corner or a second one at its last; lines go on from corner to corner until then and are
+  one undo step. Backspace takes back the last click. Another tool, Esc or saving keeps what makes a shape already,
+  "Cancel" doesn't.
+- **Sizes** are those most used on the layer, then KiCad's own defaults, not below the project's smallest text.
+- **Reshaping.** Every corner and the middle of every edge is a handle. An edge slides between its neighbours. On a board
+  outline made of separate lines, the lines that meet at a corner go along ("Connected tracks follow what is moved"), so
+  it stays closed. Corners are added and removed in the object menu, and typed in the properties.
+- **The outline** is checked after every edit. Where it is open, the ends are marked on the board and listed in the
+  board's properties, each a click away.
+- **A shape that can't be made is refused with the reason**, in the browser and again by the server: an area that crosses
+  itself, a cut-out outside, spokes narrower than the minimum width, a drawing without a line.
+- **What the board's KiCad version can't store isn't offered.** KiCad 5 has no rectangles, no zone names or island
+  settings, and no lock for drawings, zones and texts.
+
+### Filling zones
+
+KiCad computes the copper, not VIA: "Fill all zones" (B) sends the board with all its edits through the worker to KiCad 9
+and shows what comes back. It is a step like any other: undoing it shows the copper from before. The step is kept in
+the draft, the copper isn't, so after a reload it has to be asked for again. Saving fills the zones by itself when
+copper moved ([when exactly, and with whose clearances](CHANGE_MANAGEMENT.md#filling-zones)). Copper from before an edit
+stays visible and is called out of date; a zone that was reshaped shows none.
+
+Without the KiCad service nothing is filled, and Studio says so. All other editing works as before.
+
+### Layers
+
+The Layers dialog changes how many copper layers the board has, their names and their type, one undoable step each. A
+layer with something on it can't be taken away; the dialog names what it is.
 
 ### Placing footprints
 
@@ -139,10 +175,8 @@ can't be placed: VIA has no footprint library, and importing `.kicad_mod` files 
 
 | Gap | Milestone |
 |---|---|
-| Filling zones; ids for board graphics and outline segments; text | 5.4 |
 | Proposals from Optimize and the AI in a draft, each with an explicit accept | 5.5 |
-
-These need API, database and schema changes, so each is confirmed with the project owner first.
+| Opening, comparing and restoring revisions | 5.6 |
 
 ## 4. Canvas architecture
 
@@ -197,12 +231,16 @@ check runs after the edit is on screen (`useDeferredValue`).
 
 ## 5. Known limits
 
-- Silkscreen and fab **text is not drawn**; reference designators can be shown as labels.
-- **Copper pours are drawn as outlines**, not as filled copper.
+- **Text of footprints is not drawn**, only the board's own. Reference designators can be shown as labels.
+- **Texts are drawn in a plain typeface** at KiCad's size, with variables such as `${REVISION}` as they are in the file, and
+  without the bars over negated names or the box of knockout text.
+- **Not read, and so neither shown nor edited: curves, text boxes, tables, dimensions, images and targets.** They stay in
+  the file as they are, and the messages list them.
 - **Custom, trapezoid and chamfered pads** are drawn and picked by their bounding rectangle.
-- Board drawings are selected by position in the file, because they have no stable id.
-- Revisions stored with schema 1.0 have no object ids. They can be viewed. To edit one, upload the board again.
-- **Zones, drawings and the outline can't be edited yet**: 5.4.
+- A revision that an older version of VIA has read is read again from its file when somebody who can edit opens it.
+- **Zones and polygons with rounded edges can only be moved**, turned and copied, not reshaped: VIA knows them as short lines.
+- **Text on copper doesn't count** in clearances while routing. Teardrops are filled, but don't follow a track that moved.
+- Panning a board with large filled zones is slower than without them ("Objects" can hide them).
 - **Routing draws what you click.** It doesn't push other tracks aside, look for a way around, remove loops, or tune
   lengths and differential pairs.
 - New tracks are straight and new vias go through the whole board. Arcs, and blind, buried and micro vias of a board are
@@ -210,7 +248,7 @@ check runs after the edit is on screen (`useDeferredValue`).
 - Custom, trapezoid and chamfered pads count as their bounding rectangle in connections and clearances too. Pads and vias
   with a different size per layer, removed unused rings, and text or drawings on copper inside footprints aren't modelled.
 - **The schematic isn't changed.** *Update PCB from Schematic* in KiCad sets references, values and nets back.
-- **Copper pours are out of date after a move or a new track** until they are filled again in KiCad (B).
+- **Copper pours are out of date after a move or a new track** until they are filled again (B), or the board is saved.
 - Only footprints that the board uses can be placed (section 3).
 - Some edits are refused when saving, with the reason, because VIA would have to guess: see
   [Editing footprints](CHANGE_MANAGEMENT.md#editing-footprints). The draft is kept.
@@ -290,7 +328,7 @@ Real graphics hardware wasn't available to measure.
 | 5.1 | Studio foundation: workspace, canvas, layers, navigation, object selection, rendering architecture | done |
 | 5.2 | Component editing: move, turn, flip, copy, place, delete, properties, fields, nets; draft with undo and redo; saving into the original file | done |
 | 5.3 | Routing: drawing tracks, vias, editing both, what is connected and what is missing, clearances | done |
-| 5.4 | Outline, zones and fills, more object editing | planned |
+| 5.4 | Advanced editing: board outline, copper zones and their filling, keep-out areas, drawings, texts, copper layers | done |
 | 5.5 | Analysis, Optimize, Learn and AI inside Studio, with approvals | planned |
 | 5.6 | Version history, export validation in KiCad, performance, shortcuts, documentation | planned |
 
@@ -349,3 +387,22 @@ No API, database, authorization or parser change.
    numbers. `edit-parity.test.ts` compares every kind of edit of tracks and vias in the browser with the file that the
    engine writes. `real-boards.test.ts` moves every part of two boards and checks that nothing comes apart. A net is
    drawn, saved, downloaded and compared in `e2e/studio.spec.ts`.
+
+### What 5.4 consists of
+
+1. Engine: `via_pcb/zone_edit.py`, `drawing_edit.py`, `layer_edit.py` (each in the style of the KiCad version that wrote the
+   file), `via_opt/states.py` (what a zone, drawing, text or layer can be) and `board_objects.py` (what a board can take);
+   model schema 1.3 (identity and locks of drawings and texts, board texts, all settings of zones).
+2. Filling: `via_eda/fill_zones.py` has KiCad fill the zones, `via_pcb/zone_fill.py` puts the copper into the file and checks
+   that nothing else changed.
+3. API: the new kinds of edits in drafts and change sets, `POST` and `GET /designs/{id}/draft/fill`, and
+   `POST /revisions/{id}/reimport` for boards that an older version has read. No migration, no change to access rules.
+4. Browser, no React: `board-objects.ts` (what an edit does to a zone, drawing, text or layer), `outline.ts` (is the edge
+   closed, and where not), `reshape.ts` (handles), `drawing.ts` (the tools), filled copper in `render-model.ts` and
+   `live-board.ts`.
+5. Interface: tools with their bar (`draw-options.tsx`), properties (`own-properties.tsx`), the Layers dialog
+   (`layers-dialog.tsx`), one View menu for zoom, grid and labels.
+6. Tests: `scripts/kicad_compare.py` has KiCad 5 to 9 open what VIA writes and compares every zone, drawing, text and layer;
+   `scripts/kicad_fill.py` fills real boards; `edit-parity.test.ts` compares the browser with the engine;
+   `drawing.test.ts`, `reshape.test.ts`, `outline.test.ts` and `board-objects.test.ts` cover the tools and rules by hand-derived
+   numbers; `e2e/studio.spec.ts` draws a zone, a frame and a text and finds them in the file.

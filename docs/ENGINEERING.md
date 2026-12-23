@@ -77,8 +77,8 @@ The web viewer renders `GET /api/v1/pcb/{design_id}/normalized` through its own 
 | Pads | Rotated outlines on every copper layer they're on: `circle` as a circle, `oval` as a stadium (a circle when its sides are equal), `roundrect` with its real corner radius (schema 1.1+). `rect` is exact; `trapezoid`, `chamfered_rect`, `custom`, and `roundrect` without a stored ratio are drawn as their rotated bounding rectangle, because their exact outlines aren't in the normalized model |
 | Drills | Round and slotted (oval) holes, punched out in the background colour |
 | Vias | Annular ring + drill |
-| Zones | Outline polygon at low opacity, not the filled copper (stated in the viewer). The copper is in the model since schema 1.2 and counts in connections; drawing it comes with zone filling in Studio 5.4 |
-| Silkscreen, fab, courtyard, mask, paste, user layers | Their graphics; text is not parsed, so it isn't drawn |
+| Zones | The copper KiCad filled them with, and the outline at low opacity. A zone without copper in the file shows its outline only |
+| Silkscreen, fab, courtyard, mask, paste, user layers | Their graphics, and the board's own texts in a plain typeface of KiCad's size. Text of footprints is not in the model, so it isn't drawn |
 | Components | Selection box from the courtyard (falls back to fab/silk graphics, then pads) |
 
 Performance (Chromium, 1440×900): the 8k-track `video` board renders at about 32 ms per
