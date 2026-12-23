@@ -1005,6 +1005,8 @@ export interface CandidateValidation {
   resolved_problems: number;
   constraint_violations: string[];
   notes: string[];
+  /** Left out of what older runs have stored. */
+  constraints?: ConstraintResult[];
 }
 
 export interface Candidate {
@@ -1049,6 +1051,34 @@ export interface OptimizationComparison {
   pareto: string[];
   dominance: Record<string, string[]>;
 }
+
+/** What the optimizer is asked for. */
+export interface OptimizationGoals {
+  objectives: Objective[];
+  constraints?: Record<string, unknown>;
+  options?: Record<string, unknown>;
+  weights?: Partial<Record<Objective, number>>;
+}
+
+/** One change of a proposal for a board in Studio, with the edits that make it, or the reason why Studio can't. */
+export interface ProposedChange extends DesignEdit {
+  before: Record<string, unknown>;
+  reason: string;
+  edits: DesignEdit[];
+  blocked: string | null;
+}
+
+/** An optimization candidate for a board with its unsaved edits. It isn't stored: it lasts an hour. */
+export interface Proposal
+  extends Omit<Candidate, "id" | "run_id" | "status" | "status_reason" | "change_count" | "exportable_changes" | "lifecycle" | "constraints_evaluated" | "applied_revision"> {
+  changes: ProposedChange[];
+  details: Record<string, unknown>;
+}
+
+export type DraftProposals =
+  | { status: "none" | "running" }
+  | { status: "failed"; message: string }
+  | { status: "done"; candidates: Proposal[]; baseline: Record<string, number | null>; pareto: string[]; notes: string[]; analysis: OptimizationAnalysis };
 
 // --- Stage 2: change management ------------------------------------------------------------
 

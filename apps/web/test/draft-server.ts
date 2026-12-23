@@ -1,5 +1,5 @@
 import { ApiError } from "@via/api-client";
-import type { BoardCheck, DesignDraft, DraftFill, DraftUpdate } from "@via/types";
+import type { BoardCheck, DesignDraft, DraftFill, DraftProposals, DraftUpdate } from "@via/types";
 import { vi } from "vitest";
 
 import { boardCheck } from "./board-check";
@@ -29,6 +29,9 @@ export class DraftServer {
   analysis: BoardCheck = boardCheck([], { status: "none" });
   checks: BoardCheck[] = [];
   checkedVersions: (string | null)[] = [];
+  /** What the optimizer was asked for, and what the next requests for its proposals are told. */
+  asked: { version: string | null; [key: string]: unknown }[] = [];
+  proposed: DraftProposals[] = [];
 
   readonly drafts = {
     get: async (): Promise<DesignDraft> => ({
@@ -72,6 +75,12 @@ export class DraftServer {
     },
     checked: async (_design: string, _revision: string, version?: string | null): Promise<BoardCheck> =>
       !version ? this.analysis : this.checkedVersions.includes(version) ? (this.checks.shift() ?? boardCheck([], { status: "running" })) : boardCheck([], { status: "none" }),
+    optimize: async (_design: string, body: { version: string | null }) => {
+      if (body.version !== this.version) throw conflict;
+      return { request: String(this.asked.push(structuredClone(body))) };
+    },
+    proposals: async (_design: string, _revision: string, version: string | null, request: string): Promise<DraftProposals> =>
+      this.asked[Number(request) - 1]?.version === version ? (this.proposed.shift() ?? { status: "running" }) : { status: "none" },
   };
   readonly changes = { status: async () => this.statuses.shift() ?? { status: "applying" } };
 }

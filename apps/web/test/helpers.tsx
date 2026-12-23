@@ -96,6 +96,7 @@ export function mockClient(overrides: Record<string, Record<string, unknown>> = 
     drafts: {
       get: vi.fn().mockResolvedValue({ version: null, cursor: 0, transactions: [], save: null, others: [] }), update: vi.fn(), discard: vi.fn(), save: vi.fn(),
       check: vi.fn(), checked: vi.fn().mockResolvedValue({ status: "none", message: null, findings: [], checks: [], zones: null, compared_with: null, resolved: [] }),
+      optimize: vi.fn(), proposals: vi.fn(),
     },
     request: vi.fn(),
   } as Record<string, unknown>;

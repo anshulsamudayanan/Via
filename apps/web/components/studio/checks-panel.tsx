@@ -5,14 +5,14 @@
 import type { BoardCheck, BoardFinding, FindingDetail, Severity } from "@via/types";
 import { cn, Spinner } from "@via/ui";
 import { AlertTriangle, ChevronDown, ChevronRight, Info, ScanSearch, X } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Review } from "@/components/analysis/finding-parts";
 import { groupFindings, ruleLabel } from "@/lib/finding-groups";
 import { SOURCE_LABEL, VERIFICATION_LABEL } from "@/lib/findings";
 
 import { useStore, useStudio } from "./context";
-import { Note, Row, VirtualList } from "./parts";
+import { Note, Part, plural, Row, VirtualList } from "./parts";
 import { Act } from "./route-options";
 
 type Shown = "all" | "new" | "solved";
@@ -32,7 +32,6 @@ function Bad({ severity }: { severity: Severity }) {
 }
 
 const checkName = (id: string) => (id === "kicad_drc" ? "KiCad's design rules" : ruleLabel(id));
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 export function ChecksPanel() {
   const { checks, sync } = useStudio(); // which also says when the board changes
@@ -156,13 +155,6 @@ function About({ result }: { result: BoardCheck }) {
     </div>
   );
 }
-
-const Part = ({ title, children }: { title: string; children: ReactNode }) => (
-  <section>
-    <h4 className="mb-0.5 text-muted">{title}</h4>
-    {children}
-  </section>
-);
 
 /** One finding with its evidence. */
 function Finding({ f, solved }: { f: BoardFinding; solved: boolean }) {

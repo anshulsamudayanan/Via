@@ -282,7 +282,7 @@ export class DraftSync extends Store<SyncState> {
 
   /** Makes the next revision of the edits in effect. */
   async save(): Promise<void> {
-    if (this.state.saving || !this.c.state.editable) return;
+    if (this.state.saving || this.c.editor.undecided() || !this.c.state.editable) return;
     this.c.finishDrawing(); // what was clicked of a track or a shape is saved too
     this.c.setEditable(false);
     this.set({ saving: true, failure: null });

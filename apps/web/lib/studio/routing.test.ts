@@ -485,7 +485,7 @@ describe.skipIf(!projectBoards.length)("real boards", () => {
       expect([now.name, tracks, vias, now.vias, editor.connectivity.missing]).toEqual([before.name, [], [], before.vias, []]);
       if (exact) expect(Math.abs(now.length - before.length)).toBeLessThan(1e-3);
     }
-    expect(s.ids.filter((_, i) => exists(s, i) && isCopper(i) && editor.conflictOf(i))).toEqual([]);
+    expect(s.ids.filter((_, i) => exists(s, i) && isCopper(i) && editor.clearance.of(i))).toEqual([]);
     expect(editor.connectivity.shorts).toEqual([]);
     expect(done.exact).toBeGreaterThan(0);
     expect(done.refused).toBeLessThanOrEqual(2);

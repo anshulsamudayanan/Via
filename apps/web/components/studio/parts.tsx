@@ -208,6 +208,16 @@ export function SectionTitle({ children }: { children: ReactNode }) {
 /** What a panel has to say when it has nothing to list, or about its list. */
 export const Note = ({ children }: { children: ReactNode }) => <p className="max-w-3xl shrink-0 overflow-y-auto px-3 py-2 text-xs leading-relaxed text-muted">{children}</p>;
 
+/** A titled part of what is said about one thing. */
+export const Part = ({ title, children }: { title: string; children: ReactNode }) => (
+  <section>
+    <h4 className="mb-0.5 text-muted">{title}</h4>
+    {children}
+  </section>
+);
+
+export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
 /** Sorts names with their numbers counted: R2 before R10. */
 export const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 

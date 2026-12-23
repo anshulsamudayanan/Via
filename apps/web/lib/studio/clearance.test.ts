@@ -204,7 +204,7 @@ describe.skipIf(!projectBoards.length)("Studio finds the same tracks and vias to
       }), { ...DEFAULT_PREFS });
       c.editor.commit(variant, edits(d, recipe));
       const { kind, ids } = c.scene;
-      const close = ids.filter((_, i) => (kind[i] === KIND.track || kind[i] === KIND.via) && c.editor.conflictOf(i)).sort();
+      const close = ids.filter((_, i) => (kind[i] === KIND.track || kind[i] === KIND.via) && c.editor.clearance.of(i)).sort();
       const digest = createHash("sha256").update(close.join("\n")).digest("hex").slice(0, 16);
       expect({ [variant]: { objects: close.length, digest } }).toEqual({ [variant]: kicad.boards[name]![variant] });
     }

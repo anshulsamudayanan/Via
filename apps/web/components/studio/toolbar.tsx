@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowLeft, Ban, Cable, ChevronDown, Circle, CircleDot, CopyPlus, Download, FlipHorizontal2, Hand, Keyboard, Maximize, MousePointer2, Move, PaintBucket, PanelBottom, PanelLeft,
+  ArrowLeft, Ban, Cable, ChevronDown, Circle, CircleDot, CopyPlus, Download, FlipHorizontal2, Hand, Keyboard, Lightbulb, Maximize, MousePointer2, Move, PaintBucket, PanelBottom, PanelLeft,
   PanelRight, Pentagon, RectangleHorizontal, Redo2, RotateCcw, Route, Save, ScanSearch, Shapes, Slash, Spline, Trash2, Type, Undo2, VectorPolygon,
 } from "lucide-react";
 import { Badge, cn, Dialog, DialogContent, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger, Kbd, Spinner, Tooltip } from "@via/ui";
@@ -23,7 +23,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Move what is selected", "Drag it, or M"], ["Put it down", "Click or Enter"], ["Put it back", "Esc or right click"], ["Off the grid", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
     ["Move an end of a track, or a corner of a shape", "Drag its handle"], ["Add or remove a corner", "Right click there"], ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"],
     ["Duplicate", "Ctrl + D"], ["Delete", "Del"],
-    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Check the board", "Shift + C"], ["Save as the next revision", "Ctrl + S"],
+    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Check the board", "Shift + C"], ["Propose improvements", "Shift + O"], ["A proposal on the board: as it is, as proposed", "O"], ["Save as the next revision", "Ctrl + S"],
   ]],
   ["Route", [
     ["Route tool, from the copper under the pointer", "X"], ["Place a corner", "Click or Enter"], ["Finish", "Click twice, or on the net's copper"], ["Stop, and keep what was placed", "Esc or right click"],
@@ -56,8 +56,9 @@ interface Props {
 }
 
 export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: Props) {
-  const { controller, state, sync, checks, design, revision, readOnly, showResults } = useStudio();
+  const { controller, state, sync, checks, proposals, design, revision, readOnly, showResults } = useStudio();
   const { running } = useStore(checks);
+  const looking = useStore(proposals).running;
   const client = useApi();
   const isCurrent = revision.id === design.current_revision?.id;
   const { editor } = controller;
@@ -138,6 +139,13 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
           showResults("checks");
           void checks.run();
         }}
+      />
+      <ToolButton
+        label={looking ? "Looking for improvements" : "Propose improvements"}
+        keys="Shift+O"
+        icon={looking ? <Spinner label="" /> : <Lightbulb />}
+        cant={readOnly}
+        onClick={() => showResults("optimize")}
       />
       {revision.source_file ? (
         <a
@@ -223,12 +231,12 @@ function FillButton() {
 
 /** The one thing here that changes the design itself, so it says what it will do. */
 function SaveButton() {
-  const { controller, sync, revision } = useStudio();
+  const { controller, state, sync, revision } = useStudio();
   const { saving } = useSync();
   const { cursor } = controller.editor.history;
-  const ready = cursor > 0 && !saving;
+  const ready = cursor > 0 && !saving && !state.preview;
   return (
-    <Tooltip side="bottom" content={<>{cursor ? `Save ${cursor} ${cursor === 1 ? "edit" : "edits"} as the next revision. r${revision.revision_number} stays as it is.` : "There is nothing to save"}<span className="ml-1.5 font-mono text-subtle">Ctrl+S</span></>}>
+    <Tooltip side="bottom" content={<>{state.preview ? "Take the proposal or close it first." : cursor ? `Save ${cursor} ${cursor === 1 ? "edit" : "edits"} as the next revision. r${revision.revision_number} stays as it is.` : "There is nothing to save"}<span className="ml-1.5 font-mono text-subtle">Ctrl+S</span></>}>
       <button
         type="button"
         aria-disabled={!ready || undefined}

@@ -90,7 +90,7 @@ export class Checks extends Store<ChecksState> {
   async run(): Promise<void> {
     const { api, designId, sync, c } = this;
     const revision_id = this.revisionId;
-    if (this.state.running || !sync) return;
+    if (this.state.running || !sync || c.editor.undecided()) return;
     this.loaded = true;
     c.finishDrawing();
     await this.follow(

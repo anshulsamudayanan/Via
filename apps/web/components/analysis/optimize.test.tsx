@@ -3,9 +3,9 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
+import { buildQuantityBody, constraintsBody, currentsBody, DEFAULT_CONSTRAINTS, goalsBody, NEW_GOALS, weightsBody } from "@/lib/optimize-goals";
 import { mockClient, renderWith } from "@/test/helpers";
 
-import { buildQuantityBody, constraintsBody, DEFAULT_CONSTRAINTS, weightsBody } from "./optimize-options";
 import { OptimizePanel } from "./optimize-panel";
 
 const baseline = { board_area_mm2: 1200, ratsnest_mm: null, via_count: 0 };
@@ -63,6 +63,19 @@ describe("option parsing", () => {
     expect(buildQuantityBody("")).toEqual({ ok: true, value: undefined });
     expect(buildQuantityBody("25")).toEqual({ ok: true, value: 25 });
     expect(buildQuantityBody("0").ok).toBe(false);
+  });
+
+  it("reads the current per net, and asks for it only when it is needed", () => {
+    const { currents } = NEW_GOALS;
+    expect(currentsBody({ ...currents, nets: "VCC 1.5\n\n +3V3: 0.8 A \nNet-(D1-K) = 2", copper_thickness_mm: "0.07" })).toEqual({ ok: true, value: { nets: { VCC: 1.5, "+3V3": 0.8, "Net-(D1-K)": 2 }, temperature_rise_c: 10, copper_thickness_mm: 0.07 } });
+    expect(currentsBody({ ...currents, nets: "VCC" })).toEqual({ ok: false, error: "“VCC” isn't a net with its current in amps, like VCC 1.5." });
+    expect(currentsBody({ ...currents, nets: "VCC 0" }).ok).toBe(false);
+    expect(currentsBody({ ...currents, nets: "VCCC 1" }, new Set(["VCC"]))).toEqual({ ok: false, error: "This board has no net called VCCC." });
+    const goals = (objectives: ("area" | "thermal")[], nets = "") => goalsBody({ ...NEW_GOALS, objectives: new Set(objectives), currents: { ...currents, nets } });
+    expect(goals(["area"])).toEqual({ ok: true, value: { objectives: ["area"], constraints: expect.any(Object), weights: undefined } });
+    expect(goals(["thermal"])).toEqual({ ok: false, error: "Current capacity needs at least one net with its current." });
+    expect(goals(["thermal"], "VCC 2")).toEqual({ ok: true, value: expect.objectContaining({ objectives: ["thermal"], options: { power: { nets: { VCC: 2 }, temperature_rise_c: 10 } } }) });
+    expect(goals([])).toEqual({ ok: false, error: "Choose at least one objective." });
   });
 });
 

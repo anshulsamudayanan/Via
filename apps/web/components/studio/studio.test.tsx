@@ -8,6 +8,7 @@ import { boardCheck, boardFinding } from "@/test/board-check";
 import { DraftServer } from "@/test/draft-server";
 import board from "@/test/fixtures/reference-board.json";
 import { design, mockClient, navigation, project, renderWith, revision, router } from "@/test/helpers";
+import { moving, proposal, proposed } from "@/test/proposals";
 
 import { Studio } from "./studio";
 
@@ -945,6 +946,65 @@ describe("editing in Studio", () => {
     press("y", { ctrlKey: true });
     expect(panel().queryByText("From before your last edits")).toBeNull();
   }, 15_000);
+
+  it("shows what VIA proposes on the board, and changes nothing before it is taken", async () => {
+    const C1 = "a1f0b6a4-0000-4000-8000-000000000002";
+    const passed = proposal([]).validation;
+    server.proposed = [proposed([
+      proposal([moving(R1, "R1", { x: 110, y: 110 }, { x: 112, y: 109 }), moving(C1, "C1", { x: 120, y: 115 }, { x: 121, y: 115 })], { trade_offs: ["Moves routed parts."] }),
+      proposal([moving(C1, "C1", { x: 120, y: 115 }, { x: 121, y: 115 })], { key: "bad", title: "A bad one", validation: { ...passed, status: "failed", new_problems: ["Two parts overlap."] } }),
+    ], ["Layers: every copper layer carries routing."])];
+    await open(editing());
+    await userEvent.click(row("Components", /R1/));
+    fireEvent.keyDown(document.body, { key: "O", shiftKey: true });
+    const panel = () => within(screen.getByRole("tabpanel", { name: /^Optimize/ }));
+    await userEvent.click(panel().getByRole("checkbox", { name: "Board area" }));
+    await userEvent.click(panel().getByRole("checkbox", { name: "Placement" }));
+    await userEvent.click(panel().getByRole("button", { name: "Propose improvements" }));
+    expect(panel().getByText("Looking for improvements")).toBeTruthy();
+    await panel().findByRole("list", { name: "Proposals" }, { timeout: 5000 });
+    expect(server.asked).toEqual([expect.objectContaining({ objectives: ["manufacturability", "placement"], version: null })]);
+    expect(names("Proposals")).toEqual(["Needs routingMove parts closer to what they connect toRatsnest length −12.3 mm2 changes", "Failed checksA bad oneRatsnest length −12.3 mm1 change"]);
+    expect(panel().getByText("Layers: every copper layer carries routing.")).toBeTruthy();
+
+    // One that VIA's checks are against can be looked at, but not be taken.
+    await userEvent.click(row("Proposals", /A bad one/));
+    const bar = () => within(screen.getByRole("toolbar", { name: "Proposal on the board" }));
+    expect(bar().getByRole("button", { name: "Take 1 change" }).hasAttribute("disabled")).toBe(true);
+    expect(panel().getByText("Two parts overlap.")).toBeTruthy();
+    await userEvent.click(panel().getByRole("button", { name: "Reject" }));
+    expect(screen.queryByRole("toolbar", { name: "Proposal on the board" })).toBeNull();
+    expect(names("Proposals")[1]).toContain("Rejected");
+
+    await userEvent.click(row("Proposals", /Move parts closer/));
+    expect(names("Proposals").slice(1, 3)).toEqual(["Move componentR1(110, 110) → (112, 109) mm", "Move componentC1(120, 115) → (121, 115) mm"]);
+    await userEvent.click(row("Components", /R1/));
+    expect([value("X"), field("X").matches(":disabled")]).toEqual(["112", true]);
+    expect(button("Save").getAttribute("aria-disabled")).toBe("true");
+    press("o");
+    expect([value("X"), bar().getByRole("radio", { name: "Now" }).getAttribute("aria-checked")]).toEqual(["110", "true"]);
+    press("s", { ctrlKey: true });
+    expect(await screen.findByText("Take the proposal or close it first.")).toBeTruthy();
+    press("o");
+    await userEvent.click(panel().getByRole("checkbox", { name: "Move component C1" }));
+    expect(server.requests).toEqual([]);
+    await userEvent.click(bar().getByRole("button", { name: "Take 1 change" }));
+    await settled();
+    expect(server.transactions).toEqual([{ label: "Optimize: Move parts closer to what they connect to", changes: expect.arrayContaining([expect.objectContaining({ kind: "edit_component", target: expect.objectContaining({ id: R1 }), after: { x: 112, y: 109 } })]) }]);
+    await userEvent.click(row("Components", /R1/));
+    expect([names("Proposals")[0]!.includes("Taken"), value("X")]).toEqual([true, "112"]);
+    expect(panel().getByText("From before your last edits")).toBeTruthy();
+    press("z", { ctrlKey: true });
+    expect([names("Proposals")[0]!.includes("Taken"), value("X")]).toEqual([false, "110"]);
+    expect(panel().getByRole("button", { name: "Show on the board" })).toBeTruthy();
+  }, 15_000);
+
+  it("proposes nothing to people who can't edit the board", async () => {
+    await open(editing({ projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) } }));
+    expect(screen.getByRole("button", { name: /^Propose improvements\. You can view this project/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Optimize" }));
+    expect(screen.getByText(/Improvements are proposed for a board that you can edit/)).toBeTruthy();
+  });
 
   it("shows viewers what the revision's own analysis found", async () => {
     server.analysis = boardCheck([boardFinding({ id: "s1", stored_id: "s1" })]);

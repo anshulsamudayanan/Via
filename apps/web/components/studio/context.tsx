@@ -8,6 +8,7 @@ import type { StudioController, StudioState } from "@/lib/studio/controller";
 import { type DraftSync, NOTHING_TO_STORE, type SyncState } from "@/lib/studio/draft-sync";
 import { formatLength } from "@/lib/studio/grid";
 import type { PanelPrefs } from "@/lib/studio/preferences";
+import type { Proposals } from "@/lib/studio/proposals";
 import { exists, KIND } from "@/lib/studio/scene";
 import { Store } from "@/lib/studio/store";
 
@@ -16,6 +17,7 @@ export interface StudioValue {
   /** Null for people who can't edit the project. */
   sync: DraftSync | null;
   checks: Checks;
+  proposals: Proposals;
   /** Why the board can't be edited here, or null when it can. */
   readOnly: string | null;
   /** The person's unsaved edits to other revisions of this design. */

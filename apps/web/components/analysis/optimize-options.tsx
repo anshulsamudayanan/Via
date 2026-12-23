@@ -1,101 +1,22 @@
 "use client";
 
 import type { Objective } from "@via/types";
-import { Button, Input } from "@via/ui";
+import { Button, Input, Textarea } from "@via/ui";
 import { Plus, X } from "lucide-react";
 import { useState } from "react";
 
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
+import { type ConstraintsInput, type CurrentsInput, type GoalsInput, OBJECTIVE_LABEL, OBJECTIVES, type Requirement } from "@/lib/optimize-goals";
 import { useAsync } from "@/lib/use-async";
-
-export interface Requirement {
-  kind: string;
-  description: string;
-  hard: boolean;
-}
-
-export interface ConstraintsInput {
-  edge_margin_mm: string;
-  component_gap_mm: string;
-  fixed_components: string;
-  max_board_width_mm: string;
-  max_board_height_mm: string;
-  outline_fixed: boolean;
-  keep_locked_fixed: boolean;
-  keep_connectors_fixed: boolean;
-  allow_rotation: boolean;
-  requirements: Requirement[];
-}
-
-export const DEFAULT_CONSTRAINTS: ConstraintsInput = {
-  edge_margin_mm: "1",
-  component_gap_mm: "0.25",
-  fixed_components: "",
-  max_board_width_mm: "",
-  max_board_height_mm: "",
-  outline_fixed: false,
-  keep_locked_fixed: true,
-  keep_connectors_fixed: true,
-  allow_rotation: true,
-  requirements: [],
-};
 
 /** Requirement kinds VIA can record but cannot evaluate: each is reported as unverified. */
 const REQUIREMENT_KINDS = ["impedance_targets", "length_matching", "differential_pair_skew", "signal_integrity", "thermal_simulation", "emc", "enclosure_fit", "creepage_and_voltage_clearance"];
 
-type Parsed<T> = { ok: true; value: T } | { ok: false; error: string };
-
-function num(label: string, text: string, min: number, max: number, optional = false): Parsed<number | undefined> {
-  if (!text.trim()) return optional ? { ok: true, value: undefined } : { ok: false, error: `${label} is required.` };
-  const n = Number(text);
-  if (!Number.isFinite(n) || n < min || n > max) return { ok: false, error: `${label} must be between ${min} and ${max}.` };
-  return { ok: true, value: n };
-}
-
-/** The API's constraints body from the form, or the first problem to show. */
-export function constraintsBody(c: ConstraintsInput): Parsed<Record<string, unknown>> {
-  const margin = num("Edge margin", c.edge_margin_mm, 0, 50);
-  const gap = num("Component gap", c.component_gap_mm, 0, 20);
-  const width = num("Maximum width", c.max_board_width_mm, 0.001, 100000, true);
-  const height = num("Maximum height", c.max_board_height_mm, 0.001, 100000, true);
-  for (const r of [margin, gap, width, height]) if (!r.ok) return r;
-  const body: Record<string, unknown> = {
-    edge_margin_mm: margin.ok ? margin.value : 1,
-    component_gap_mm: gap.ok ? gap.value : 0.25,
-    fixed_components: c.fixed_components.split(/[\s,]+/).filter(Boolean),
-    outline_fixed: c.outline_fixed,
-    keep_locked_fixed: c.keep_locked_fixed,
-    keep_connectors_fixed: c.keep_connectors_fixed,
-    allow_rotation: c.allow_rotation,
-    requirements: c.requirements.filter((r) => r.kind.trim()).map((r) => ({ kind: r.kind.trim(), description: r.description.trim(), hard: r.hard })),
-  };
-  if (width.ok && width.value !== undefined) body.max_board_width_mm = width.value;
-  if (height.ok && height.value !== undefined) body.max_board_height_mm = height.value;
-  return { ok: true, value: body };
-}
-
-/** Weights for the objectives that have one; none when every box is empty. */
-export function weightsBody(weights: Partial<Record<Objective, string>>, objectives: Set<Objective>): Parsed<Partial<Record<Objective, number>> | undefined> {
-  const out: Partial<Record<Objective, number>> = {};
-  for (const o of objectives) {
-    const text = weights[o]?.trim();
-    if (!text) continue;
-    const n = Number(text);
-    if (!Number.isFinite(n) || n < 0 || n > 1000) return { ok: false, error: "Weights must be between 0 and 1000." };
-    out[o] = n;
-  }
-  return { ok: true, value: Object.keys(out).length ? out : undefined };
-}
-
-export function buildQuantityBody(text: string): Parsed<number | undefined> {
-  return num("Build quantity", text, 1, 1_000_000, true) as Parsed<number | undefined>;
-}
-
-function Check({ label, checked, onChange, hint }: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }) {
+export function Check({ label, checked, onChange, hint }: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }) {
   return (
     <label className="flex items-center gap-1.5 text-sm" title={hint}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="accent-[var(--color-accent)]" />
       {label}
     </label>
   );
@@ -110,7 +31,41 @@ function NumberField({ label, value, onChange, placeholder }: { label: string; v
   );
 }
 
-export function ConstraintsForm({ value, onChange }: { value: ConstraintsInput; onChange: (v: ConstraintsInput) => void }) {
+/** What to improve, what must stay, and what the choice goes by. */
+export function GoalsForm({ value, onChange }: { value: GoalsInput; onChange: (v: GoalsInput) => void }) {
+  const { objectives } = value;
+  const toggle = (o: Objective) => {
+    const next = new Set(objectives);
+    if (!next.delete(o)) next.add(o);
+    onChange({ ...value, objectives: next });
+  };
+  return (
+    <>
+      <fieldset className="flex flex-wrap gap-x-4 gap-y-1.5">
+        <legend className="mb-1 text-xs font-medium">Objectives</legend>
+        {OBJECTIVES.map((o) => <Check key={o.id} label={o.label} checked={objectives.has(o.id)} onChange={() => toggle(o.id)} hint={o.hint} />)}
+      </fieldset>
+      {objectives.has("thermal") ? <CurrentsForm value={value.currents} onChange={(currents) => onChange({ ...value, currents })} /> : null}
+      <ConstraintsForm value={value.constraints} onChange={(constraints) => onChange({ ...value, constraints })} />
+      <WeightsForm objectives={[...objectives]} value={value.weights} onChange={(weights) => onChange({ ...value, weights })} />
+    </>
+  );
+}
+
+function CurrentsForm({ value, onChange }: { value: CurrentsInput; onChange: (v: CurrentsInput) => void }) {
+  return (
+    <div className="flex flex-wrap gap-3">
+      <label className="flex min-w-48 flex-1 flex-col gap-1 text-xs font-medium">
+        Current per net, in amps
+        <Textarea rows={3} value={value.nets} placeholder={"VCC 1.5\n+3V3 0.8"} onChange={(e) => onChange({ ...value, nets: e.target.value })} className="font-mono font-normal" />
+      </label>
+      <NumberField label="Temperature rise (°C)" value={value.temperature_rise_c} onChange={(v) => onChange({ ...value, temperature_rise_c: v })} />
+      <NumberField label="Copper thickness (mm)" value={value.copper_thickness_mm} placeholder="from the board" onChange={(v) => onChange({ ...value, copper_thickness_mm: v })} />
+    </div>
+  );
+}
+
+function ConstraintsForm({ value, onChange }: { value: ConstraintsInput; onChange: (v: ConstraintsInput) => void }) {
   const set = <K extends keyof ConstraintsInput>(k: K, v: ConstraintsInput[K]) => onChange({ ...value, [k]: v });
   const setReq = (i: number, patch: Partial<Requirement>) => set("requirements", value.requirements.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   return (
@@ -152,7 +107,7 @@ export function ConstraintsForm({ value, onChange }: { value: ConstraintsInput; 
   );
 }
 
-export function WeightsForm({ objectives, labels, value, onChange }: { objectives: Objective[]; labels: Record<string, string>; value: Partial<Record<Objective, string>>; onChange: (v: Partial<Record<Objective, string>>) => void }) {
+function WeightsForm({ objectives, value, onChange }: { objectives: Objective[]; value: Partial<Record<Objective, string>>; onChange: (v: Partial<Record<Objective, string>>) => void }) {
   if (objectives.length < 2) return null;
   return (
     <details className="rounded-md border border-border px-3 py-2">
@@ -161,7 +116,7 @@ export function WeightsForm({ objectives, labels, value, onChange }: { objective
         <p className="text-xs text-muted">Optional. Weights only change the order candidates are listed in, by how much they improve each objective. They never change validation, constraints or the Pareto set. Leave empty for no ordering.</p>
         <div className="flex flex-wrap gap-3">
           {objectives.map((o) => (
-            <NumberField key={o} label={labels[o] ?? o} value={value[o] ?? ""} placeholder="0-1000" onChange={(v) => onChange({ ...value, [o]: v })} />
+            <NumberField key={o} label={OBJECTIVE_LABEL[o]} value={value[o] ?? ""} placeholder="0-1000" onChange={(v) => onChange({ ...value, [o]: v })} />
           ))}
         </div>
       </div>

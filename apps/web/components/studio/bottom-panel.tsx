@@ -14,6 +14,7 @@ import type { PanelPrefs } from "@/lib/studio/preferences";
 import { ChecksPanel } from "./checks-panel";
 import { useBoard, useStore, useStudio } from "./context";
 import { byName, Note, PanelTabs, Row, VirtualList } from "./parts";
+import { ProposalsPanel } from "./proposals-panel";
 
 /** What is wrong with the board's connections: what the edits did first, then what was there before. */
 function connections({ scene: { nets }, editor: { connectivity: { missing, shorts } } }: StudioController): { apart: Missing[]; shorts: Short[]; open: Missing[] } {
@@ -27,8 +28,9 @@ function connections({ scene: { nets }, editor: { connectivity: { missing, short
 export const useConnections = () => useBoard(connections);
 
 export function BottomPanel({ designHref, tab, onTab }: { designHref: string; tab: PanelPrefs["results"]; onTab: (tab: PanelPrefs["results"]) => void }) {
-  const { controller, checks } = useStudio();
+  const { controller, checks, proposals } = useStudio();
   const { result } = useStore(checks);
+  const proposed = useStore(proposals).result;
   const messages = useBoard(boardMessages);
   const { apart, shorts, open } = useConnections();
   const join = designHref.includes("?") ? "&" : "?";
@@ -39,6 +41,7 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
         tabs={[
           { id: "messages", label: "Messages", count: messages.length },
           { id: "checks", label: "Checks", count: result?.findings.length },
+          { id: "optimize", label: "Optimize", count: proposed?.candidates.length },
           { id: "connectivity", label: "Connectivity", count: apart.length + shorts.length + open.length || undefined },
           { id: "history", label: "History", count: controller.editor.history.cursor || undefined },
         ]}
@@ -57,6 +60,8 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
           </ul>
         ) : tab === "checks" ? (
           <ChecksPanel />
+        ) : tab === "optimize" ? (
+          <ProposalsPanel />
         ) : tab === "connectivity" ? (
           <Connectivity />
         ) : (

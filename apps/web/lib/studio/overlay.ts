@@ -206,6 +206,29 @@ export function drawMark(ctx: CanvasRenderingContext2D, mark: Region, frame: Fra
   drawRegion(ctx, mark, VIEWER_COLORS[frame.theme], begin(ctx, frame, true));
 }
 
+const MOVE_PX = 3;
+
+/** Where the parts of a proposal come from and where they go: a broken line from the one place to the other, with a dot at its end. Drawn over the selection. */
+export function drawMoves(ctx: CanvasRenderingContext2D, moves: readonly { from: Point; to: Point }[], frame: Frame): void {
+  const px = begin(ctx, frame, true);
+  ctx.strokeStyle = ctx.fillStyle = VIEWER_COLORS[frame.theme].label; // tracks and the selection can have any other colour
+  ctx.lineWidth = 1.25 * px;
+  ctx.setLineDash([4 * px, 3 * px]);
+  ctx.beginPath();
+  for (const { from, to } of moves) {
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  for (const { to } of moves) {
+    ctx.moveTo(to.x + MOVE_PX * px, to.y);
+    ctx.arc(to.x, to.y, MOVE_PX * px, 0, Math.PI * 2);
+  }
+  ctx.fill();
+}
+
 const HANDLE_PX = 4;
 
 /** Where the selected object can be taken hold of: a square for a corner or end, a small one for an edge. Those with less room than `room` mm to the next one are left out. Drawn over the selection. */

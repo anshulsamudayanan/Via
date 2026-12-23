@@ -65,6 +65,8 @@ export function useShortcuts({ controller: c, sync, checks, showResults }: Studi
         showResults("checks");
         void checks.run();
       },
+      "Shift+O": () => showResults("optimize"),
+      o: () => editor.compare(c.state.preview === "now"),
       m: () => editor.pickUp(),
       r: () => editor.rotate(90),
       "Shift+R": () => editor.rotate(-90),

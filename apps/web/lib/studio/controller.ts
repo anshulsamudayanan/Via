@@ -25,7 +25,7 @@ import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
 import { LiveBoard } from "./live-board";
 import type { Motion } from "./motion";
-import { drawCarried, drawGaps, drawHandles, drawMark, drawMissing, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
+import { drawCarried, drawGaps, drawHandles, drawMark, drawMissing, drawMoves, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
 import type { Corners, ViaSize } from "./route";
 import { Routing } from "./routing";
 import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Pour, type Scene } from "./scene";
@@ -78,6 +78,8 @@ export interface StudioState extends StudioPrefs {
   net: number | null;
   /** Where the finding is that somebody looks at. */
   mark: Region | null;
+  /** A proposal is being looked at: whether the board is shown as proposed, or as it is now. Null: there is none. */
+  preview: "proposed" | "now" | null;
 }
 
 export interface CursorInfo {
@@ -175,6 +177,8 @@ export class StudioController {
   private selectionPads: readonly number[] = NOTHING;
   private netItems: readonly number[] = NOTHING;
   private netPours: readonly Pour[] = NO_POURS;
+  /** Whether the person may change this board. */
+  private allowed = false;
 
   constructor(
     readonly board: StudioBoard,
@@ -200,6 +204,7 @@ export class StudioController {
       activeLayer: front?.name ?? null,
       net: null,
       mark: null,
+      preview: null,
       editable: false,
       version: 0,
       carrying: null,
@@ -401,6 +406,7 @@ export class StudioController {
     const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
     drawSelection(ctx, this.scene, items, this.selectionPads, frame);
     if (this.state.mark) drawMark(ctx, this.state.mark, frame);
+    if (this.editor.preview) drawMoves(ctx, this.editor.preview.moves, frame);
     if (!this.draws) drawHandles(ctx, this.editor.handles, (1.5 * HANDLE_REACH_PX) / this.vp.scale, frame);
   }
 
@@ -600,12 +606,27 @@ export class StudioController {
 
   /** Whether the person may change this board. Anything half done is put back when they no longer may. */
   setEditable(editable: boolean): void {
+    this.allowed = editable;
     if (!editable) {
+      this.editor.leave();
       this.editor.cancel();
       this.routing.cancel();
       this.drawing.cancel();
     }
-    this.set({ editable, tool: editable || this.state.tool === "pan" ? this.state.tool : "select" }, null);
+    this.lock();
+  }
+
+  /** A board can't be edited while a proposal for it is on the screen. */
+  private lock(): void {
+    const { preview } = this.editor;
+    const editable = this.allowed && !preview;
+    this.set({ editable, preview: preview && (preview.shown ? "proposed" : "now"), tool: editable || this.state.tool === "pan" ? this.state.tool : "select" }, null);
+  }
+
+  /** A proposal was put on the screen or taken off it again. */
+  previewed(): void {
+    this.lock();
+    this.refresh();
   }
 
   /** How close the pointer has to be to something, in mm. */
@@ -848,9 +869,18 @@ export class StudioController {
     this.goToArea({ minX: x, minY: y, maxX: x, maxY: y });
   }
 
-  private goToArea({ minX, minY, maxX, maxY }: Bounds): void {
+  private goToArea({ minX, minY, maxX, maxY }: Bounds, fill = 0.5): void {
     const { width, height } = this.size;
-    if (width && height) this.setViewport(focusOn(boxOf([minX - NEARBY_MM, minY - NEARBY_MM], [maxX + NEARBY_MM, maxY + NEARBY_MM]), width, height, 0.5, this.fitScale * 40));
+    if (width && height) this.setViewport(focusOn(boxOf([minX - NEARBY_MM, minY - NEARBY_MM], [maxX + NEARBY_MM, maxY + NEARBY_MM]), width, height, fill, this.fitScale * 40));
+  }
+
+  /** Moves the view only if the area isn't all in it, or is too small there to make anything out. */
+  bringIntoView(area: Bounds): void {
+    if (!this.viewport) return;
+    const [left, top] = screenToWorld(this.viewport, 0, 0);
+    const [right, bottom] = screenToWorld(this.viewport, this.size.width, this.size.height);
+    const inside = area.minX >= left && area.minY >= top && area.maxX <= right && area.maxY <= bottom;
+    if (!inside || Math.max((area.maxX - area.minX) / (right - left), (area.maxY - area.minY) / (bottom - top)) < 0.2) this.goToArea(area, 0.8);
   }
 
   /** Marks a place where something was found. */
@@ -894,9 +924,10 @@ export class StudioController {
     return i !== undefined && more === undefined && this.scene.net[i]! >= 0 ? this.scene.net[i]! : null;
   }
 
-  /** Escape: puts back what is being carried or ends what is being drawn, then the gesture, the tool that draws, the selection, the net highlight and the Pan tool. */
+  /** Escape: puts back what is being carried or ends what is being drawn, then the gesture, a proposal, the tool that draws, the selection, the net highlight and the Pan tool. */
   escape(): void {
-    if (this.editor.carrying) {
+    if (this.editor.preview && !this.gesture) this.editor.leave();
+    else if (this.editor.carrying) {
       this.gesture = null;
       this.editor.cancel();
     } else if (this.routing.route || this.drawing.corners.length) {

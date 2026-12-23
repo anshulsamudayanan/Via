@@ -11,9 +11,11 @@ import { Carry } from "./carry";
 import type { Motion } from "./motion";
 import { placementOf } from "./component-state";
 import { Connectivity, missingText } from "./connectivity";
-import { EditHistory } from "./edits";
+import { StudioController } from "./controller";
+import { type Edit, EditHistory } from "./edits";
 import { objectsAt, objectsIn } from "./hit-test";
 import { LiveBoard } from "./live-board";
+import { DEFAULT_PREFS } from "./preferences";
 import { buildScene, KIND, SHAPE } from "./scene";
 import { SpatialIndex } from "./spatial-index";
 import { TrackDrag } from "./track-drag";
@@ -118,4 +120,20 @@ describe.skipIf(!realBoards.length)("real KiCad boards", () => {
     expect(moved).toBeGreaterThan(140);
     expect(lost).toEqual([]);
   }, 120_000);
+
+  it.each(projectBoards.filter((b) => b.includes("_9.0.")).map((b) => [path.basename(b), b]))("%s: many parts can be moved in a proposal, and are back when it is left", (_name, board) => {
+    const c = new StudioController(openBoard({ ...parseProject(board), zones: [] }), { ...DEFAULT_PREFS });
+    c.setEditable(true);
+    const { editor, live, scene: s } = c;
+    const lines = () => Array.from({ length: s.count }, (_, i) => [s.ids[i], s.net[i], s.layers[i], ...s.bounds.subarray(4 * i, 4 * i + 4), ...s.geom.subarray(s.geomStart[i], s.geomStart[i + 1])].join());
+    const was = [lines(), editor.connectivity.missing.length] as const;
+    const parts = s.ids.filter((_, i) => s.kind[i] === KIND.component);
+    // Neighbours go different ways, so tracks between them are pulled at both ends.
+    const edits = parts.map((id, k) => ({ kind: "edit_component", target: live.target(live.find(id)!), after: { x: live.part(live.find(id)!).source.position.x + (k % 3) - 1, rotation: k % 2 ? 90 : 0 } }) as Edit);
+    editor.propose("All of them", edits);
+    expect(editor.connectivity.missing.filter((m) => m.apart).map((m) => missingText(s, m, editor.connectivity.groups(m.net)))).toEqual([]);
+    expect(editor.preview!.after.close).not.toBeNull();
+    editor.leave();
+    expect([lines().slice(0, was[0].length), editor.connectivity.missing.length]).toEqual(was);
+  }, 60_000);
 });

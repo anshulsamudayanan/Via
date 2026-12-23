@@ -17,9 +17,9 @@ import { type Edit, EditHistory, MAX_DRAFT_CHANGES, MAX_SAVED_CHANGES, MAX_TRANS
 import type { LiveBoard, Own } from "./live-board";
 import type { Motion } from "./motion";
 import { anotherOf, copies, duplicates } from "./new-parts";
+import { Preview } from "./preview";
 import { cornerAdded, cornerRemoved, edgeAt, endsAt, type Grip, gripsOf, lineGrip, ownEdits, Reshape } from "./reshape";
 import { exists, KIND, SHAPE } from "./scene";
-import { disc } from "./shapes";
 import { TrackDrag } from "./track-drag";
 
 /** Nudges that follow each other this closely are one step to undo. */
@@ -56,6 +56,8 @@ export class Editor {
   readonly history = new EditHistory();
   readonly connectivity: Connectivity;
   carrying: Carrying | null = null;
+  /** A proposal that somebody looks at before anything is done. */
+  preview: Preview | null = null;
   /** Tells the person why something can't be done. */
   notify: (message: string) => void = () => undefined;
   private found: { selection: readonly number[]; items: readonly number[] } = { selection: [], items: [] };
@@ -86,6 +88,7 @@ export class Editor {
 
   /** Puts another list of transactions in effect: a draft from the server. */
   load(transactions: readonly Transaction[], cursor: number): void {
+    this.leave();
     this.cancel();
     this.c.routing.cancel();
     this.c.drawing.cancel();
@@ -128,6 +131,50 @@ export class Editor {
     return true;
   }
 
+  // ---------------------------------------------------------------- proposals
+
+  /** Shows the board as it would be with these edits, until they are taken or left, and selects what they change. Tracks go along if "Connected tracks follow" is on. */
+  propose(label: string, edits: readonly Edit[]): void {
+    this.leave();
+    if (!this.enabled || !edits.length) return;
+    this.c.finishDrawing();
+    this.cancel();
+    this.preview = new Preview(this, this.live, label, edits, this.c.state.follow);
+    this.c.previewed();
+    this.c.reveal(this.preview.items, true);
+  }
+
+  /** Puts the proposed board on the screen, or for comparison the one there is. */
+  compare(proposed: boolean): void {
+    if (!this.preview) return;
+    this.preview.show(proposed);
+    this.c.previewed();
+  }
+
+  /** Agrees to the proposal: it is one step in the history now, like any other edit. */
+  accept(): boolean {
+    const { preview } = this;
+    if (!preview) return false;
+    const { ids } = this.live.scene;
+    const changed = preview.items.map((i) => ids[i]!);
+    this.leave();
+    return this.enabled && this.commit(preview.label, [...preview.edits], changed);
+  }
+
+  /** Puts the board back as it is. */
+  leave = (): void => {
+    if (!this.preview) return;
+    this.preview.show(false);
+    this.preview = null;
+    this.c.previewed();
+  };
+
+  /** Whether a proposal is in the way of what somebody wants to do with the whole board. Says so. */
+  undecided(): boolean {
+    if (this.preview) this.notify("Take the proposal or close it first.");
+    return this.preview !== null;
+  }
+
   // ---------------------------------------------------------------- clearance
 
   /** The board's distances, for as long as it stays as it is. */
@@ -143,17 +190,10 @@ export class Editor {
     if (this.checked?.version !== version || this.checked.selection !== selection) {
       const copper = this.selected().filter(this.isCopper);
       const lack = (c: Conflict | null) => (c ? c.needed - c.gap : 0);
-      const conflict = copper.length > MAX_CHECKED ? null : copper.map((i) => this.conflictOf(i)).reduce((worst, c) => (lack(c) > lack(worst) ? c : worst), null);
+      const conflict = copper.length > MAX_CHECKED ? null : copper.map((i) => this.clearance.of(i)).reduce((worst, c) => (lack(c) > lack(worst) ? c : worst), null);
       this.checked = { version, selection, conflict };
     }
     return this.checked.conflict;
-  }
-
-  /** What a track or via is too close to. */
-  conflictOf(i: number): Conflict | null {
-    const { scene: s, copper } = this.live;
-    const via = s.kind[i] === KIND.via ? this.live.via(i) : null;
-    return this.clearance.check({ shape: copper.shape(i), on: copper.on(i), net: s.net[i]!, hole: via ? disc(via.x, via.y, via.drill / 2) : undefined }, new Set([i]));
   }
 
   // ---------------------------------------------------------------- what an action applies to
@@ -503,15 +543,20 @@ export class Editor {
     return { kind: `edit_${target.kind}`, target, after } as Edit;
   }
 
-  /** Puts a part or via exactly where it was typed to be. Its tracks follow as in a drag. */
-  moveTo(i: number, to: Partial<Placement>): void {
-    if (!this.enabled || this.live.scene.locked[i]) return;
+  /** A part or via on its way to exactly this place, with what follows it. */
+  sentTo(i: number, to: Partial<Placement>): Carry {
     const move = this.start(this.loadOf([i]));
     const from = this.isPart(i) ? placementOf(this.live.part(i).source) : move.lead;
     if (to.side && to.side !== from.side) move.flip();
     if (to.rotation !== undefined) move.rotate(to.rotation - move.lead.rotation);
     move.moveBy((to.x ?? from.x) - from.x, (to.y ?? from.y) - from.y);
-    this.commit(this.label(to.side ? "Flip" : to.rotation !== undefined ? "Rotate" : "Move", [i]), move.edits(), [this.live.scene.ids[i]!]);
+    return move;
+  }
+
+  /** Puts a part or via exactly where it was typed to be. Its tracks follow as in a drag. */
+  moveTo(i: number, to: Partial<Placement>): void {
+    if (!this.enabled || this.live.scene.locked[i]) return;
+    this.commit(this.label(to.side ? "Flip" : to.rotation !== undefined ? "Rotate" : "Move", [i]), this.sentTo(i, to).edits(), [this.live.scene.ids[i]!]);
   }
 
   /** Puts an end of a track exactly where it was typed to be, with what meets it there. */

@@ -45,22 +45,27 @@ export function LayerChoice({ value, layers }: { value: string; layers: readonly
   );
 }
 
-/** The angles that tracks, zones and lines turn at. */
-export function CornerChoice() {
-  const { controller, state } = useStudio();
+/** One of a few. `options`: value, label and what it means. */
+export function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: readonly (readonly [T, string, string])[]; value: T; onChange: (value: T) => void }) {
   return (
-    <div role="radiogroup" aria-label="Corners" className="flex shrink-0 rounded-[4px] border border-border">
-      {CORNER_LABELS.map(([value, label, title]) => (
+    <div role="radiogroup" aria-label={label} className="flex shrink-0 rounded-[4px] border border-border">
+      {options.map(([id, name, title]) => (
         <button
-          key={value} type="button" role="radio" aria-checked={state.corners === value} title={title}
-          onClick={() => controller.setPrefs({ corners: value })}
-          className={cn("h-5.5 px-1.5 first:rounded-l-[3px] last:rounded-r-[3px]", state.corners === value ? "bg-surface-hover text-foreground" : "text-muted hover:text-foreground")}
+          key={id} type="button" role="radio" aria-checked={value === id} title={title}
+          onClick={() => onChange(id)}
+          className={cn("h-5.5 px-1.5 first:rounded-l-[3px] last:rounded-r-[3px]", value === id ? "bg-surface-hover text-foreground" : "text-muted hover:text-foreground")}
         >
-          {label}
+          {name}
         </button>
       ))}
     </div>
   );
+}
+
+/** The angles that tracks, zones and lines turn at. */
+export function CornerChoice() {
+  const { controller, state } = useStudio();
+  return <Choice label="Corners" options={CORNER_LABELS} value={state.corners} onChange={(corners) => controller.setPrefs({ corners })} />;
 }
 
 /** What the Route and Via tools make. Under the toolbar while one of them is on; how the track is doing is in the status bar. */

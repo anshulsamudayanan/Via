@@ -10,7 +10,6 @@ import type {
   ComponentMatch,
   ConsentStatus,
   LineageEntry,
-  Objective,
   SupplierConsent,
   ContributionInput,
   Evaluation,
@@ -24,6 +23,7 @@ import type {
   LearnVerification,
   LearnVersion,
   OptimizationComparison,
+  OptimizationGoals,
   OptimizationRun,
   Recommendation,
   RevisionComparison,
@@ -43,6 +43,7 @@ import type {
   DesignDraft,
   DesignListItem,
   DraftFill,
+  DraftProposals,
   DraftUpdate,
   FindingListPage,
   PartListPage,
@@ -418,13 +419,7 @@ export function createViaClient(options: ClientOptions = {}) {
     optimization: {
       start: (
         designId: string,
-        body: {
-          objectives: Objective[];
-          constraints?: Record<string, unknown>;
-          options?: Record<string, unknown>;
-          weights?: Partial<Record<Objective, number>>;
-          build_quantity?: number;
-        },
+        body: OptimizationGoals & { build_quantity?: number },
       ) =>
         request<OptimizationRun>(`/api/v1/designs/${enc(designId)}/optimization-runs`, { method: "POST", body }),
       runs: (designId: string, signal?: AbortSignal) =>
@@ -487,6 +482,11 @@ export function createViaClient(options: ClientOptions = {}) {
       /** What the check of a version found. Without one: the last analysis of the revision itself. */
       checked: (designId: string, revisionId: string, version?: string | null) =>
         request<BoardCheck>(`/api/v1/designs/${enc(designId)}/draft/check${q({ revision_id: revisionId, version: version ?? undefined })}`),
+      /** Has improvements proposed for the draft in this version; follow it with `proposals`, passing on the `request`. */
+      optimize: (designId: string, body: OptimizationGoals & { revision_id: string; version: string | null }) =>
+        request<{ request: string }>(`/api/v1/designs/${enc(designId)}/draft/optimize`, { method: "POST", body }),
+      proposals: (designId: string, revisionId: string, version: string | null, asked: string) =>
+        request<DraftProposals>(`/api/v1/designs/${enc(designId)}/draft/optimize${q({ revision_id: revisionId, version: version ?? undefined, request: asked })}`),
     },
     pcb: {
       limits: () => request<UploadLimits>("/api/v1/pcb/limits"),

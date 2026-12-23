@@ -15,6 +15,7 @@ import { Checks } from "@/lib/studio/checks";
 import { StudioController, type View } from "@/lib/studio/controller";
 import { DraftSync } from "@/lib/studio/draft-sync";
 import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, type PanelPrefs, savePanels, savePrefs } from "@/lib/studio/preferences";
+import { Proposals } from "@/lib/studio/proposals";
 import { useAsync } from "@/lib/use-async";
 
 import { BottomPanel } from "./bottom-panel";
@@ -25,6 +26,7 @@ import { DrawOptions } from "./draw-options";
 import { Inspector } from "./inspector";
 import { Notices } from "./notices";
 import { Resizer } from "./parts";
+import { PreviewBar } from "./preview-bar";
 import { RouteOptions } from "./route-options";
 import { StatusBar } from "./status-bar";
 import { Toolbar } from "./toolbar";
@@ -198,10 +200,11 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const { project, design, revision, back, board, draft, from, openCurrent } = props;
   const client = useApi();
   const { push, dismiss } = useToast();
-  const [{ controller, sync, checks }] = useState(() => {
+  const [{ controller, sync, checks, proposals }] = useState(() => {
     const controller = new StudioController(board, loadPrefs(), savePrefs, from);
     const sync = draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved);
-    return { controller, sync, checks: new Checks(client, design.id, revision.id, controller, sync) };
+    const about = [client, design.id, revision.id, controller, sync] as const;
+    return { controller, sync, checks: new Checks(...about), proposals: new Proposals(...about) };
   });
   const [panels, setPanels] = useState(() => loadPanels(window.matchMedia("(max-width: 1023px)").matches));
   const [help, setHelp] = useState(false);
@@ -216,7 +219,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   }, [setPanels]);
   /** With room for a list and what is open of it. */
   const showResults = useCallback((results: PanelPrefs["results"]) => update((was) => ({ bottom: true, results, bottomSize: Math.max(was.bottomSize, RESULTS_PX) })), [update]);
-  const value = { controller, sync, checks, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, showResults };
+  const value = { controller, sync, checks, proposals, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, showResults };
 
   useEffect(() => onShow(controller), [onShow, controller]);
   const notice = useRef<number | null>(null);
@@ -248,6 +251,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
         <Toolbar panels={panels} onToggle={(p) => update({ [p]: !panels[p] })} backHref={back} help={help} setHelp={setHelp} loading={leaving} />
         <RouteOptions />
         <DrawOptions />
+        <PreviewBar />
         <Notices />
         <div className="relative flex min-h-0 flex-1">
           {panels.left ? (

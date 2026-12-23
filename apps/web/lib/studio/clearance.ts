@@ -193,6 +193,13 @@ export class Clearance {
     return worst;
   }
 
+  /** What a track or via of the board is too close to. */
+  of(i: number): Conflict | null {
+    const { live, live: { scene: s, copper } } = this;
+    const via = s.kind[i] === KIND.via ? live.via(i) : null;
+    return this.check({ shape: copper.shape(i), on: copper.on(i), net: s.net[i]!, hole: via ? disc(via.x, via.y, via.drill / 2) : undefined }, new Set([i]));
+  }
+
   /** What is wrong with a hole that is this far from another new one. */
   holes(space: number): Conflict | null {
     return space < this.holeToHole - SLACK ? { what: "holes", object: null, gap: space, needed: this.holeToHole } : null;

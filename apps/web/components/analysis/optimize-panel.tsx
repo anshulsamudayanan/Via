@@ -1,28 +1,19 @@
 "use client";
 
-import type { Candidate, CandidateDetail, CandidateLifecycle, ConstraintResult, Objective, OptimizationRun } from "@via/types";
+import type { Candidate, CandidateDetail, CandidateLifecycle, ConstraintResult, OptimizationRun } from "@via/types";
 import { Badge, Button, buttonVariants, Card, CardHeader, CardTitle, EmptyState, ErrorState, Skeleton, Spinner, Table, TBody, TD, TH, THead, TR, Textarea } from "@via/ui";
 import { FileText, GitPullRequestArrow, Play } from "lucide-react";
 import { useState } from "react";
 
 import { usePolling } from "@/components/analysis/analysis-panel";
-import { buildQuantityBody, ConstraintsForm, type ConstraintsInput, constraintsBody, DEFAULT_CONSTRAINTS, PricingForm, WeightsForm, weightsBody } from "@/components/analysis/optimize-options";
+import { GoalsForm, PricingForm } from "@/components/analysis/optimize-options";
 import { AnalysisCards, ComparisonTable } from "@/components/analysis/optimize-results";
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { CHANGE_KIND_LABEL, describeChange, formatDelta, formatMetric, metricLabel } from "@/lib/findings";
+import { buildQuantityBody, goalsBody, NEW_GOALS } from "@/lib/optimize-goals";
 import type { Highlight } from "@/lib/pcb/overlay";
 import { useAsync } from "@/lib/use-async";
-
-export const OBJECTIVES: { id: Objective; label: string; hint: string }[] = [
-  { id: "area", label: "Board area", hint: "Shrink the outline to fit the parts" },
-  { id: "manufacturability", label: "Manufacturability", hint: "Fix widths and vias below the profile" },
-  { id: "placement", label: "Placement", hint: "Shorten the ratsnest by moving unlocked parts" },
-  { id: "routing", label: "Routing length", hint: "Shorter routed copper" },
-  { id: "thermal", label: "Current capacity", hint: "Widen tracks for the currents you entered" },
-  { id: "cost", label: "Relative cost", hint: "Illustrative index from area, layers and class" },
-  { id: "layers", label: "Layer count", hint: "Take away copper layers that are empty" },
-];
 
 type Tone = "success" | "danger" | "warning" | "neutral";
 
@@ -35,8 +26,6 @@ const LIFECYCLE: Record<CandidateLifecycle, { label: string; tone: Tone; hint: s
   applied: { label: "applied", tone: "success", hint: "Applied as a new revision." },
   rejected: { label: "rejected", tone: "neutral", hint: "Rejected with a reason." },
 };
-
-const OBJECTIVE_LABEL: Record<string, string> = Object.fromEntries(OBJECTIVES.map((o) => [o.id, o.label]));
 
 const CONSTRAINT_TONE: Record<ConstraintResult["status"], Tone> = { satisfied: "success", violated: "danger", unverified: "warning", not_applicable: "neutral" };
 
@@ -57,28 +46,20 @@ export function OptimizePanel({ projectId, isOwner, designId, revisionId, canEdi
   const runs = useAsync((s) => client.optimization.runs(designId, s), [client, designId]);
   const run = runs.data?.find((r) => r.revision_id === revisionId) ?? null;
   usePolling(Boolean(run && (run.status === "queued" || run.status === "running")), runs.reload);
-  const [objectives, setObjectives] = useState<Set<Objective>>(new Set(["area", "manufacturability"]));
-  const [constraints, setConstraints] = useState<ConstraintsInput>(DEFAULT_CONSTRAINTS);
-  const [weights, setWeights] = useState<Partial<Record<Objective, string>>>({});
+  const [goals, setGoals] = useState(NEW_GOALS);
   const [quantity, setQuantity] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   async function start() {
     setError(null);
-    const c = constraintsBody(constraints);
-    const w = weightsBody(weights, objectives);
-    const q = objectives.has("cost") ? buildQuantityBody(quantity) : ({ ok: true, value: undefined } as const);
-    const bad = [c, w, q].find((r) => !r.ok);
-    if (bad && !bad.ok) return setError(bad.error);
+    const body = goalsBody(goals);
+    if (!body.ok) return setError(body.error);
+    const q = goals.objectives.has("cost") ? buildQuantityBody(quantity) : ({ ok: true, value: undefined } as const);
+    if (!q.ok) return setError(q.error);
     setBusy(true);
     try {
-      await client.optimization.start(designId, {
-        objectives: [...objectives],
-        constraints: c.ok ? c.value : undefined,
-        weights: w.ok ? w.value : undefined,
-        build_quantity: q.ok ? q.value : undefined,
-      });
+      await client.optimization.start(designId, { ...body.value, build_quantity: q.value });
       runs.reload();
     } catch (err) {
       setError(errorMessage(err));
@@ -86,13 +67,6 @@ export function OptimizePanel({ projectId, isOwner, designId, revisionId, canEdi
       setBusy(false);
     }
   }
-  const toggle = (o: Objective) =>
-    setObjectives((prev) => {
-      const next = new Set(prev);
-      if (next.has(o)) next.delete(o);
-      else next.add(o);
-      return next;
-    });
 
   if (runs.error) return <ErrorState title="Couldn't load optimization runs" description={errorMessage(runs.error)} />;
   if (!runs.data) return <Skeleton className="h-40 w-full" />;
@@ -109,20 +83,10 @@ export function OptimizePanel({ projectId, isOwner, designId, revisionId, canEdi
         </CardHeader>
         {canEdit ? (
           <div className="space-y-3 px-4 pb-4">
-            <fieldset className="flex flex-wrap gap-x-4 gap-y-1.5">
-              <legend className="mb-1 text-xs font-medium">Objectives</legend>
-              {OBJECTIVES.map((o) => (
-                <label key={o.id} className="flex items-center gap-1.5 text-sm" title={o.hint}>
-                  <input type="checkbox" checked={objectives.has(o.id)} onChange={() => toggle(o.id)} />
-                  {o.label}
-                </label>
-              ))}
-            </fieldset>
-            <ConstraintsForm value={constraints} onChange={setConstraints} />
-            <WeightsForm objectives={[...objectives]} labels={OBJECTIVE_LABEL} value={weights} onChange={setWeights} />
-            {objectives.has("cost") ? <PricingForm projectId={projectId} isOwner={isOwner} value={quantity} onChange={setQuantity} /> : null}
+            <GoalsForm value={goals} onChange={setGoals} />
+            {goals.objectives.has("cost") ? <PricingForm projectId={projectId} isOwner={isOwner} value={quantity} onChange={setQuantity} /> : null}
             {error ? <ErrorState title={error} /> : null}
-            <Button size="sm" variant="primary" disabled={busy || !objectives.size || Boolean(run && (run.status === "queued" || run.status === "running"))} onClick={() => void start()}>
+            <Button size="sm" variant="primary" disabled={busy || !goals.objectives.size || Boolean(run && (run.status === "queued" || run.status === "running"))} onClick={() => void start()}>
               <Play /> Generate candidates
             </Button>
           </div>
@@ -198,7 +162,7 @@ function RunView({ run, canEdit, designId, onHighlight, onChangeSetCreated }: { 
             <li key={c.id} className="px-4 py-2 text-sm">
               <button type="button" className="flex w-full flex-wrap items-center gap-1.5 text-left" aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>
                 <Badge tone={LIFECYCLE[c.lifecycle]?.tone ?? "neutral"} title={LIFECYCLE[c.lifecycle]?.hint}>{LIFECYCLE[c.lifecycle]?.label ?? c.lifecycle}</Badge>
-                {c.validation.status === "requires_rerouting" ? <Badge tone="warning" title="Moves parts that carry routed nets: re-route them in KiCad before connectivity can be verified">Needs re-routing</Badge> : null}
+                {c.validation.status === "requires_rerouting" ? <Badge tone="warning" title="Moves parts that carry routed nets: their tracks have to be routed again before connectivity can be verified">Needs re-routing</Badge> : null}
                 {c.pareto ? <Badge tone="accent">Pareto</Badge> : null}
                 {c.score?.rank ? <Badge tone="neutral" title="Preference order from your weights. It never changes validation.">Preference #{c.score.rank}</Badge> : null}
                 <span className="font-medium">{c.title}</span>
