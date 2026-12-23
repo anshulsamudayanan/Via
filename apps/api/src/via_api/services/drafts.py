@@ -4,15 +4,10 @@ A draft is a list of transactions (what one action changed, as absolute values) 
 redo only move the cursor. Saving merges the transactions in effect into one change set, which is applied
 like any other (``services/changes.py``): the original file is patched and verified, and becomes the next
 revision. A draft belongs to one user and one revision; nobody else can see it.
-
-The copper of zones on the screen comes from KiCad too: ``filled`` runs in the worker, on the file that
-saving the draft would give.
 """
 
 from __future__ import annotations
 
-import gzip
-import json
 import uuid
 from collections import Counter
 from typing import Any
@@ -22,20 +17,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from via_opt import Change, ChangeKind, collapse, without_noops
 
-from via_api.config import Settings
-from via_api.eda import fill_zones
 from via_api.errors import APIError
 from via_api.models import ChangeSet, Design, DesignChange, DesignDraft, DesignRevision, DraftTransaction
 from via_api.models.enums import ChangeSetStatus, ChangeStatus, ProjectRole
-from via_api.parsing.importer import source_file
-from via_api.parsing.sandbox import SandboxLimits, run_exporter
 from via_api.services import access
 from via_api.services import changes as changes_svc
 from via_api.services import designs as design_svc
 from via_api.services.activity import ClientInfo
 from via_api.services.analysis import _load_design
 from via_api.services.auth import AuthContext
-from via_api.storage import StorageBackend, StorageError
+from via_api.storage import StorageBackend
 
 MAX_TRANSACTIONS = 2_000
 #: Changes in all transactions of a draft together (each is a few hundred bytes).
@@ -213,45 +204,6 @@ def save(
     cs = changes_svc.store(db, ctx, design, revision, summary(net), net, None, client)
     draft.change_set_id = cs.id
     return cs
-
-
-def fill_job_id(user_id: uuid.UUID, revision_id: uuid.UUID, version: uuid.UUID | None) -> str:
-    """One per person and state of the draft, so nobody can ask for another person's."""
-    return f"fill-{user_id}-{revision_id}-{version or 'base'}"
-
-
-def filled(
-    db: Session,
-    storage: StorageBackend,
-    revision_id: uuid.UUID,
-    changes: list[dict[str, Any]],
-    settings: Settings,
-    limits: SandboxLimits,
-) -> bytes:
-    """Worker side: the zones' copper once ``changes`` are made, as gzipped JSON.
-
-    ``{"status": "done", "kicad_version", "rules", "ids": [zone id, ...], "copper": [[fill, ...], ...]}`` with a list
-    for each zone, or ``{"status": "failed", "message"}``. A fill is as in the normalized design."""
-
-    def failed(message: str) -> bytes:
-        return gzip.compress(json.dumps({"status": "failed", "message": message}).encode())
-
-    revision = db.get(DesignRevision, revision_id)
-    source = source_file(db, revision) if revision is not None else None
-    if source is None:
-        return failed("The board's file is missing.")
-    try:
-        data = storage.get(source.storage_key)
-    except (StorageError, OSError):
-        return failed("The board's file couldn't be read. Try again shortly.")
-    board = run_exporter(data, source.original_filename, changes, limits)
-    if board.data is None or board.refused:
-        return failed(board.refused[0][1] if board.refused else board.error_message or "The edits can't be written.")
-    copper = fill_zones(board.data, source.original_filename, settings, limits, screen=True)
-    if copper.data is None:
-        return failed(copper.problem)
-    head = {"status": "done", "kicad_version": copper.kicad_version, "rules": board.rules, "ids": board.zones}
-    return gzip.compress(json.dumps(head)[:-1].encode() + b', "copper": ' + copper.data + b"}")
 
 
 #: Changes that aren't "3 parts edited".

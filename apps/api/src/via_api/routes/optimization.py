@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from fastapi import APIRouter, Query, Response, status
 from fastapi.responses import PlainTextResponse
@@ -28,10 +28,25 @@ from via_api.services.analysis import fail_run
 router = APIRouter(tags=["optimization"])
 
 
-class OptimizationStart(BaseModel):
+class OptimizationGoals(BaseModel):
     objectives: list[Objective] = Field(min_length=1, max_length=7)
     constraints: Constraints = Field(default_factory=Constraints)
     options: AnalysisOptions | None = None
+    weights: dict[Objective, float] | None = Field(
+        default=None,
+        description="Optional preference weights (>= 0) over the requested objectives. Order only: never changes validation.",
+    )
+
+    @model_validator(mode="after")
+    def _weights_match_objectives(self) -> Self:
+        if self.weights:
+            extra = set(self.weights) - set(self.objectives)
+            if extra or any(not 0 <= w <= 1000 for w in self.weights.values()):
+                raise ValueError("weights must be between 0 and 1000 and only for the requested objectives")
+        return self
+
+
+class OptimizationStart(OptimizationGoals):
     build_quantity: int | None = Field(
         default=None,
         ge=1,
@@ -39,18 +54,6 @@ class OptimizationStart(BaseModel):
         description="Boards you plan to build. When given, the BOM is priced from Mouser's live listings "
         "(needs the project owner's supplier consent). Without it no prices are looked up.",
     )
-    weights: dict[Objective, float] | None = Field(
-        default=None,
-        description="Optional preference weights (>= 0) over the requested objectives. Order only: never changes validation.",
-    )
-
-    @model_validator(mode="after")
-    def _weights_match_objectives(self) -> OptimizationStart:
-        if self.weights:
-            extra = set(self.weights) - set(self.objectives)
-            if extra or any(not 0 <= w <= 1000 for w in self.weights.values()):
-                raise ValueError("weights must be between 0 and 1000 and only for the requested objectives")
-        return self
 
 
 class OptimizationRunOut(BaseModel):

@@ -79,7 +79,7 @@ def test_a_fill_waits_in_redis_for_the_browser_that_asked(pending_revision, job_
     jobs.import_revision(pending_revision)
     queue = jobs.RQJobQueue(test_redis, settings)
     assert (queue.job_alive("fill-me"), queue.job_result("fill-me")) == (False, None)
-    queue.enqueue_fill("fill-me", uuid.UUID(pending_revision), [])
+    queue.enqueue_draft("fill-me", "fill", uuid.UUID(pending_revision), [], {})
     assert (queue.job_alive("fill-me"), queue.job_result("fill-me")) == (True, None)
     SimpleWorker([queue.queue], connection=test_redis).work(burst=True)
     assert not queue.job_alive("fill-me")

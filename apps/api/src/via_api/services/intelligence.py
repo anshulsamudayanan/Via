@@ -14,7 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from via_ai import AIError, AIProvider, AIRefusedError, AIResult, ContextPurpose, explain, review
+from via_ai import AIError, AIProvider, AIRefusedError, AIResult, ContextProvider, ContextPurpose, explain, review
 from via_ai.verification import cited_knowledge
 from via_api.ai.context import DatabaseContextProvider
 from via_api.errors import APIError
@@ -90,9 +90,11 @@ def _reject_if_needed(db: Session, row: AIOutput, result: AIResult[Any]) -> None
 
 
 def explain_design(db: Session, ctx: AuthContext, provider: AIProvider, design_id: uuid.UUID, question: str,
-                   focus: tuple[str, str] | None, run_id: uuid.UUID | None, client: ClientInfo) -> AIOutput:  # fmt: skip
+                   focus: tuple[str, str] | None, run_id: uuid.UUID | None, client: ClientInfo,
+                   source: ContextProvider | None = None) -> AIOutput:  # fmt: skip
+    """``source``: where the facts come from; by default the design's current revision."""
     _require(provider)
-    context = DatabaseContextProvider(db).build(
+    context = (source or DatabaseContextProvider(db)).build(
         user_id=ctx.user.id, design_id=design_id, purpose=ContextPurpose.EXPLAIN,
         external=provider.capabilities.external, focus=focus, run_id=run_id, question=question,
     )  # fmt: skip

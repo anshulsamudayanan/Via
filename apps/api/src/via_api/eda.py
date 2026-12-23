@@ -35,6 +35,7 @@ logger = logging.getLogger("via_api.eda")
 #: More than this is no answer to a board VIA accepts (118,000 corners of copper are 4 MB).
 MAX_ANSWER_BYTES = 128 * 1024 * 1024
 BUSY_WAIT_SECONDS = 60
+NO_DRC = {"error": "KiCad DRC isn't configured on this server (VIA_EDA_URL is not set)."}
 
 
 class EdaUnavailable(Exception):
@@ -128,7 +129,7 @@ def kicad_drc_input(
 ) -> dict[str, Any]:
     """What the ``kicad_drc`` check needs: ``{report, rules, kicad_version, duration_seconds}`` or ``{error}``."""
     if not settings.eda_url:
-        return {"error": "KiCad DRC isn't configured on this server (VIA_EDA_URL is not set)."}
+        return NO_DRC
     source = source_file(db, revision)
     try:
         if source is None:
@@ -138,13 +139,20 @@ def kicad_drc_input(
         return {"error": "The uploaded file couldn't be read from storage."}
     if hashlib.sha256(data).hexdigest() != revision.source_sha256:
         return {"error": "The stored file doesn't match the upload."}
-    bundled = run_bundler(data, source.original_filename, limits)
+    return run_drc(data, source.original_filename, settings, limits)
+
+
+def run_drc(data: bytes, filename: str | None, settings: Settings, limits: SandboxLimits) -> dict[str, Any]:
+    """KiCad's DRC on a board or project archive, as the ``kicad_drc`` check takes it."""
+    if not settings.eda_url:
+        return NO_DRC
+    bundled = run_bundler(data, filename, limits)
     if bundled.bundle is None:
         return {"error": bundled.error_message or "The design couldn't be prepared for KiCad."}
     try:
         payload = EdaClient(settings.eda_url, settings.eda_timeout_seconds).drc(bundled.bundle)
     except EdaUnavailable as exc:
-        logger.warning("KiCad DRC unavailable for revision %s: %s", revision.id, exc)
+        logger.warning("KiCad DRC unavailable: %s", exc)
         return {"error": str(exc)}
     if not payload.get("ok"):
         error = payload.get("error") or {}

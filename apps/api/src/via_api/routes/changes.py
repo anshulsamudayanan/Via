@@ -22,7 +22,7 @@ from via_api.errors import APIError, error_responses, not_found
 from via_api.models import ChangeSet, DesignRevision
 from via_api.models.enums import ProjectRole
 from via_api.parsing.importer import source_file
-from via_api.ratelimit import ANALYSES_PER_USER, FILLS_PER_USER
+from via_api.ratelimit import ANALYSES_PER_USER
 from via_api.services import changes as svc
 from via_api.services import designs as design_svc
 from via_api.services import drafts as drafts_svc
@@ -368,56 +368,3 @@ def save_draft(
     cs = drafts_svc.save(db, storage, ctx, design_id, body.revision_id, body.version, client)
     _start(db, ctx, cs, client, limiter, queue)
     return _out(db, cs, limit=0)
-
-
-@router.post("/designs/{design_id}/draft/fill", status_code=status.HTTP_202_ACCEPTED, response_class=Response,
-             responses=error_responses(401, 403, 404, 409, 422, 429, 503))  # fmt: skip
-def fill_draft(
-    design_id: uuid.UUID,
-    body: DraftRef,
-    db: DB,
-    storage: Storage,
-    ctx: CurrentAuth,
-    limiter: Limiter,
-    queue: Queue,
-    settings: AppSettings,
-) -> Response:
-    """Have KiCad fill the zones of the board as it is with your unsaved edits (background job). Nothing is saved.
-
-    Poll ``GET /designs/{id}/draft/fill`` with the same revision and version."""
-    _, revision, _, net = drafts_svc.net_changes(db, storage, ctx, design_id, body.revision_id, body.version)
-    if not settings.eda_url:
-        raise APIError(503, "kicad_unavailable", "Filling zones needs KiCad, which isn't connected to this server.")
-    job_id = drafts_svc.fill_job_id(ctx.user.id, revision.id, body.version)
-    if not queue.job_alive(job_id):
-        limiter.hit(FILLS_PER_USER, str(ctx.user.id))
-        try:
-            queue.enqueue_fill(job_id, revision.id, [c.model_dump(mode="json") for c in net])
-        except Exception as exc:
-            raise APIError(503, "queue_unavailable", "Filling couldn't be started. Please try again shortly.") from exc
-    return Response(status_code=status.HTTP_202_ACCEPTED)
-
-
-@router.get("/designs/{design_id}/draft/fill", response_class=Response,
-            responses={**error_responses(401, 404, 409), 200: {"content": {"application/json": {}}}})  # fmt: skip
-def get_fill(
-    design_id: uuid.UUID,
-    revision_id: uuid.UUID,
-    db: DB,
-    ctx: CurrentAuth,
-    queue: Queue,
-    version: uuid.UUID | None = None,
-) -> Response:
-    """``{"status": "running"}``, ``{"status": "failed", "message"}``, or the copper: ``{"status": "done",
-    "kicad_version", "rules": "project" | "board" | "defaults", "ids": [zone id], "copper": [[fill]]}``, one list of
-    fills (as in the normalized design) for each zone. It is kept for ten minutes."""
-    design, _, _ = design_svc.get_design(db, ctx.user.id, design_id)
-    revision = design_svc.resolve_parsed_revision(db, design, revision_id)
-    job_id = drafts_svc.fill_job_id(ctx.user.id, revision.id, version)
-    headers = {"Cache-Control": "private, no-store"}
-    if queue.job_alive(job_id):  # asked first: an earlier try may have left a result
-        return Response(b'{"status": "running"}', media_type="application/json", headers=headers)
-    if (made := queue.job_result(job_id)) is not None:
-        return Response(made, media_type="application/json", headers={**headers, "Content-Encoding": "gzip"})
-    return Response(b'{"status": "failed", "message": "Filling stopped unexpectedly. Please try again."}',
-                    media_type="application/json", headers=headers)  # fmt: skip

@@ -54,7 +54,7 @@ from via_api.parsing.sandbox import ExportOutcome, SandboxLimits, run_exporter
 from via_api.services import access, activity
 from via_api.services import designs as design_svc
 from via_api.services.activity import ClientInfo
-from via_api.services.analysis import _load_design, analysis_job_id, fail_run
+from via_api.services.analysis import _load_design, analysis_job_id, fail_run, last_succeeded
 from via_api.services.auth import AuthContext
 from via_api.storage import StorageBackend, StorageError, revision_object_key
 from via_pcb import PCBDesign
@@ -336,7 +336,7 @@ NO_RULES = (
 STALE_COPPER = "Their copper doesn't match the new board yet: fill them in KiCad (press B) before you have it made."
 
 
-def _filled(outcome: ExportOutcome, filename: str | None, fill: Callable[..., FillOutcome]) -> tuple[bytes, dict[str, Any] | None]:  # fmt: skip
+def with_zones_filled(outcome: ExportOutcome, filename: str | None, fill: Callable[..., FillOutcome]) -> tuple[bytes, dict[str, Any] | None]:  # fmt: skip
     """The file to store, and what happened to its zones (None when their copper is still right)."""
     assert outcome.data is not None
     if outcome.fill == "no":
@@ -411,7 +411,7 @@ def process_export(
         )
         db.commit()
         return run
-    new, zones = _filled(outcome, src.original_filename, fill)
+    new, zones = with_zones_filled(outcome, src.original_filename, fill)
     sha = hashlib.sha256(new).hexdigest()
     number = design_svc.next_revision_number(db, cs.design_id)  # locks the design row
     current = db.scalar(select(Design.current_revision_id).where(Design.id == cs.design_id))
@@ -482,8 +482,7 @@ def _finish(db: Session, cs: ChangeSet, run: AnalysisRun, rev: DesignRevision) -
 
 def _follow_up_analysis(db: Session, cs: ChangeSet, rev: DesignRevision) -> None:
     """Queue the same analysis on the new revision that last ran on the base, so findings can be compared."""
-    last = db.scalar(select(AnalysisRun).where(AnalysisRun.revision_id == cs.base_revision_id, AnalysisRun.kind == AnalysisKind.PCB_ANALYSIS,
-                                               AnalysisRun.status == AnalysisStatus.SUCCEEDED).order_by(AnalysisRun.created_at.desc()))  # fmt: skip
+    last = last_succeeded(db, cs.base_revision_id)
     if last is None:
         return
     run = AnalysisRun(project_id=cs.project_id, revision_id=rev.id, kind=AnalysisKind.PCB_ANALYSIS, status=AnalysisStatus.QUEUED,
@@ -511,8 +510,7 @@ def rollback(db: Session, ctx: AuthContext, cs: ChangeSet, client: ClientInfo) -
 
 
 def _latest_findings(db: Session, revision_id: uuid.UUID) -> tuple[AnalysisRun | None, list[AnalysisFinding]]:
-    run = db.scalar(select(AnalysisRun).where(AnalysisRun.revision_id == revision_id, AnalysisRun.kind == AnalysisKind.PCB_ANALYSIS,
-                                              AnalysisRun.status == AnalysisStatus.SUCCEEDED).order_by(AnalysisRun.created_at.desc()))  # fmt: skip
+    run = last_succeeded(db, revision_id)
     if run is None:
         return None, []
     return run, list(db.scalars(select(AnalysisFinding).where(AnalysisFinding.run_id == run.id)).all())

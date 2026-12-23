@@ -279,24 +279,49 @@ def process_analysis(
     return run
 
 
-def persist_result(db: Session, run: AnalysisRun, revision: DesignRevision, result: AnalysisResult) -> None:
-    now = utcnow()
-    # Same issue, earlier run, last decided by a person: carry that decision over.
-    fingerprints = {f.fingerprint for f in result.findings}
+def last_run(db: Session, revision_id: uuid.UUID, *status: AnalysisStatus) -> AnalysisRun | None:
+    """The newest analysis of a revision, of those with one of these ``status`` if any are given."""
+    mine = AnalysisRun.revision_id == revision_id, AnalysisRun.kind == AnalysisKind.PCB_ANALYSIS
+    query = select(AnalysisRun).where(*mine)
+    if status:
+        query = query.where(AnalysisRun.status.in_(status))
+    return db.scalar(query.order_by(AnalysisRun.created_at.desc()).limit(1))
+
+
+def last_succeeded(db: Session, revision_id: uuid.UUID) -> AnalysisRun | None:
+    return last_run(db, revision_id, AnalysisStatus.SUCCEEDED)
+
+
+def config_for(db: Session, revision: DesignRevision) -> dict[str, Any]:
+    """What to analyse a changed board with: as its revision was last, so that the two can be compared."""
+    last = last_succeeded(db, revision.id)
+    if last is not None:
+        return last.config
+    return normalize_config(None, {"manufacturing_profile": resolve_profile(db, revision.project_id, None)})
+
+
+def decisions(db: Session, design_id: uuid.UUID, fingerprints: set[str]) -> dict[str, AnalysisFinding]:
+    """What a person last decided about each of these issues in any analysis of the design."""
     decided: dict[str, AnalysisFinding] = {}
     if fingerprints:
         previous = db.scalars(
             select(AnalysisFinding)
             .where(
-                AnalysisFinding.design_id == revision.design_id,
+                AnalysisFinding.design_id == design_id,
                 AnalysisFinding.fingerprint.in_(fingerprints),
-                AnalysisFinding.run_id != run.id,
                 AnalysisFinding.status_changed_at.is_not(None),
             )
             .order_by(AnalysisFinding.status_changed_at.desc())
         ).all()
         for p in previous:
             decided.setdefault(p.fingerprint, p)
+    return decided
+
+
+def persist_result(db: Session, run: AnalysisRun, revision: DesignRevision, result: AnalysisResult) -> None:
+    now = utcnow()
+    # Same issue, earlier run, last decided by a person: carry that decision over. (This run has none yet.)
+    decided = decisions(db, revision.design_id, {f.fingerprint for f in result.findings})
     versions = {c.check_id: c.version for c in result.checks}
     counts = {s: 0 for s in ("critical", "high", "medium", "low", "info")}
     for f in result.findings:

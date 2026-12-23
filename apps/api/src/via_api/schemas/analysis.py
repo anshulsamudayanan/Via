@@ -113,6 +113,57 @@ class FindingOut(APIModel):
     created_at: datetime
 
 
+class BoardFinding(BaseModel):
+    """A finding on the board as it is on someone's screen."""
+
+    id: uuid.UUID = Field(description="Of the stored finding, or one made from the fingerprint when it isn't stored")
+    stored: bool = Field(description="It belongs to the revision's own analysis, so it can be reviewed")
+    check_id: str
+    rule: str
+    category: Category
+    severity: Severity
+    source: Source
+    verification: Verification
+    confidence: float
+    title: str
+    description: str
+    explanation: str
+    suggested_resolution: str | None
+    objects: list[ObjectRefOut]
+    components: list[str]
+    nets: list[str]
+    region: dict[str, Any] | None
+    fingerprint: str
+    evidence: list[EvidenceOut]
+    status: FindingStatus = Field(description="As last decided for the same issue in this design")
+    status_reason: str | None
+    new: bool | None = Field(description="Whether the unsaved edits brought it; null when there's nothing to compare")
+
+
+class ComparedWith(BaseModel):
+    run_id: uuid.UUID
+    revision_number: int
+    finished_at: datetime | None
+
+
+class BoardCheckOut(BaseModel):
+    """The analysis of a board with someone's unsaved edits, or without any, the last one of the revision itself."""
+
+    status: str = Field(description="none | running | failed | done")
+    message: str | None = None
+    findings: list[BoardFinding] = Field(default_factory=list)
+    checks: list[CheckRunOut] = Field(default_factory=list)
+    zones: dict[str, Any] | None = Field(
+        default=None, description="What became of the zones' copper: {filled, message | kicad_version, rules}"
+    )
+    compared_with: ComparedWith | None = Field(
+        default=None, description="The revision's own analysis, when it was done the same way"
+    )
+    resolved: list[BoardFinding] = Field(
+        default_factory=list, description="What that analysis found and the edits have solved"
+    )
+
+
 class ReviewEventOut(APIModel):
     from_status: FindingStatus
     to_status: FindingStatus

@@ -49,7 +49,7 @@ from via_api.models.base import utcnow
 from via_api.models.enums import AnalysisKind, AnalysisStatus, RevisionStatus
 from via_api.parsing.importer import import_run, mark_failed, process_revision
 from via_api.parsing.sandbox import SandboxLimits
-from via_api.services import changes, drafts, optimizer
+from via_api.services import changes, draft_jobs, optimizer
 from via_api.services.analysis import analysis_job_id, fail_run, process_analysis
 from via_api.storage import get_storage
 
@@ -76,7 +76,9 @@ class JobQueue(Protocol):
 
     def enqueue_export(self, run_id: uuid.UUID, attempt: int = 1) -> None: ...
 
-    def enqueue_fill(self, job_id: str, revision_id: uuid.UUID, changes: list[dict[str, Any]]) -> None: ...
+    def enqueue_draft(
+        self, job_id: str, kind: str, revision_id: uuid.UUID, changes: list[dict[str, Any]], request: dict[str, Any]
+    ) -> None: ...
 
     def job_alive(self, job_id: str) -> bool: ...
 
@@ -148,13 +150,18 @@ class RQJobQueue:
             job_id=changes.export_job_id(run_id, attempt),
         )
 
-    def enqueue_fill(self, job_id: str, revision_id: uuid.UUID, changes: list[dict[str, Any]]) -> None:
+    def enqueue_draft(
+        self, job_id: str, kind: str, revision_id: uuid.UUID, changes: list[dict[str, Any]], request: dict[str, Any]
+    ) -> None:
+        """``kind`` as in ``services/draft_jobs.py``. ``job_result`` has the answer for a while."""
         self.queue.enqueue(
-            "via_api.jobs.fill_draft",
+            "via_api.jobs.draft_job",
+            kind,
             str(revision_id),
             changes,
-            job_timeout=self.export_timeout,
-            result_ttl=600,
+            request,
+            job_timeout=self.export_timeout + self.analysis_timeout,
+            result_ttl=600 if kind == "fill" else 3600,
             failure_ttl=600,
             job_id=job_id,
             at_front=True,  # someone is looking at the screen
@@ -371,12 +378,14 @@ def export_run(run_id: str, attempt: int = 1) -> str:
         engine.dispose()
 
 
-def fill_draft(revision_id: str, changes: list[dict[str, Any]]) -> bytes:
-    """RQ job: the copper KiCad computes for a board with someone's unsaved edits, for their browser."""
+def draft_job(kind: str, revision_id: str, changes: list[dict[str, Any]], request: dict[str, Any]) -> bytes:
+    """RQ job: something about a board with someone's unsaved edits, for their browser (``services/draft_jobs.py``)."""
     settings = get_settings()
     db, engine = _session(settings)
+    storage, limits = get_storage(), sandbox_limits(settings)
     try:
-        return drafts.filled(db, get_storage(), uuid.UUID(revision_id), changes, settings, sandbox_limits(settings))
+        return draft_jobs.run(kind, db, storage, uuid.UUID(revision_id), changes, request, settings, limits,
+                              lambda rid: process_revision(db, storage, rid, limits))  # fmt: skip
     finally:
         db.close()
         engine.dispose()

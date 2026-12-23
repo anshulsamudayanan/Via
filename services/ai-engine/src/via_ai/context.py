@@ -50,11 +50,11 @@ class ContextFinding(BaseModel):
 
 
 class ContextFocus(BaseModel):
-    """The object a question is about: a finding, component, net or board region."""
+    """The object a question is about: a finding, component, net, board region or a proposal of the optimizer."""
 
     model_config = ConfigDict(frozen=True)
 
-    kind: str = Field(description="finding | component | net | region")
+    kind: str = Field(description="finding | component | net | region | proposal")
     id: str
     details: dict[str, str | float | int | list[str] | None] = Field(default_factory=dict)
 
@@ -130,6 +130,9 @@ class ProjectContext(BaseModel):
     component_records: list[ContextComponentRecord] = Field(default_factory=list)
     #: Approved VIA Learn entries relevant to the question or findings (best first); empty when none match.
     knowledge: list[ContextKnowledge] = Field(default_factory=list)
+    #: What VIA can compute for this board when the engineer asks for it: objective -> what it does. The model may
+    #: name one; it never decides what comes of it.
+    optimizations: dict[str, str] = Field(default_factory=dict)
 
 
 class ContextProvider(Protocol):

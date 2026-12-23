@@ -2,7 +2,8 @@
 
 An output is rejected (never shown as an answer) when it:
 
-* cites a component, net, layer, design rule, knowledge entry or finding that isn't in the context;
+* cites a component, net, layer, design rule, knowledge entry or finding that isn't in the context, or
+  suggests an optimization VIA didn't offer;
 * names a reference designator in its text that isn't in the design;
 * uses a number (``numbers_used``) that doesn't appear anywhere in the context.
 
@@ -65,6 +66,7 @@ def _known(context: ProjectContext) -> dict[str, set[str]]:
         "design_rule": {k for k in context.design_rules if k != "rules_source"},
         # Only entries actually put in front of the model can be cited.
         "knowledge": {k.id for k in context.knowledge},
+        "optimization": set(context.optimizations),
     }
 
 
@@ -92,6 +94,10 @@ def _walk(output: BaseModel) -> tuple[list[Reference], list[str], list[NumberUse
         refs.extend(output.references)
         numbers.extend(output.numbers_used)
         texts.extend([output.answer, *output.key_points])
+        for o in output.optimizations:
+            refs.append(Reference(kind="optimization", id=o.objective))
+            refs.extend(Reference(kind="component", id=c) for c in o.components)
+            texts.append(o.why)
     elif isinstance(output, DesignReview):
         texts.append(output.summary)
         for section in output.sections:

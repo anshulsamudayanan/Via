@@ -38,6 +38,27 @@ def optimization_job_id(run_id: uuid.UUID | str, attempt: int) -> str:
     return f"optimization-{run_id}-a{attempt}"
 
 
+def configuration(
+    db: Session,
+    project_id: uuid.UUID,
+    objectives: list[Objective],
+    constraints: Constraints,
+    options: dict[str, Any] | None,
+    weights: dict[Objective, float] | None,
+) -> dict[str, Any]:
+    """What to optimize for, with the exact profile values, so that later edits to the profile don't change it."""
+    run_options = {k: v for k, v in (options or {}).items() if v is not None and k != "profile"}
+    run_options["manufacturing_profile"] = resolve_profile(db, project_id, (options or {}).get("profile"))
+    config: dict[str, Any] = {
+        "objectives": sorted({o.value for o in objectives}),
+        "constraints": constraints.model_dump(),
+        "options": run_options,
+    }
+    if weights:  # only when given, so runs without weights keep their old config shape
+        config["weights"] = {o.value: w for o, w in sorted(weights.items(), key=lambda kv: kv[0].value)}
+    return config
+
+
 def start(
     db: Session,
     ctx: AuthContext,
@@ -54,13 +75,7 @@ def start(
     )
     access.ensure_active(project)
     revision = design_svc.resolve_parsed_revision(db, design, None)
-    run_options = {k: v for k, v in (options or {}).items() if v is not None and k != "profile"}
-    run_options["manufacturing_profile"] = resolve_profile(db, project.id, (options or {}).get("profile"))
-    config = {
-        "objectives": sorted({o.value for o in objectives}),
-        "constraints": constraints.model_dump(),
-        "options": run_options,
-    }
+    config = configuration(db, project.id, objectives, constraints, options, weights)
     if build_quantity is not None:
         if consent.active_consent(db, project.id, ConsentScope.SUPPLIER_LOOKUP) is None:
             raise APIError(
@@ -72,8 +87,6 @@ def start(
         if supplier_factory() is None:
             raise APIError(503, "supplier_unavailable", "Supplier pricing isn't set up on this server.")
         config["bom"] = {"build_quantity": build_quantity}
-    if weights:  # only when given, so runs without weights keep their old config shape
-        config["weights"] = {o.value: w for o, w in sorted(weights.items(), key=lambda kv: kv[0].value)}
     # Serialize starts on this revision so identical concurrent requests share one run.
     db.execute(select(DesignRevision.id).where(DesignRevision.id == revision.id).with_for_update())
     existing = db.scalar(select(AnalysisRun).where(AnalysisRun.revision_id == revision.id, AnalysisRun.kind == AnalysisKind.PCB_OPTIMIZATION,

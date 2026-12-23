@@ -25,7 +25,7 @@ from via_api.main import create_app
 from via_api.parsing.importer import process_revision
 from via_api.parsing.sandbox import SandboxLimits
 from via_api.redis_client import get_redis
-from via_api.services import drafts
+from via_api.services import draft_jobs
 from via_api.services.analysis import process_analysis
 from via_api.storage import LocalStorage, get_storage
 from via_pcb.adapters.kicad import KiCadAdapter
@@ -108,7 +108,7 @@ class InlineQueue:
         self.analyses: list[tuple[uuid.UUID, int]] = []
         self.optimizations: list[tuple[uuid.UUID, int]] = []
         self.exports: list[tuple[uuid.UUID, int]] = []
-        self.fills: dict[str, bytes] = {}
+        self.answers: dict[str, bytes] = {}
         self.alive: set[str] = set()  # job ids reported as still queued/running
         self.run = True
         self.fail = False
@@ -196,18 +196,21 @@ class InlineQueue:
             if follow_up:
                 self.enqueue_analysis(uuid.UUID(follow_up))
 
-    def enqueue_fill(self, job_id: str, revision_id: uuid.UUID, changes: list[dict]) -> None:
+    def enqueue_draft(self, job_id: str, kind: str, revision_id: uuid.UUID, changes: list[dict], request: dict) -> None:
         if self.fail:
             raise ConnectionError("queue down")
         limits = SandboxLimits(timeout_seconds=60, memory_bytes=1024**3)
         storage = LocalStorage(self.storage_root)
-        self.fills[job_id] = drafts.filled(self.db, storage, revision_id, changes, self.settings, limits)
+        self.answers[job_id] = draft_jobs.run(
+            kind, self.db, storage, revision_id, changes, request, self.settings, limits,
+            lambda rid: process_revision(self.db, storage, rid, limits),
+        )  # fmt: skip
 
     def job_alive(self, job_id: str) -> bool:
         return job_id in self.alive
 
     def job_result(self, job_id: str) -> bytes | None:
-        return self.fills.get(job_id)
+        return self.answers.get(job_id)
 
 
 @pytest.fixture

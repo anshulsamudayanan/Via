@@ -36,6 +36,12 @@ class NumberUsed(_Out):
     source: str = Field(description="Where in the context this number comes from, e.g. 'finding <id>: Smallest gap'")
 
 
+class SuggestedOptimization(_Out):
+    objective: str = Field(description="A key of the context's `optimizations`")
+    components: list[str] = Field(description="For placement: the only parts that should move; empty for all")
+    why: str = Field(description="What it may help with here, as a hypothesis: never what it will give")
+
+
 class Explanation(_Out):
     answer: str = Field(description="Direct answer to the question, grounded in the context")
     key_points: list[str] = Field(default_factory=list, max_length=8)
@@ -46,6 +52,9 @@ class Explanation(_Out):
     )
     suggested_validation: list[str] = Field(
         default_factory=list, description="How an engineer could confirm the answer"
+    )
+    optimizations: list[SuggestedOptimization] = Field(
+        default_factory=list, max_length=3, description="Of the context's `optimizations`, those worth computing"
     )
 
 

@@ -89,6 +89,13 @@ BODIES = {
     },
     ("POST", "/api/v1/designs/{design_id}/draft/save"): {"revision_id": "{revision_id}", "version": None},
     ("POST", "/api/v1/designs/{design_id}/draft/fill"): {"revision_id": "{revision_id}", "version": None},
+    ("POST", "/api/v1/designs/{design_id}/draft/check"): {"revision_id": "{revision_id}", "version": None},
+    ("POST", "/api/v1/designs/{design_id}/draft/optimize"): {
+        **{"revision_id": "{revision_id}", "version": None, "objectives": ["placement"]},
+    },
+    ("POST", "/api/v1/designs/{design_id}/draft/explain"): {
+        **{"revision_id": "{revision_id}", "version": None, "question": "pwned?"},
+    },
     ("POST", "/api/v1/recommendations/{recommendation_id}/feedback"): {"feedback_type": "helpful"},
     ("POST", "/api/v1/recommendations/{recommendation_id}/contribute"): {},
     ("POST", "/api/v1/learn/contributions"): {
@@ -110,6 +117,8 @@ QUERY = {
     ("GET", "/api/v1/designs/{design_id}/draft"): "?revision_id={revision_id}",
     ("DELETE", "/api/v1/designs/{design_id}/draft"): "?revision_id={revision_id}",
     ("GET", "/api/v1/designs/{design_id}/draft/fill"): "?revision_id={revision_id}",
+    ("GET", "/api/v1/designs/{design_id}/draft/check"): "?revision_id={revision_id}",
+    ("GET", "/api/v1/designs/{design_id}/draft/optimize"): "?revision_id={revision_id}&request=0123456789abcdef",
 }
 
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}

@@ -16,7 +16,7 @@ from tests.engineering.test_zone_fill import archive
 from tests.integration.conftest import register
 from tests.integration.test_drafts_api import Studio, edit, thing
 from via_api import eda, ratelimit
-from via_api.services import drafts as drafts_svc
+from via_api.services import draft_jobs
 from via_pcb.adapters.kicad import KiCadAdapter
 from via_pcb.models import ZoneFill
 
@@ -194,7 +194,7 @@ def test_filling_a_draft_says_what_went_wrong(client, bare, job_queue, settings,
     # The next try is still running: the answer of the last one isn't given again, and it isn't started twice.
     me = client.get("/api/v1/auth/me").json()
     user = uuid.UUID(me.get("user", me)["id"])
-    job = drafts_svc.fill_job_id(user, uuid.UUID(studio.revision_id), uuid.UUID(studio.version))
+    job = draft_jobs.job_id("fill", user, uuid.UUID(studio.revision_id), uuid.UUID(studio.version))
     job_queue.alive = {job}
     started, answer = fill(studio)
     assert (started.status_code, answer.json(), len(received)) == (202, {"status": "running"}, 1)
