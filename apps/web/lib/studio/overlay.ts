@@ -9,7 +9,8 @@ import type { Point } from "@via/types";
 import type { Bounds } from "@/lib/pcb/geometry";
 import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { addStroke, type StrokeGroup } from "@/lib/pcb/render-model";
-import { drawLayers, drawPours, type LayerOptions } from "@/lib/pcb/renderer";
+import type { Region } from "@/lib/pcb/overlay";
+import { drawLayers, drawPours, drawRegion, type LayerOptions } from "@/lib/pcb/renderer";
 import type { Viewport } from "@/lib/pcb/viewport";
 
 import type { Missing } from "./connectivity";
@@ -198,6 +199,11 @@ export function drawMissing(ctx: CanvasRenderingContext2D, missing: Iterable<Pic
   line(paths.net, colors.highlight, 1, 1.5);
   line(paths.apart, colors.severity.high, 1, 1.75);
   ctx.globalAlpha = 1;
+}
+
+/** Where the finding is that somebody looks at. Drawn over the selection. */
+export function drawMark(ctx: CanvasRenderingContext2D, mark: Region, frame: Frame): void {
+  drawRegion(ctx, mark, VIEWER_COLORS[frame.theme], begin(ctx, frame, true));
 }
 
 const HANDLE_PX = 4;

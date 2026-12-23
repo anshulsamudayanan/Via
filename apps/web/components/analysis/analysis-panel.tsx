@@ -1,9 +1,9 @@
 "use client";
 
 import { ApiError } from "@via/api-client";
-import type { AIOutput, AIStatus, AnalysisRun, Finding, FindingDetail, FindingFilters, FindingStatus, Recommendation } from "@via/types";
-import { Badge, Button, Card, CardHeader, CardTitle, cn, EmptyState, ErrorState, Input, Select, Skeleton, Spinner, Textarea, useToast } from "@via/ui";
-import { Bot, CheckCircle2, ShieldCheck, X } from "lucide-react";
+import type { AIOutput, AIStatus, AnalysisRun, Finding, FindingFilters, Recommendation } from "@via/types";
+import { Badge, Button, Card, CardHeader, CardTitle, cn, EmptyState, ErrorState, Input, Select, Skeleton, Spinner, useToast } from "@via/ui";
+import { Bot, CheckCircle2, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
@@ -14,6 +14,8 @@ import { findingHighlight, SEVERITIES, severityTone, SOURCE_LABEL, VERIFICATION_
 import { formatDateTime } from "@/lib/format";
 import type { Highlight } from "@/lib/pcb/overlay";
 import { useAsync } from "@/lib/use-async";
+
+import { AIAnswer, Problems, Review } from "./finding-parts";
 
 const ACTIVE = new Set(["queued", "running"]);
 const PAGE = 50;
@@ -312,63 +314,6 @@ function FindingPanel({ findingId, projectId, canEdit, ai, onClose, onReviewed }
         )}
       </div>
     </Card>
-  );
-}
-
-function Review({ finding, onDone }: { finding: FindingDetail; onDone: (d: FindingDetail) => void }) {
-  const client = useApi();
-  const [reason, setReason] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  async function set(status: FindingStatus) {
-    setBusy(true);
-    setError(null);
-    try {
-      onDone(await client.analysis.review(finding.id, status, reason.trim() || undefined));
-      setReason("");
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <div className="space-y-2 rounded-md border border-border p-2">
-      <Textarea aria-label="Review note" rows={2} placeholder="Note (required to dismiss)" value={reason} onChange={(e) => setReason(e.target.value)} />
-      {error ? <p className="text-xs text-danger">{error}</p> : null}
-      <div className="flex flex-wrap gap-1.5">
-        {finding.status !== "reviewed" ? <Button size="sm" disabled={busy} onClick={() => void set("reviewed")}><ShieldCheck /> Mark reviewed</Button> : null}
-        {finding.status !== "dismissed" ? <Button size="sm" variant="ghost" disabled={busy || !reason.trim()} onClick={() => void set("dismissed")}>Dismiss</Button> : null}
-        {finding.status !== "open" ? <Button size="sm" variant="ghost" disabled={busy} onClick={() => void set("open")}>Reopen</Button> : null}
-      </div>
-    </div>
-  );
-}
-
-/** AI output, always labelled as an unverified suggestion with VIA's grounding check next to it. */
-export function AIAnswer({ output }: { output: AIOutput }) {
-  const o = output.output;
-  return (
-    <div className="space-y-2 rounded-md border border-border bg-surface-raised p-3 text-sm" aria-label="AI suggestion">
-      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-        <Badge tone="warning"><Bot className="size-3" /> AI suggestion · unverified</Badge>
-        <Badge tone={output.grounding.ok ? "success" : "danger"}>{output.grounding.ok ? "Grounded in the design data" : "Grounding problems"}</Badge>
-        <span className="text-muted">{output.model} · prompt {output.prompt_version}</span>
-      </div>
-      <p className="whitespace-pre-wrap">{o.answer}</p>
-      {o.key_points?.length ? <ul className="list-disc pl-5 text-muted">{o.key_points.map((k, i) => <li key={i}>{k}</li>)}</ul> : null}
-      {o.uncertainties?.length ? <p className="text-xs text-muted">Uncertain: {o.uncertainties.join(" ")}</p> : null}
-    </div>
-  );
-}
-
-function Problems({ list }: { list: string[] }) {
-  if (!list.length) return null;
-  return (
-    <div className="space-y-1 text-xs text-muted">
-      <p>What VIA&apos;s check found wrong with the answer:</p>
-      <ul className="list-disc pl-5">{list.map((p, i) => <li key={i}>{p}</li>)}</ul>
-    </div>
   );
 }
 

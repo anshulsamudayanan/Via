@@ -651,7 +651,7 @@ export interface AnalysisRun {
 }
 
 export interface FindingObjectRef {
-  kind: "component" | "pad" | "track" | "via" | "zone" | "net" | "outline" | "layer";
+  kind: "component" | "pad" | "track" | "via" | "zone" | "graphic" | "text" | "net" | "outline" | "layer";
   id: string;
   label: string | null;
 }
@@ -703,6 +703,28 @@ export interface FindingDetail extends Finding {
     actor: { id: string; display_name: string } | null;
     created_at: string;
   }[];
+}
+
+/** A finding about the board as it is on someone's screen. */
+export interface BoardFinding extends Omit<FindingDetail, "run_id" | "project_id" | "design_id" | "revision_id" | "check_version" | "status_changed_at" | "inherited" | "created_at" | "history"> {
+  /** The same finding in the revision's own analysis, where it can be reviewed. */
+  stored_id: string | null;
+  /** Whether the unsaved edits brought it. Null: nobody knows. */
+  new: boolean | null;
+}
+
+/** The analysis of a board with the caller's unsaved edits, or without any, the last one of the revision itself. */
+export interface BoardCheck {
+  /** `none`: there is no such analysis. */
+  status: "none" | "running" | "failed" | "done";
+  message: string | null;
+  findings: BoardFinding[];
+  checks: CheckRun[];
+  /** What became of the zones' copper before the check. Null: the zones count as they are in the file. */
+  zones: { filled: boolean; message?: string; kicad_version?: string; rules?: "defaults" | "project_file" } | null;
+  compared_with: { run_id: string; revision_number: number; finished_at: string | null } | null;
+  /** What that analysis found and the edits have solved. */
+  resolved: BoardFinding[];
 }
 
 export interface FindingPage {

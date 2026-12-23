@@ -31,6 +31,7 @@ import type {
   AnalysisComparison,
   AnalysisRun,
   AnalysisStatus,
+  BoardCheck,
   BoardSummary,
   CheckInfo,
   FindingDetail,
@@ -480,6 +481,12 @@ export function createViaClient(options: ClientOptions = {}) {
         request<void>(`/api/v1/designs/${enc(designId)}/draft/fill`, { method: "POST", body }),
       filled: (designId: string, revisionId: string, version: string | null) =>
         request<DraftFill>(`/api/v1/designs/${enc(designId)}/draft/fill${q({ revision_id: revisionId, version: version ?? undefined })}`),
+      /** Checks the draft in this version; follow it with `checked`. */
+      check: (designId: string, body: { revision_id: string; version: string | null }) =>
+        request<void>(`/api/v1/designs/${enc(designId)}/draft/check`, { method: "POST", body }),
+      /** What the check of a version found. Without one: the last analysis of the revision itself. */
+      checked: (designId: string, revisionId: string, version?: string | null) =>
+        request<BoardCheck>(`/api/v1/designs/${enc(designId)}/draft/check${q({ revision_id: revisionId, version: version ?? undefined })}`),
     },
     pcb: {
       limits: () => request<UploadLimits>("/api/v1/pcb/limits"),

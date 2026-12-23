@@ -3,21 +3,27 @@
 import type { DesignDetail, DesignDraft, Project, Revision } from "@via/types";
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 
+import type { Checks } from "@/lib/studio/checks";
 import type { StudioController, StudioState } from "@/lib/studio/controller";
-import type { DraftSync, SyncState } from "@/lib/studio/draft-sync";
+import { type DraftSync, NOTHING_TO_STORE, type SyncState } from "@/lib/studio/draft-sync";
 import { formatLength } from "@/lib/studio/grid";
+import type { PanelPrefs } from "@/lib/studio/preferences";
 import { exists, KIND } from "@/lib/studio/scene";
+import { Store } from "@/lib/studio/store";
 
 export interface StudioValue {
   controller: StudioController;
-  /** Null when the board can only be looked at. */
+  /** Null for people who can't edit the project. */
   sync: DraftSync | null;
+  checks: Checks;
   /** Why the board can't be edited here, or null when it can. */
   readOnly: string | null;
   /** The person's unsaved edits to other revisions of this design. */
   others: DesignDraft["others"];
   /** Opens the current revision, whichever that is by now. */
   openCurrent: () => void;
+  /** Opens a tab of the panel under the board. */
+  showResults: (tab: PanelPrefs["results"]) => void;
   project: Project;
   design: DesignDetail;
   revision: Revision;
@@ -64,13 +70,9 @@ export function useFilling() {
   return { ...now, by: controller.live.filling.by, filling, why };
 }
 
-const NOTHING_TO_STORE: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
-const never = () => () => undefined;
-const nothing = () => NOTHING_TO_STORE;
+export const useStore = <S extends object>(store: Store<S>): S => useSyncExternalStore(store.subscribe, store.getState, store.getState);
+
+const NO_SYNC = new Store<SyncState>(NOTHING_TO_STORE);
 
 /** Where the edits are, and how saving goes. */
-export function useSync(): SyncState {
-  const sync = useContext(StudioContext)!.sync;
-  const get = sync?.getState ?? nothing;
-  return useSyncExternalStore(sync?.subscribe ?? never, get, get);
-}
+export const useSync = (): SyncState => useStore<SyncState>(useContext(StudioContext)!.sync ?? NO_SYNC);

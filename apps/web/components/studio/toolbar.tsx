@@ -13,7 +13,7 @@ import type { DrawTool } from "@/lib/studio/drawing";
 import { GRID_SIZES, gridLabel } from "@/lib/studio/grid";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 
-import { StudioContext, useFilling, useStudio, useSync } from "./context";
+import { StudioContext, useFilling, useStore, useStudio, useSync } from "./context";
 import { DRAW_LABELS } from "./draw-options";
 import { ToolButton, ToolSeparator, toolStyle } from "./parts";
 import { DRAW_KEYS } from "./use-shortcuts";
@@ -23,7 +23,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Move what is selected", "Drag it, or M"], ["Put it down", "Click or Enter"], ["Put it back", "Esc or right click"], ["Off the grid", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
     ["Move an end of a track, or a corner of a shape", "Drag its handle"], ["Add or remove a corner", "Right click there"], ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"],
     ["Duplicate", "Ctrl + D"], ["Delete", "Del"],
-    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Save as the next revision", "Ctrl + S"],
+    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Check the board", "Shift + C"], ["Save as the next revision", "Ctrl + S"],
   ]],
   ["Route", [
     ["Route tool, from the copper under the pointer", "X"], ["Place a corner", "Click or Enter"], ["Finish", "Click twice, or on the net's copper"], ["Stop, and keep what was placed", "Esc or right click"],
@@ -56,7 +56,8 @@ interface Props {
 }
 
 export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: Props) {
-  const { controller, state, design, revision, readOnly } = useStudio();
+  const { controller, state, sync, checks, design, revision, readOnly, showResults } = useStudio();
+  const { running } = useStore(checks);
   const client = useApi();
   const isCurrent = revision.id === design.current_revision?.id;
   const { editor } = controller;
@@ -127,7 +128,17 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
         onClick={() => controller.highlightNet(state.net === null ? controller.selectedNet() : null)}
       />
       <div className="min-w-2 flex-1" />
-      <ToolButton label="Validate" icon={<ScanSearch />} cant="runs inside Studio from Milestone 5.5" />
+      <ToolButton
+        label={running ? "Checking the board" : "Check the board"}
+        keys="Shift+C"
+        icon={running ? <Spinner label="" /> : <ScanSearch />}
+        disabled={running}
+        cant={sync ? null : "Only people who can edit this project can run checks."}
+        onClick={() => {
+          showResults("checks");
+          void checks.run();
+        }}
+      />
       {revision.source_file ? (
         <a
           href={client.files.downloadUrl(revision.source_file.id)}

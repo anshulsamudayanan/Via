@@ -1,16 +1,17 @@
-import type { FindingListItem, Severity } from "@via/types";
+import type { Finding, FindingListItem, Severity } from "@via/types";
 
 import { SEVERITIES } from "@/lib/findings";
 
-export interface FindingGroup {
+export interface FindingGroup<T extends Grouped = FindingListItem> {
   /** The rule id: findings of one rule are one problem seen in several places. */
   rule: string;
   /** The shared title when every finding says the same thing, otherwise the rule's name. */
   title: string;
   /** The most severe of its findings. */
   severity: Severity;
-  items: FindingListItem[];
+  items: T[];
 }
+type Grouped = Pick<Finding, "rule" | "title" | "severity">;
 
 const rank = (s: Severity) => SEVERITIES.indexOf(s);
 
@@ -21,8 +22,8 @@ export function ruleLabel(rule: string): string {
 }
 
 /** Group a page of findings by rule, keeping the order in which each rule first appears (the list arrives most severe first). */
-export function groupFindings(items: FindingListItem[]): FindingGroup[] {
-  const groups = new Map<string, FindingGroup>();
+export function groupFindings<T extends Grouped>(items: readonly T[]): FindingGroup<T>[] {
+  const groups = new Map<string, FindingGroup<T>>();
   for (const f of items) {
     const g = groups.get(f.rule);
     if (!g) {

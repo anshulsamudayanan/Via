@@ -8,13 +8,20 @@ import type { BoundingBox, PCBDesign, Severity } from "@via/types";
 import type { Bounds } from "./geometry";
 import type { Circle, RenderComponent, RenderModel } from "./render-model";
 
+/** Where a finding is. */
+export interface Region {
+  bbox: BoundingBox;
+  severity: Severity;
+  points?: { x: number; y: number }[];
+}
+
 export interface Highlight {
   /** Component references to outline. */
   references: string[];
   /** Net names whose copper (tracks, vias, pads) is drawn highlighted. */
   nets: string[];
   /** Finding regions, coloured by severity. */
-  regions: { bbox: BoundingBox; severity: Severity; points?: { x: number; y: number }[] }[];
+  regions: Region[];
   /** Zoom to the highlight when it changes. */
   focus?: boolean;
 }

@@ -2,9 +2,9 @@
 
 import { useEffect } from "react";
 
-import type { StudioController } from "@/lib/studio/controller";
-import type { DraftSync } from "@/lib/studio/draft-sync";
 import type { DrawTool } from "@/lib/studio/drawing";
+
+import type { StudioValue } from "./context";
 
 const PAN_PX = 60;
 /** The tools for zones, shapes and texts, by the key that takes them. */
@@ -20,7 +20,7 @@ function keyName(e: KeyboardEvent): string {
 }
 
 /** Keyboard shortcuts for the whole workspace, except while typing or inside a menu or dialog. */
-export function useShortcuts(c: StudioController, sync: DraftSync | null, setHelp: (open: boolean) => void) {
+export function useShortcuts({ controller: c, sync, checks, showResults }: StudioValue, setHelp: (open: boolean) => void) {
   useEffect(() => {
     const { editor, routing, drawing } = c;
     /** Moves the end of what is drawn or what is selected by a grid step, or the view when there is neither. */
@@ -61,6 +61,10 @@ export function useShortcuts(c: StudioController, sync: DraftSync | null, setHel
     const once: Record<string, () => void> = {
       ...Object.fromEntries(Object.entries(DRAW_KEYS).map(([tool, key]) => [key.toLowerCase(), () => c.setTool(tool as DrawTool)])),
       b: () => void sync?.fill(),
+      "Shift+C": () => {
+        showResults("checks");
+        void checks.run();
+      },
       m: () => editor.pickUp(),
       r: () => editor.rotate(90),
       "Shift+R": () => editor.rotate(-90),
@@ -117,5 +121,5 @@ export function useShortcuts(c: StudioController, sync: DraftSync | null, setHel
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [c, sync, setHelp]);
+  }, [c, sync, checks, showResults, setHelp]);
 }

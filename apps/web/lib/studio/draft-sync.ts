@@ -7,13 +7,15 @@
  */
 
 import { ApiError, type ViaClient } from "@via/api-client";
-import type { ChangeSet, DesignDraft, DraftFill, DraftUpdate } from "@via/types";
+import type { ChangeSet, DesignDraft, DraftUpdate } from "@via/types";
 
 import { errorMessage } from "@/lib/errors";
 import { uuid } from "@/lib/uuid";
 
 import type { StudioController } from "./controller";
-import { type Edit, storedEdit, type Transaction, ZONES } from "./edits";
+import { type Edit, type Edits, sameBoard, storedEdit, type Transaction, ZONES } from "./edits";
+import { temporary, untilDone } from "./jobs";
+import { Store } from "./store";
 
 export interface SyncState {
   /**
@@ -34,31 +36,24 @@ export interface SyncState {
 /** Edits are sent this long after the first of them, so a burst goes in one request. */
 const DELAY_MS = 500;
 const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
-const POLL_MS = [400, 700, 1000, 1500, 2000];
 /** The most new transactions the server takes in one request. */
 const MAX_APPEND = 500;
-
-interface History {
-  transactions: readonly Transaction[];
-  cursor: number;
-}
 
 const CONFLICT = "draft_conflict";
 const OUTDATED = "base_not_current";
 
-/** Before asking for the (k+1)th time whether something is done. */
-const pause = (k: number) => new Promise((resolve) => setTimeout(resolve, POLL_MS[Math.min(k, POLL_MS.length - 1)]));
+/** A version of the draft that the server has, and the edits in it. */
+export interface Stored extends Edits {
+  readonly version: string | null;
+}
 
-/** Whether the same request may work later. After signing in again in another tab, for instance. */
-const temporary = (err: unknown) => err instanceof ApiError && (err.isNetworkError || err.status >= 500 || err.status === 429 || err.status === 401);
+export const NOTHING_TO_STORE: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
 
-export class DraftSync {
-  state: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
-  private readonly listeners = new Set<() => void>();
+export class DraftSync extends Store<SyncState> {
   /** What the server has. */
-  private stored!: History & { version: string | null };
+  stored!: Stored;
   /** A request that was sent and not answered. Nothing else may be sent before it is. */
-  private unanswered: { body: DraftUpdate; makes: History } | null = null;
+  private unanswered: { body: DraftUpdate; makes: Edits } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private wake: () => void = () => undefined;
@@ -73,9 +68,10 @@ export class DraftSync {
     /** The edits are in a new revision now. `zones`: what happened to their copper. */
     private readonly onSaved: (revisionId: string, zones: ChangeSet["result"]["zones"]) => void,
   ) {
+    super(NOTHING_TO_STORE);
     this.take(draft);
     const save = draft.save;
-    if (save?.status === "failed") this.state.failure = { message: save.error_message ?? "The board couldn't be saved.", refused: save.refused };
+    if (save?.status === "failed") this.set({ failure: { message: save.error_message ?? "The board couldn't be saved.", refused: save.refused } });
   }
 
   /** Puts the edits that the server has on the board. */
@@ -83,17 +79,6 @@ export class DraftSync {
     const transactions = made.map(({ label, changes }) => ({ label, changes: changes.map(storedEdit) }));
     this.stored = { version, transactions, cursor };
     this.c.editor.load(transactions, cursor);
-  }
-
-  subscribe = (fn: () => void) => {
-    this.listeners.add(fn);
-    return () => void this.listeners.delete(fn);
-  };
-  getState = () => this.state;
-
-  private set(patch: Partial<SyncState>): void {
-    this.state = { ...this.state, ...patch };
-    this.listeners.forEach((l) => l());
   }
 
   /** Starts to follow the edits. The returned function stops it, after sending what is left. */
@@ -128,7 +113,7 @@ export class DraftSync {
     };
   }
 
-  private get history(): History {
+  private get history(): Edits {
     return this.c.editor.history;
   }
 
@@ -148,7 +133,7 @@ export class DraftSync {
     this.set({ store: "sending" });
   }
 
-  private next(): { body: DraftUpdate; makes: History } {
+  private next(): { body: DraftUpdate; makes: Edits } {
     const { stored } = this;
     const { transactions, cursor } = this.history;
     let keep = 0;
@@ -255,23 +240,36 @@ export class DraftSync {
     return this.state.store === "stored";
   }
 
+  /**
+   * Has the server work something out for the board as it is now, and waits for the answer: `start` asks for it and
+   * `answer` for how it is going, both for the version that the server has by then. `about` are the edits in that
+   * version: the board can be another one when the answer is there. Null: the edits couldn't be stored, or nobody waits.
+   */
+  async ask<A extends { status: string }>(start: (version: string | null) => Promise<unknown>, answer: (version: string | null) => Promise<A>): Promise<{ made: Exclude<A, { status: "running" }>; about: Stored } | null> {
+    if (!(await this.settled())) return null;
+    const about = this.stored;
+    await start(about.version);
+    const made = await untilDone(() => answer(about.version), (a) => a.status !== "running", () => this.live);
+    return made && { made: made as Exclude<A, { status: "running" }>, about };
+  }
+
   /** Has KiCad fill the zones of the board as it is. Their copper comes as one step, which can be undone. */
   async fill(): Promise<void> {
     const { editor, state, live } = this.c;
+    const { drafts } = this.api;
     if (this.state.filling || this.state.saving || !state.editable) return;
     this.c.finishDrawing();
     this.set({ filling: true });
     let problem: string | null = null;
     try {
-      const { transactions, cursor } = this.history;
-      const same = () => this.history.transactions === transactions && this.history.cursor === cursor;
-      const filled = (await this.settled()) && same() ? await this.filled() : null;
-      if (filled?.status === "failed") problem = filled.message;
-      else if (this.state.saving || !this.live) return; // a save fills the zones itself
-      else if (!same()) problem = "The board was changed while KiCad was filling the zones. Fill them again.";
-      else if (filled?.status === "done") {
+      const filled = await this.ask((version) => drafts.fill(this.designId, { revision_id: this.revisionId, version }), (version) => drafts.filled(this.designId, this.revisionId, version));
+      if (!filled) return;
+      if (filled.made.status === "failed") problem = filled.made.message;
+      else if (this.state.saving) return; // a save fills the zones itself
+      else if (!sameBoard(filled.about, this.history)) problem = "The board was changed while KiCad was filling the zones. Fill them again.";
+      else {
         const edit: Edit = { kind: "fill_zones", target: { kind: "zones", id: ZONES }, after: {} };
-        live.addFill(edit, filled);
+        live.addFill(edit, filled.made);
         editor.commit("Fill zones", [edit]);
       }
     } catch (err) {
@@ -280,22 +278,6 @@ export class DraftSync {
       this.set({ filling: false });
       if (problem) editor.notify(problem);
     }
-  }
-
-  /** What KiCad makes of the zones of the version that is stored. */
-  private async filled(): Promise<Exclude<DraftFill, { status: "running" }> | null> {
-    const { version } = this.stored;
-    await this.api.drafts.fill(this.designId, { revision_id: this.revisionId, version });
-    for (let k = 0; this.live; k++) {
-      await pause(k);
-      try {
-        const now = await this.api.drafts.filled(this.designId, this.revisionId, version);
-        if (now.status !== "running") return now;
-      } catch (err) {
-        if (!temporary(err)) throw err;
-      }
-    }
-    return null;
   }
 
   /** Makes the next revision of the edits in effect. */
@@ -326,17 +308,14 @@ export class DraftSync {
 
   /** Waits until a save is done. */
   private async finish(id: string): Promise<void> {
-    for (let k = 0; this.live; k++) {
-      await pause(k);
-      try {
-        const set = await this.api.changes.status(id);
-        if (set.status === "applying") continue;
-        if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id, set.result.zones);
-        const { save } = await this.api.drafts.get(this.designId, this.revisionId);
-        return this.saveFailed(set.error_message ?? "The board couldn't be saved.", save?.refused);
-      } catch (err) {
-        if (!temporary(err)) return this.saveFailed(errorMessage(err));
-      }
+    try {
+      const set = await untilDone(() => this.api.changes.status(id), (s) => s.status !== "applying", () => this.live);
+      if (!set) return;
+      if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id, set.result.zones);
+      const save = await this.api.drafts.get(this.designId, this.revisionId).then((d) => d.save, () => null);
+      this.saveFailed(set.error_message ?? "The board couldn't be saved.", save?.refused);
+    } catch (err) {
+      this.saveFailed(errorMessage(err));
     }
   }
 

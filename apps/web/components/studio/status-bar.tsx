@@ -25,7 +25,7 @@ const HINTS: Record<DrawTool, (placed: number) => string> = {
 };
 
 /** Position under the pointer and what is there, or where what is carried or drawn is. */
-export function StatusBar({ onConnections }: { onConnections: () => void }) {
+export function StatusBar() {
   const { controller, state } = useStudio();
   const cursor = useSyncExternalStore(controller.subscribeView, controller.getCursor, () => null);
   const { editor, routing, drawing } = controller;
@@ -77,7 +77,7 @@ export function StatusBar({ onConnections }: { onConnections: () => void }) {
         </>
       )}
       <ZoneStatus />
-      <ConnectionCount onOpen={onConnections} />
+      <ConnectionCount />
       <DraftStatus />
     </section>
   );
@@ -100,12 +100,13 @@ function ZoneStatus(): ReactNode {
 }
 
 /** Seen also when the panel that lists them is closed. */
-function ConnectionCount({ onOpen }: { onOpen: () => void }): ReactNode {
+function ConnectionCount(): ReactNode {
+  const { showResults } = useStudio();
   const { apart, shorts, open } = useConnections();
   const wrong = [apart.length && `${apart.length} came apart`, shorts.length && `${shorts.length} short circuit${shorts.length === 1 ? "" : "s"}`].filter(Boolean).join(", ");
   if (!wrong && !open.length) return null;
   return (
-    <button type="button" onClick={onOpen} title="Show them under Connectivity" className="hover:text-foreground">
+    <button type="button" onClick={() => showResults("connectivity")} title="Show them under Connectivity" className="hover:text-foreground">
       {wrong ? <span className="text-warning">{wrong}</span> : null}
       {wrong && open.length ? ", " : null}
       {open.length ? `${open.length} not routed` : null}

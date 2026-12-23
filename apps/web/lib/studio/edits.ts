@@ -79,6 +79,17 @@ export const MAX_TRANSACTIONS = 2_000;
 export const MAX_DRAFT_CHANGES = 50_000;
 export const MAX_SAVED_CHANGES = 10_000;
 
+/** A list of transactions, and how many of them are in effect. */
+export interface Edits {
+  readonly transactions: readonly Transaction[];
+  readonly cursor: number;
+}
+export const NO_EDITS: Edits = { transactions: [], cursor: 0 };
+
+/** Whether the board is the same with either: what has been undone makes no difference. */
+export const sameBoard = (a: Edits, b: Edits): boolean =>
+  a.cursor === b.cursor && (a.transactions === b.transactions || a.transactions.slice(0, a.cursor).every((t, k) => t === b.transactions[k]));
+
 const MAPS = ["properties", "flags", "pad_nets"] as const;
 
 /** Two edits of one object as a single one, the later one counting. `collapse` in via_opt/changes.py does the same. */
@@ -101,7 +112,7 @@ export function mergeEdits(changes: readonly Edit[]): Edit[] {
   return [...net.values()];
 }
 
-export class EditHistory {
+export class EditHistory implements Edits {
   transactions: readonly Transaction[] = [];
   /** How many of them are in effect. The rest have been undone. */
   cursor = 0;

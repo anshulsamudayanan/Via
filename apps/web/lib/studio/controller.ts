@@ -11,6 +11,7 @@ import type { LayerKind } from "@via/types";
 
 import type { StudioBoard } from "@/lib/pcb/board-loader";
 import type { Bounds } from "@/lib/pcb/geometry";
+import type { Region } from "@/lib/pcb/overlay";
 import { type Theme, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { drawBoard, type LayerOptions, type ObjectToggles } from "@/lib/pcb/renderer";
 import { fitViewport, focusOn, panBy, screenToWorld, type Viewport, zoomAt } from "@/lib/pcb/viewport";
@@ -24,7 +25,7 @@ import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
 import { LiveBoard } from "./live-board";
 import type { Motion } from "./motion";
-import { drawCarried, drawGaps, drawHandles, drawMissing, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
+import { drawCarried, drawGaps, drawHandles, drawMark, drawMissing, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
 import type { Corners, ViaSize } from "./route";
 import { Routing } from "./routing";
 import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Pour, type Scene } from "./scene";
@@ -75,6 +76,8 @@ export interface StudioState extends StudioPrefs {
   activeLayer: string | null;
   /** Highlighted net, as an index into the scene's nets. */
   net: number | null;
+  /** Where the finding is that somebody looks at. */
+  mark: Region | null;
 }
 
 export interface CursorInfo {
@@ -196,6 +199,7 @@ export class StudioController {
       show: { tracks: true, pads: true, vias: true, zones: true },
       activeLayer: front?.name ?? null,
       net: null,
+      mark: null,
       editable: false,
       version: 0,
       carrying: null,
@@ -396,6 +400,7 @@ export class StudioController {
     const items = this.editor.carrying || (moving && selection.length > HEAVY_SELECTION) ? NOTHING : selection;
     const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
     drawSelection(ctx, this.scene, items, this.selectionPads, frame);
+    if (this.state.mark) drawMark(ctx, this.state.mark, frame);
     if (!this.draws) drawHandles(ctx, this.editor.handles, (1.5 * HANDLE_REACH_PX) / this.vp.scale, frame);
   }
 
@@ -840,8 +845,25 @@ export class StudioController {
 
   /** Moves the view to a place on the board. */
   goTo(x: number, y: number): void {
+    this.goToArea({ minX: x, minY: y, maxX: x, maxY: y });
+  }
+
+  private goToArea({ minX, minY, maxX, maxY }: Bounds): void {
     const { width, height } = this.size;
-    if (width && height) this.setViewport(focusOn(boxOf([x - NEARBY_MM, y - NEARBY_MM], [x + NEARBY_MM, y + NEARBY_MM]), width, height, 0.5, this.fitScale * 40));
+    if (width && height) this.setViewport(focusOn(boxOf([minX - NEARBY_MM, minY - NEARBY_MM], [maxX + NEARBY_MM, maxY + NEARBY_MM]), width, height, 0.5, this.fitScale * 40));
+  }
+
+  /** Marks a place where something was found. */
+  setMark(mark: Region | null): void {
+    this.set({ mark }, "selection");
+  }
+
+  /** Shows what a finding is about: its objects are selected, its net stands out, and the place is marked. */
+  showFinding({ items, net, mark }: { items: readonly number[]; net: number | null; mark: Region | null }): void {
+    this.setMark(mark);
+    this.highlightNet(net, !mark && !items.length);
+    this.reveal(items, mark !== null || !items.length);
+    if (mark) this.goToArea({ minX: mark.bbox.min_x, minY: mark.bbox.min_y, maxX: mark.bbox.max_x, maxY: mark.bbox.max_y });
   }
 
   highlightNet(net: number | null, zoom = false): void {
@@ -884,7 +906,10 @@ export class StudioController {
       this.gesture = null;
       this.invalidate("overlay");
     } else if (this.draws) this.setTool("select");
-    else if (this.state.selection.length) this.select([]);
+    else if (this.state.selection.length || this.state.mark) {
+      this.setMark(null);
+      this.select([]);
+    }
     else if (this.state.net !== null) this.highlightNet(null);
     else if (this.state.tool !== "select") this.setTool("select");
   }

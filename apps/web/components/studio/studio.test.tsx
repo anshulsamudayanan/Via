@@ -4,6 +4,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { boardCheck, boardFinding } from "@/test/board-check";
 import { DraftServer } from "@/test/draft-server";
 import board from "@/test/fixtures/reference-board.json";
 import { design, mockClient, navigation, project, renderWith, revision, router } from "@/test/helpers";
@@ -11,6 +12,7 @@ import { design, mockClient, navigation, project, renderWith, revision, router }
 import { Studio } from "./studio";
 
 const normalized = board as unknown as PCBDesign;
+const R1 = "a1f0b6a4-0000-4000-8000-000000000001";
 const client = (over: Record<string, Record<string, unknown>> = {}) =>
   mockClient({
     projects: { get: vi.fn().mockResolvedValue(project()) },
@@ -186,13 +188,6 @@ describe("Studio", () => {
     expect(pan.getAttribute("aria-pressed")).toBe("true");
     fireEvent.keyDown(document.body, { key: "?" });
     expect(await screen.findByRole("dialog", { name: "Keyboard and mouse" })).toBeTruthy();
-  });
-
-  it("says which tools don't exist yet, and doesn't pretend to have results", async () => {
-    await open();
-    expect(screen.getByRole("button", { name: "Validate. runs inside Studio from Milestone 5.5" }).getAttribute("aria-disabled")).toBe("true");
-    await userEvent.click(screen.getByRole("tab", { name: "Design rules" }));
-    expect(screen.getByRole("link", { name: "Analysis" }).getAttribute("href")).toBe("/projects/p1/designs/d1?tab=analysis");
   });
 
   it("lists what is wrong with the board's connections, and what can't be told", async () => {
@@ -893,6 +888,73 @@ describe("editing in Studio", () => {
     expect(await screen.findByText("r5")).toBeTruthy();
     expect(screen.queryByText(/^Saved as/)).toBeNull();
     expect(value("Reference")).toBe("R1");
+  });
+
+  it("checks the board with its edits, and shows what was found and where", async () => {
+    const review = vi.fn().mockResolvedValue({ status: "dismissed", status_reason: "Meant so." });
+    const near = { bbox: { min_x: 109, min_y: 109, max_x: 111, max_y: 111 }, points: [{ x: 110, y: 110 }], layers: ["F.Cu"] };
+    const about = (description: string, more: object = {}) => boardFinding({ fingerprint: description, description, ...more });
+    server.checks = [boardCheck([
+      about("R1 is 0.10 mm from a track.", { new: true, region: near, objects: [{ kind: "component", id: R1, label: "R1" }, { kind: "track", id: "gone", label: "Track on F.Cu" }], evidence: [{ kind: "measured", label: "Clearance", value: "0.10 mm", numeric_value: 0.1, unit: "mm", expected: "0.20 mm" }] }),
+      about("C1 is 0.15 mm from a track.", { new: false, stored_id: "s2" }),
+      about("GND isn't connected.", { new: false, stored_id: "s3", rule: "net_not_connected", title: "Net not connected", source: "via_deterministic", severity: "critical", objects: [{ kind: "net", id: "GND", label: "GND" }] }),
+    ], {
+      compared_with: { run_id: "a1", revision_number: 1, finished_at: null }, zones: { filled: false, message: "This file has no clearances." }, resolved: [about("VCC isn't connected.")],
+      checks: [{ check_id: "courtyards", version: "1", status: "skipped", finding_count: 0, duration_ms: 1, message: "The footprints have none." }],
+    })];
+    await open(editing({ analysis: { review } }));
+    const panel = () => within(screen.getByRole("tabpanel", { name: /^Checks/ }));
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    await userEvent.click(screen.getByRole("tab", { name: "Checks" }));
+    expect(await panel().findByText(/hasn't been checked yet/)).toBeTruthy();
+    await userEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "Check the board" }));
+    expect(panel().getByText("Checking the board")).toBeTruthy();
+    expect((await panel().findByText(/unsaved edit/, undefined, { timeout: 5000 })).textContent).toBe("r1 with 1 unsaved edit. Compared with the analysis of r1. The zones count with the copper they have in the file. This file has no clearances.");
+    expect(server.checkedVersions).toEqual([server.version]);
+    expect(panel().getByRole("list", { name: "Checks that didn't run" }).textContent).toBe("Courtyards didn't run: The footprints have none.");
+    expect(names("Findings")).toEqual(["HighClearance violation2", "CriticalNet not connected. GND isn't connected.VIA check"]);
+    await userEvent.click(row("Findings", /Clearance violation/));
+    expect(names("Findings").slice(1, 3)).toEqual(["R1 is 0.10 mm from a track.NewKiCad DRC", "C1 is 0.15 mm from a track.KiCad DRC"]);
+
+    // A finding selects what it is about. What is gone can't be gone to.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await userEvent.click(row("Findings", /^R1 is/));
+    expect(value("Reference")).toBe("R1");
+    const finding = () => within(panel().getByRole("article", { name: "Finding" }));
+    expect(finding().getByText("Clearance").nextElementSibling!.textContent).toBe("0.10 mm (expected 0.20 mm)");
+    expect(finding().getByText("Track on F.Cu").closest("button")).toBeNull();
+    expect(finding().getByText(/^It isn't in the analysis of the saved revision/)).toBeTruthy();
+    await userEvent.click(row("Findings", /GND/));
+    expect(button("Highlight the selected net").getAttribute("aria-pressed")).toBe("true");
+
+    // One that the saved revision has too can be decided about.
+    await userEvent.click(row("Findings", /^C1 is/));
+    await userEvent.type(finding().getByLabelText("Review note"), "Meant so.");
+    await userEvent.click(finding().getByRole("button", { name: "Dismiss" }));
+    expect(review).toHaveBeenCalledWith("s2", "dismissed", "Meant so.");
+    expect(row("Findings", /^C1 is/).textContent).toContain("Dismissed");
+    await userEvent.click(finding().getByRole("button", { name: "Close the finding" }));
+
+    await userEvent.click(panel().getByRole("button", { name: "New 1" }));
+    expect(names("Findings")).toEqual(["HighClearance violation. R1 is 0.10 mm from a track.NewKiCad DRC"]);
+    await userEvent.click(panel().getByRole("button", { name: "Solved 1" }));
+    expect(names("Findings")).toHaveLength(1);
+    press("z", { ctrlKey: true });
+    expect(panel().getByText("From before your last edits")).toBeTruthy();
+    press("y", { ctrlKey: true });
+    expect(panel().queryByText("From before your last edits")).toBeNull();
+  }, 15_000);
+
+  it("shows viewers what the revision's own analysis found", async () => {
+    server.analysis = boardCheck([boardFinding({ id: "s1", stored_id: "s1" })]);
+    await open(editing({ projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) } }));
+    expect(screen.getByRole("button", { name: /^Check the board\. Only people who can edit/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Checks" }));
+    await userEvent.click(within(await screen.findByRole("list", { name: "Findings" })).getByRole("button"));
+    expect(screen.getByRole("article", { name: "Finding" }).textContent).toContain("Copper this close can short.");
+    expect(screen.queryByLabelText("Review note")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
   });
 
   it("points to unsaved edits of another revision", async () => {

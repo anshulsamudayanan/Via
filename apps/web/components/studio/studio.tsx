@@ -11,9 +11,10 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { loadStudioBoard, type StudioBoard } from "@/lib/pcb/board-loader";
+import { Checks } from "@/lib/studio/checks";
 import { StudioController, type View } from "@/lib/studio/controller";
 import { DraftSync } from "@/lib/studio/draft-sync";
-import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, savePanels, savePrefs } from "@/lib/studio/preferences";
+import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, type PanelPrefs, savePanels, savePrefs } from "@/lib/studio/preferences";
 import { useAsync } from "@/lib/use-async";
 
 import { BottomPanel } from "./bottom-panel";
@@ -90,6 +91,7 @@ export function Studio() {
 }
 
 const POLL_MS = 1000;
+const RESULTS_PX = 240;
 
 /** Has VIA read a revision's file again. If that doesn't work, the board opens as the older version of VIA has read it. */
 async function readAgain(client: ViaClient, id: string, signal: AbortSignal): Promise<void> {
@@ -196,15 +198,25 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const { project, design, revision, back, board, draft, from, openCurrent } = props;
   const client = useApi();
   const { push, dismiss } = useToast();
-  const [{ controller, sync }] = useState(() => {
+  const [{ controller, sync, checks }] = useState(() => {
     const controller = new StudioController(board, loadPrefs(), savePrefs, from);
-    return { controller, sync: draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved) };
+    const sync = draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved);
+    return { controller, sync, checks: new Checks(client, design.id, revision.id, controller, sync) };
   });
   const [panels, setPanels] = useState(() => loadPanels(window.matchMedia("(max-width: 1023px)").matches));
   const [help, setHelp] = useState(false);
   const leaving = next.id !== revision.id;
   const readOnly = whyReadOnly({ ...props, revision: next }, board);
-  const value = { controller, sync, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent };
+  const update = useCallback((patch: Partial<PanelPrefs> | ((was: PanelPrefs) => Partial<PanelPrefs>)) => {
+    setPanels((was) => {
+      const now = { ...was, ...(typeof patch === "function" ? patch(was) : patch) };
+      savePanels(now);
+      return now;
+    });
+  }, [setPanels]);
+  /** With room for a list and what is open of it. */
+  const showResults = useCallback((results: PanelPrefs["results"]) => update((was) => ({ bottom: true, results, bottomSize: Math.max(was.bottomSize, RESULTS_PX) })), [update]);
+  const value = { controller, sync, checks, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, showResults };
 
   useEffect(() => onShow(controller), [onShow, controller]);
   const notice = useRef<number | null>(null);
@@ -214,7 +226,8 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   }), [controller, push, dismiss]);
   useEffect(() => controller.setEditable(readOnly === null && !leaving && !sync?.state.saving), [controller, sync, readOnly, leaving]);
   useEffect(() => sync?.start(), [sync]);
-  useShortcuts(controller, sync, setHelp);
+  useEffect(() => checks.start(), [checks]);
+  useShortcuts(value, setHelp);
   useEffect(() => {
     const before = document.title;
     const title = `${design.name} · Studio · VIA`;
@@ -224,11 +237,6 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
     };
   }, [design.name]);
 
-  const update = (p: Partial<typeof panels>) => {
-    const next = { ...panels, ...p };
-    setPanels(next);
-    savePanels(next);
-  };
   const resizer = (key: keyof typeof PANEL_LIMITS, axis: "x" | "y", label: string, invert = false) => (
     <Resizer axis={axis} label={label} invert={invert} value={panels[key]} min={PANEL_LIMITS[key][0]} max={PANEL_LIMITS[key][1]} onChange={(v) => update({ [key]: clampPanel(key, v) })} />
   );
@@ -264,7 +272,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
             </>
           ) : null}
         </div>
-        <StatusBar onConnections={() => update({ bottom: true, results: "connectivity" })} />
+        <StatusBar />
       </main>
     </StudioContext.Provider>
   );

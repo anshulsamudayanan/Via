@@ -205,6 +205,9 @@ export function SectionTitle({ children }: { children: ReactNode }) {
   return <h3 className="border-b border-border bg-surface-sunken px-3 py-1 text-[11px] text-muted">{children}</h3>;
 }
 
+/** What a panel has to say when it has nothing to list, or about its list. */
+export const Note = ({ children }: { children: ReactNode }) => <p className="max-w-3xl shrink-0 overflow-y-auto px-3 py-2 text-xs leading-relaxed text-muted">{children}</p>;
+
 /** Sorts names with their numbers counted: R2 before R10. */
 export const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 

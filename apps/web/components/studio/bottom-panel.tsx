@@ -11,8 +11,9 @@ import { formatLength } from "@/lib/studio/grid";
 import { boardMessages } from "@/lib/studio/messages";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 
-import { useBoard, useStudio } from "./context";
-import { byName, PanelTabs, Row, VirtualList } from "./parts";
+import { ChecksPanel } from "./checks-panel";
+import { useBoard, useStore, useStudio } from "./context";
+import { byName, Note, PanelTabs, Row, VirtualList } from "./parts";
 
 /** What is wrong with the board's connections: what the edits did first, then what was there before. */
 function connections({ scene: { nets }, editor: { connectivity: { missing, shorts } } }: StudioController): { apart: Missing[]; shorts: Short[]; open: Missing[] } {
@@ -26,18 +27,18 @@ function connections({ scene: { nets }, editor: { connectivity: { missing, short
 export const useConnections = () => useBoard(connections);
 
 export function BottomPanel({ designHref, tab, onTab }: { designHref: string; tab: PanelPrefs["results"]; onTab: (tab: PanelPrefs["results"]) => void }) {
-  const { controller } = useStudio();
+  const { controller, checks } = useStudio();
+  const { result } = useStore(checks);
   const messages = useBoard(boardMessages);
   const { apart, shorts, open } = useConnections();
   const join = designHref.includes("?") ? "&" : "?";
-  const link = (to: string, label: string) => <Link href={`${designHref}${join}tab=${to}`} className="text-accent hover:underline">{label}</Link>;
   return (
     <section aria-label="Messages and results" className="flex h-full min-h-0 flex-col">
       <PanelTabs
         label="Results"
         tabs={[
           { id: "messages", label: "Messages", count: messages.length },
-          { id: "drc", label: "Design rules" },
+          { id: "checks", label: "Checks", count: result?.findings.length },
           { id: "connectivity", label: "Connectivity", count: apart.length + shorts.length + open.length || undefined },
           { id: "history", label: "History", count: controller.editor.history.cursor || undefined },
         ]}
@@ -54,19 +55,17 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
               </li>
             ))}
           </ul>
-        ) : tab === "drc" ? (
-          <Note>Design-rule results aren&apos;t shown inside Studio yet (Milestone 5.5). VIA&apos;s checks and KiCad DRC run from {link("analysis", "Analysis")}, on saved revisions.</Note>
+        ) : tab === "checks" ? (
+          <ChecksPanel />
         ) : tab === "connectivity" ? (
           <Connectivity />
         ) : (
-          <EditHistoryList>Earlier revisions are under {link("revisions", "Revisions")}.</EditHistoryList>
+          <EditHistoryList>Earlier revisions are under <Link href={`${designHref}${join}tab=revisions`} className="text-accent hover:underline">Revisions</Link>.</EditHistoryList>
         )}
       </PanelTabs>
     </section>
   );
 }
-
-const Note = ({ children }: { children: ReactNode }) => <p className="max-w-3xl shrink-0 overflow-y-auto px-3 py-2 text-xs leading-relaxed text-muted">{children}</p>;
 
 function Connectivity() {
   const { controller, state: { units } } = useStudio();

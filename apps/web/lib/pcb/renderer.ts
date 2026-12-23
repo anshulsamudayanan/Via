@@ -9,7 +9,7 @@
 
 import type { Side } from "@via/types";
 
-import type { ResolvedOverlay } from "./overlay";
+import type { Region, ResolvedOverlay } from "./overlay";
 import { layerColor, type Theme, VIEWER_COLORS, type ViewerColors } from "./palette";
 import type { Circle, Drawings, Holes, LayerPrims, PartShapes, RenderComponent, RenderModel, StrokeGroup, ZoneShapes } from "./render-model";
 import { penOf, placeLines, type TextPlace } from "./text-size";
@@ -357,27 +357,30 @@ function drawOverlay(ctx: CanvasRenderingContext2D, o: ResolvedOverlay, colors: 
     ctx.lineWidth = 1.5 * px;
     ctx.strokeRect(b.minX - pad, b.minY - pad, b.maxX - b.minX + 2 * pad, b.maxY - b.minY + 2 * pad);
   }
-  for (const r of o.regions) {
-    const color = colors.severity[r.severity];
-    const pad = 6 * px; // keep zero-size regions (a point) visible
-    const x = r.bbox.min_x - pad;
-    const y = r.bbox.min_y - pad;
-    const w = r.bbox.max_x - r.bbox.min_x + 2 * pad;
-    const h = r.bbox.max_y - r.bbox.min_y + 2 * pad;
-    ctx.globalAlpha = 0.15;
+  for (const r of o.regions) drawRegion(ctx, r, colors, px);
+}
+
+/** Where a finding is. The context must be in board millimetres; `px` is one screen pixel. */
+export function drawRegion(ctx: CanvasRenderingContext2D, r: Region, colors: ViewerColors, px: number): void {
+  const color = colors.severity[r.severity];
+  const pad = 6 * px; // keep zero-size regions (a point) visible
+  const x = r.bbox.min_x - pad;
+  const y = r.bbox.min_y - pad;
+  const w = r.bbox.max_x - r.bbox.min_x + 2 * pad;
+  const h = r.bbox.max_y - r.bbox.min_y + 2 * pad;
+  ctx.globalAlpha = 0.15;
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2 * px;
+  ctx.setLineDash([6 * px, 4 * px]);
+  ctx.strokeRect(x, y, w, h);
+  ctx.setLineDash([]);
+  if (r.points?.length) {
     ctx.fillStyle = color;
-    ctx.fillRect(x, y, w, h);
-    ctx.globalAlpha = 1;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2 * px;
-    ctx.setLineDash([6 * px, 4 * px]);
-    ctx.strokeRect(x, y, w, h);
-    ctx.setLineDash([]);
-    if (r.points?.length) {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      for (const p of r.points) traceCircle(ctx, { x: p.x, y: p.y, r: 3 * px, width: 0 });
-      ctx.fill();
-    }
+    ctx.beginPath();
+    for (const p of r.points) traceCircle(ctx, { x: p.x, y: p.y, r: 3 * px, width: 0 });
+    ctx.fill();
   }
 }

@@ -1,6 +1,8 @@
 import { ApiError } from "@via/api-client";
-import type { DesignDraft, DraftFill, DraftUpdate } from "@via/types";
+import type { BoardCheck, DesignDraft, DraftFill, DraftUpdate } from "@via/types";
 import { vi } from "vitest";
+
+import { boardCheck } from "./board-check";
 
 const down = new ApiError(0, "network_error", "Could not reach the VIA API.");
 const outdated = new ApiError(409, "base_not_current", "The design has a newer revision than the one you edited.");
@@ -23,6 +25,10 @@ export class DraftServer {
   fills: DraftFill[] = [];
   filledVersions: (string | null)[] = [];
   discarded = 0;
+  /** What the revision's own analysis found, and what the next requests for the check of a draft are told. */
+  analysis: BoardCheck = boardCheck([], { status: "none" });
+  checks: BoardCheck[] = [];
+  checkedVersions: (string | null)[] = [];
 
   readonly drafts = {
     get: async (): Promise<DesignDraft> => ({
@@ -60,6 +66,12 @@ export class DraftServer {
     },
     filled: async (_design: string, _revision: string, version: string | null): Promise<DraftFill> =>
       this.filledVersions.includes(version) ? (this.fills.shift() ?? { status: "running" }) : { status: "failed", message: "Filling stopped unexpectedly. Please try again." },
+    check: async (_design: string, body: { version: string | null }) => {
+      if (body.version !== this.version) throw conflict;
+      this.checkedVersions.push(body.version);
+    },
+    checked: async (_design: string, _revision: string, version?: string | null): Promise<BoardCheck> =>
+      !version ? this.analysis : this.checkedVersions.includes(version) ? (this.checks.shift() ?? boardCheck([], { status: "running" })) : boardCheck([], { status: "none" }),
   };
   readonly changes = { status: async () => this.statuses.shift() ?? { status: "applying" } };
 }

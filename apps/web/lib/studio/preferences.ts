@@ -5,7 +5,7 @@ import { GRID_SIZES } from "./grid";
 import { CORNERS } from "./route";
 
 export const BROWSE_TABS = ["project", "parts", "footprints", "nets"] as const;
-export const RESULT_TABS = ["messages", "drc", "connectivity", "history"] as const;
+export const RESULT_TABS = ["messages", "checks", "connectivity", "history"] as const;
 
 export interface PanelPrefs {
   left: boolean;
