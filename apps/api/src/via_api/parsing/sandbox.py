@@ -20,6 +20,7 @@ as future hardening in docs/SECURITY.md.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -31,7 +32,8 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -207,14 +209,31 @@ class ExportOutcome:
     board_member: str | None = None
     error_code: str | None = None
     error_message: str | None = None
+    #: See ``via_opt.export.ExportResult``: whether KiCad has to fill the zones now, by which rules, and their ids.
+    fill: str = "no"
+    rules: str = "defaults"
+    zones: list[str] = field(default_factory=list)
 
 
 def run_exporter(
-    data: bytes, filename: str | None, changes: list[dict[str, object]], limits: SandboxLimits
+    data: bytes, filename: str | None, changes: list[dict[str, Any]], limits: SandboxLimits
 ) -> ExportOutcome:
     """Patch the original file with ``changes`` and verify it, in the same sandbox as the parser."""
+    return _run_engine({"changes": changes}, data, filename, limits)
+
+
+def run_filler(
+    data: bytes, filename: str | None, copper: list[Any], limits: SandboxLimits, *, screen: bool = False
+) -> ExportOutcome:
+    """Put the copper KiCad computed into the zones of a file and verify it. ``screen``: that copper as JSON instead."""
+    return _run_engine({"copper": copper, "screen": screen}, data, filename, limits)
+
+
+def _run_engine(todo: dict[str, Any], data: bytes, filename: str | None, limits: SandboxLimits) -> ExportOutcome:
+    # An export parses the board, patches it and parses the result again: twice the parser's time.
+    limits = dataclasses.replace(limits, timeout_seconds=limits.timeout_seconds * 2)
     cmd = [sys.executable, "-I", "-B", "-m", "via_opt.cli"]
-    header = json.dumps({"filename": _safe_filename(filename), "changes": changes}, separators=(",", ":"))
+    header = json.dumps({"filename": _safe_filename(filename), **todo}, separators=(",", ":"))
     env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONHASHSEED": "0"}
     with tempfile.TemporaryDirectory(prefix="via-export-") as workdir:
         try:
@@ -243,8 +262,12 @@ def run_exporter(
         if out.startswith(b"VIAX"):
             meta_line, _, body = out[4:].partition(b"\n")
             meta = json.loads(meta_line)
-            refused = [(int(i), str(r)) for i, r in meta["refused"]]
-            return ExportOutcome(body, [int(i) for i in meta["applied"]], refused, meta.get("board_member"))
+            refused = [(int(i), str(r)) for i, r in meta.get("refused", [])]
+            return ExportOutcome(
+                body, [int(i) for i in meta.get("applied", [])], refused, meta.get("board_member"),
+                fill=str(meta.get("fill", "no")), rules=str(meta.get("rules", "defaults")),
+                zones=[str(z) for z in meta.get("zones", [])],
+            )  # fmt: skip
         error = json.loads(out)["error"]
         return ExportOutcome(None, [], [], None, str(error["code"])[:64], str(error["message"])[:2000])
     except (ValueError, KeyError, TypeError):

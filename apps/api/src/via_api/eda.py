@@ -1,9 +1,13 @@
-"""Client for the internal KiCad tool service (``services/eda-runner``) and the worker-side DRC step.
+"""Client for the internal KiCad tool service (``services/eda-runner``) and what the worker does with it.
 
-The worker already holds the uploaded file; it re-packs it in the parser sandbox (fixed names,
-only board + project rule files) and sends that bundle to the service, which has no credentials
-and sits on an internal-only network. KiCad's JSON report comes back and becomes findings via the
-``kicad_drc`` check. If the service isn't configured or fails, the check is skipped with the reason.
+The worker already holds the file; it re-packs it in the parser sandbox (fixed names, only board +
+project rule files) and sends that bundle to the service, which has no credentials and sits on an
+internal-only network.
+
+* DRC: KiCad's JSON report comes back and becomes findings via the ``kicad_drc`` check. If the service
+  isn't configured or fails, the check is skipped with the reason.
+* Filling zones: KiCad's copper comes back and is put into the file, or shown on a board that isn't
+  saved yet (``fill_zones``). If that isn't possible, the zones stay as they are and the reason is told.
 """
 
 from __future__ import annotations
@@ -11,8 +15,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -20,10 +26,15 @@ from sqlalchemy.orm import Session
 from via_api.config import Settings
 from via_api.models import DesignRevision
 from via_api.parsing.importer import source_file
-from via_api.parsing.sandbox import SandboxLimits, run_bundler
+from via_api.parsing.sandbox import SandboxLimits, run_bundler, run_filler
 from via_api.storage import ObjectNotFoundError, StorageBackend, StorageError
 
 logger = logging.getLogger("via_api.eda")
+
+
+#: More than this is no answer to a board VIA accepts (118,000 corners of copper are 4 MB).
+MAX_ANSWER_BYTES = 128 * 1024 * 1024
+BUSY_WAIT_SECONDS = 60
 
 
 class EdaUnavailable(Exception):
@@ -36,16 +47,27 @@ class EdaClient:
         self.timeout = timeout_seconds
 
     def drc(self, bundle: bytes) -> dict[str, Any]:
+        return self._post("drc", bundle)
+
+    def fill(self, bundle: bytes) -> dict[str, Any]:
+        """Someone is waiting for this one, so when KiCad is busy it is worth trying again."""
+        return self._post("fill", bundle, until=time.monotonic() + BUSY_WAIT_SECONDS)
+
+    def _post(self, path: str, bundle: bytes, until: float = 0) -> dict[str, Any]:
         req = urllib.request.Request(  # noqa: S310 - internal service URL from settings
-            f"{self.base_url}/drc",
+            f"{self.base_url}/{path}",
             data=bundle,
             method="POST",
             headers={"Content-Type": "application/zip", "Content-Length": str(len(bundle))},
         )
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:  # noqa: S310
-                body = resp.read()
+                body = resp.read(MAX_ANSWER_BYTES + 1)
         except urllib.error.HTTPError as exc:
+            if exc.code == 503 and time.monotonic() < until:
+                exc.close()
+                time.sleep(2)
+                return self._post(path, bundle, until)
             with exc:
                 try:
                     payload = json.loads(exc.read())
@@ -55,6 +77,8 @@ class EdaClient:
             raise EdaUnavailable(message or f"KiCad service answered HTTP {exc.code}.") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise EdaUnavailable("The KiCad service couldn't be reached.") from exc
+        if len(body) > MAX_ANSWER_BYTES:
+            raise EdaUnavailable("KiCad's answer was too large.")
         try:
             payload = json.loads(body)
         except ValueError as exc:
@@ -62,6 +86,41 @@ class EdaClient:
         if not isinstance(payload, dict):
             raise EdaUnavailable("The KiCad service returned an invalid response.")
         return payload
+
+
+@dataclass(frozen=True)
+class FillOutcome:
+    """The file with its zones filled, or without ``data`` why it isn't."""
+
+    data: bytes | None = None
+    kicad_version: str | None = None
+    problem: str = ""
+
+
+def fill_zones(
+    data: bytes, filename: str | None, settings: Settings, limits: SandboxLimits, *, screen: bool = False
+) -> FillOutcome:
+    """Have KiCad fill the zones of a board or project archive. ``screen``: only the copper, as JSON for the browser."""
+    if not settings.eda_url:
+        return FillOutcome(problem="KiCad isn't connected to this server.")
+    bundled = run_bundler(data, filename, limits)
+    if bundled.bundle is None:
+        return FillOutcome(problem=bundled.error_message or "The design couldn't be prepared for KiCad.")
+    try:
+        payload = EdaClient(settings.eda_url, settings.eda_timeout_seconds).fill(bundled.bundle)
+    except EdaUnavailable as exc:
+        logger.warning("Filling zones: %s", exc)
+        return FillOutcome(problem=str(exc))
+    copper = payload.get("copper")
+    if not payload.get("ok") or not isinstance(copper, dict) or not isinstance(copper.get("zones"), list):
+        error = payload.get("error")
+        message = error.get("message") if isinstance(error, dict) else None
+        return FillOutcome(problem=str(message or "KiCad returned no copper.")[:500])
+    done = run_filler(data, filename, copper["zones"], limits, screen=screen)
+    if done.data is None:
+        logger.warning("KiCad's copper wasn't usable: %s %s", done.error_code, done.error_message)
+        return FillOutcome(problem=done.error_message or "KiCad's copper couldn't be used.")
+    return FillOutcome(done.data, str(payload.get("kicad_version") or "") or None)
 
 
 def kicad_drc_input(

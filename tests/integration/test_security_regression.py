@@ -88,6 +88,7 @@ BODIES = {
         **{"keep": 0, "append": [], "cursor": 0},
     },
     ("POST", "/api/v1/designs/{design_id}/draft/save"): {"revision_id": "{revision_id}", "version": None},
+    ("POST", "/api/v1/designs/{design_id}/draft/fill"): {"revision_id": "{revision_id}", "version": None},
     ("POST", "/api/v1/recommendations/{recommendation_id}/feedback"): {"feedback_type": "helpful"},
     ("POST", "/api/v1/recommendations/{recommendation_id}/contribute"): {},
     ("POST", "/api/v1/learn/contributions"): {
@@ -108,6 +109,7 @@ QUERY = {
     ("GET", "/api/v1/designs/{design_id}/compare"): "?base={revision_id}&head={revision_id}",
     ("GET", "/api/v1/designs/{design_id}/draft"): "?revision_id={revision_id}",
     ("DELETE", "/api/v1/designs/{design_id}/draft"): "?revision_id={revision_id}",
+    ("GET", "/api/v1/designs/{design_id}/draft/fill"): "?revision_id={revision_id}",
 }
 
 UNSAFE = {"POST", "PUT", "PATCH", "DELETE"}

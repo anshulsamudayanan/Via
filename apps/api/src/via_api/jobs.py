@@ -21,6 +21,9 @@ the failure callback treats that like a stale heartbeat (retry, then ``worker_lo
 
 Imports are idempotent (``process_revision`` replaces earlier rows), so a retry after a
 partially completed attempt is safe.
+
+Filling the zones of an unsaved draft leaves nothing in the database: its result waits in Redis for
+the browser that asked, and when it is lost the browser asks again.
 """
 
 from __future__ import annotations
@@ -40,13 +43,13 @@ from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.orm import Session
 
 from via_api.config import Settings, get_settings
-from via_api.eda import kicad_drc_input
+from via_api.eda import BUSY_WAIT_SECONDS, fill_zones, kicad_drc_input
 from via_api.models import AnalysisRun, DesignRevision
 from via_api.models.base import utcnow
 from via_api.models.enums import AnalysisKind, AnalysisStatus, RevisionStatus
 from via_api.parsing.importer import import_run, mark_failed, process_revision
 from via_api.parsing.sandbox import SandboxLimits
-from via_api.services import changes, optimizer
+from via_api.services import changes, drafts, optimizer
 from via_api.services.analysis import analysis_job_id, fail_run, process_analysis
 from via_api.storage import get_storage
 
@@ -73,7 +76,11 @@ class JobQueue(Protocol):
 
     def enqueue_export(self, run_id: uuid.UUID, attempt: int = 1) -> None: ...
 
+    def enqueue_fill(self, job_id: str, revision_id: uuid.UUID, changes: list[dict[str, Any]]) -> None: ...
+
     def job_alive(self, job_id: str) -> bool: ...
+
+    def job_result(self, job_id: str) -> bytes | None: ...
 
 
 #: RQ states in which a job will still run (or is running).
@@ -88,6 +95,10 @@ class RQJobQueue:
         self.job_timeout = settings.parser_timeout_seconds + 120
         # An analysis may first re-import an outdated revision, then run the checks.
         self.analysis_timeout = settings.parser_timeout_seconds + settings.analysis_timeout_seconds + 120
+        # Export (twice the parser's time), bundle, fill, put the copper in (twice), import.
+        self.export_timeout = (
+            6 * settings.parser_timeout_seconds + settings.eda_timeout_seconds + BUSY_WAIT_SECONDS + 120
+        )
 
     def enqueue_import(self, revision_id: uuid.UUID, attempt: int = 1) -> None:
         self.queue.enqueue(
@@ -130,11 +141,23 @@ class RQJobQueue:
             "via_api.jobs.export_run",
             str(run_id),
             attempt,
-            job_timeout=self.analysis_timeout,
+            job_timeout=self.export_timeout,
             result_ttl=3600,
             failure_ttl=7 * 24 * 3600,
             on_failure=Callback("via_api.jobs.on_analysis_failure", timeout=60),
             job_id=changes.export_job_id(run_id, attempt),
+        )
+
+    def enqueue_fill(self, job_id: str, revision_id: uuid.UUID, changes: list[dict[str, Any]]) -> None:
+        self.queue.enqueue(
+            "via_api.jobs.fill_draft",
+            str(revision_id),
+            changes,
+            job_timeout=self.export_timeout,
+            result_ttl=600,
+            failure_ttl=600,
+            job_id=job_id,
+            at_front=True,  # someone is looking at the screen
         )
 
     def job_alive(self, job_id: str) -> bool:
@@ -143,6 +166,13 @@ class RQJobQueue:
         except NoSuchJobError:
             return False
         return job.get_status(refresh=False) in _ALIVE
+
+    def job_result(self, job_id: str) -> bytes | None:
+        """What a finished job returned, for a few minutes."""
+        try:
+            return Job.fetch(job_id, connection=self.redis).return_value()
+        except NoSuchJobError:
+            return None
 
 
 def sandbox_limits(settings: Settings) -> SandboxLimits:
@@ -324,6 +354,7 @@ def export_run(run_id: str, attempt: int = 1) -> str:
             run = changes.process_export(
                 db, storage, uuid.UUID(run_id), limits,
                 import_revision=lambda rid: process_revision(db, storage, rid, limits),
+                fill=lambda data, filename: fill_zones(data, filename, settings, limits),
                 attempt=attempt, job_id=current.id if current else changes.export_job_id(run_id, attempt),
             )  # fmt: skip
         follow_up = (run.result_summary or {}).get("follow_up_analysis_run_id") if run else None
@@ -335,6 +366,17 @@ def export_run(run_id: str, attempt: int = 1) -> str:
             except Exception:  # the reaper re-queues lost runs
                 logger.warning("Could not queue follow-up analysis %s", follow_up, exc_info=True)
         return run.status.value if run else "missing"
+    finally:
+        db.close()
+        engine.dispose()
+
+
+def fill_draft(revision_id: str, changes: list[dict[str, Any]]) -> bytes:
+    """RQ job: the copper KiCad computes for a board with someone's unsaved edits, for their browser."""
+    settings = get_settings()
+    db, engine = _session(settings)
+    try:
+        return drafts.filled(db, get_storage(), uuid.UUID(revision_id), changes, settings, sandbox_limits(settings))
     finally:
         db.close()
         engine.dispose()

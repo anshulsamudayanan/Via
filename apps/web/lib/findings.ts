@@ -91,6 +91,7 @@ export const CHANGE_KIND_LABEL: Record<string, string> = {
   edit_zone: "Edit zone",
   add_zone: "Add zone",
   remove_zone: "Remove zone",
+  fill_zones: "Fill zones",
   edit_graphic: "Edit drawing",
   add_graphic: "Add drawing",
   remove_graphic: "Remove drawing",
@@ -176,6 +177,8 @@ export function describeChange(kind: string, before: Record<string, unknown>, af
     case "remove_graphic":
     case "remove_text":
       return `was ${whatIsThere(before)}`;
+    case "fill_zones":
+      return `${n(before.zones)} ${before.zones === 1 ? "zone" : "zones"}`;
     case "set_copper_layer_count":
       return `${n(before.count)} → ${n(after.count)}`;
     case "edit_component":

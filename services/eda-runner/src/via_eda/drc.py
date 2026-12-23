@@ -1,4 +1,5 @@
-"""Run ``kicad-cli pcb drc`` on a bundle, under resource limits, in a throwaway directory."""
+"""Run KiCad's own programs on a bundle (its design rule check, its zone filler), under resource limits, in a
+throwaway directory."""
 
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import subprocess
 import tempfile
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 logger = logging.getLogger("via_eda.drc")
@@ -20,6 +21,7 @@ logger = logging.getLogger("via_eda.drc")
 #: The only members a bundle may contain (fixed names, so nothing user-controlled reaches the filesystem).
 BOARD, PROJECT, RULES = "board.kicad_pcb", "board.kicad_pro", "board.kicad_dru"
 ALLOWED = (BOARD, PROJECT, RULES)
+OUTPUT = "output.json"
 
 
 class BundleError(ValueError):
@@ -31,22 +33,23 @@ class Limits:
     timeout_seconds: int = 120
     memory_bytes: int = 4 * 1024**3
     max_member_bytes: int = 64 * 1024**2
-    max_report_bytes: int = 256 * 1024**2
+    max_output_bytes: int = 256 * 1024**2
 
 
 @dataclass
-class DrcResult:
+class Result:
+    """What a KiCad program made of a bundle, or why it made nothing."""
+
     ok: bool
-    report: dict[str, Any] | None = None
+    output: Any = None
     error_code: str | None = None
     error_message: str | None = None
     duration_seconds: float = 0.0
     rules: str = "defaults"  # "project_file" when board.kicad_pro was supplied
-    meta: dict[str, Any] = field(default_factory=dict)
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, name: str) -> dict[str, Any]:
         if self.ok:
-            return {"ok": True, "report": self.report, "rules": self.rules, "duration_seconds": self.duration_seconds}
+            return {"ok": True, name: self.output, "rules": self.rules, "duration_seconds": self.duration_seconds}
         return {"ok": False, "error": {"code": self.error_code, "message": self.error_message}}
 
 
@@ -82,28 +85,38 @@ _LIMITED = 'ulimit -t "$1"; ulimit -v "$2"; ulimit -f "$3"; ulimit -c 0; shift 3
 
 def limited(cmd: list[str], limits: Limits) -> list[str]:
     return [
-        "/bin/sh", "-c", _LIMITED, "via-drc",
+        "/bin/sh", "-c", _LIMITED, "via-eda",
         str(limits.timeout_seconds),
         str(limits.memory_bytes // 1024),  # KiB
-        str(limits.max_report_bytes // 512),  # 512-byte blocks
+        str(limits.max_output_bytes // 512),  # 512-byte blocks
         *cmd,
     ]  # fmt: skip
 
 
-def run_drc(files: dict[str, bytes], limits: Limits, kicad_cli: str = "kicad-cli") -> DrcResult:
+def run_drc(files: dict[str, bytes], limits: Limits, kicad_cli: str = "kicad-cli") -> Result:
+    cmd = [
+        kicad_cli, "pcb", "drc", "--format", "json", "--units", "mm",
+        # Errors and warnings; violations the designer excluded in KiCad stay excluded.
+        "--severity-error", "--severity-warning", "--output", OUTPUT, BOARD,
+    ]  # fmt: skip
+    return _run(cmd, files, limits, "KiCad DRC", ("drc_failed", "KiCad couldn't load or check this board."))
+
+
+def run_fill(files: dict[str, bytes], limits: Limits, python: str = "python3") -> Result:
+    """The copper of every zone, as ``fill_zones.py`` writes it down."""
+    program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fill_zones.py")
+    failed = ("fill_failed", "KiCad couldn't load or fill this board.")
+    return _run([python, "-B", program, BOARD, OUTPUT], files, limits, "Filling the zones", failed)
+
+
+def _run(cmd: list[str], files: dict[str, bytes], limits: Limits, what: str, failed: tuple[str, str]) -> Result:
+    """Run a program on the files, in a directory of its own, and read the JSON it writes to ``OUTPUT`` there."""
     started = time.monotonic()
-    workdir = tempfile.mkdtemp(prefix="via-drc-")
+    workdir = tempfile.mkdtemp(prefix="via-eda-")
     try:
         for name, content in files.items():
             with open(os.path.join(workdir, name), "wb") as fh:
                 fh.write(content)
-        report_path = os.path.join(workdir, "report.json")
-        cmd = [
-            kicad_cli, "pcb", "drc", "--format", "json", "--units", "mm",
-            # Errors and warnings; violations the designer excluded in KiCad stay excluded.
-            "--severity-error", "--severity-warning",
-            "--output", report_path, os.path.join(workdir, BOARD),
-        ]  # fmt: skip
         # Minimal environment: KiCad needs a writable HOME for its settings; nothing else is passed.
         env = {"HOME": workdir, "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LANG": "C.UTF-8"}
         proc = subprocess.Popen(  # noqa: S603 - fixed argv; the shell script is a constant
@@ -119,21 +132,18 @@ def run_drc(files: dict[str, bytes], limits: Limits, kicad_cli: str = "kicad-cli
         except subprocess.TimeoutExpired:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate()
-            return DrcResult(False, error_code="timeout", error_message="KiCad DRC took too long and was stopped.")
+            return Result(False, error_code="timeout", error_message=f"{what} took too long and was stopped.")
         duration = round(time.monotonic() - started, 3)
-        if proc.returncode != 0 or not os.path.exists(report_path):
-            logger.warning("kicad-cli exited %s: %s", proc.returncode, err.decode(errors="replace")[-2000:])
+        output = os.path.join(workdir, OUTPUT)
+        if proc.returncode != 0 or not os.path.exists(output):
+            logger.warning("%s exited %s: %s", cmd[0], proc.returncode, err.decode(errors="replace")[-2000:])
             killed = proc.returncode is not None and proc.returncode < 0
-            message = "KiCad DRC ran out of time or memory." if killed else "KiCad couldn't load or check this board."
-            return DrcResult(False, error_code="drc_failed", error_message=message, duration_seconds=duration)
-        with open(report_path, "rb") as fh:
-            report = json.loads(fh.read())
-        return DrcResult(
-            True,
-            report=report,
-            duration_seconds=duration,
-            rules="project_file" if PROJECT in files else "defaults",
-        )
+            message = f"{what} ran out of time or memory." if killed else failed[1]
+            return Result(False, error_code=failed[0], error_message=message, duration_seconds=duration)
+        with open(output, "rb") as fh:
+            made = json.loads(fh.read())
+        rules = "project_file" if PROJECT in files else "defaults"
+        return Result(True, made, duration_seconds=duration, rules=rules)
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 

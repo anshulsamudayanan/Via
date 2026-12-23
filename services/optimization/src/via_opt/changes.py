@@ -46,6 +46,7 @@ class ChangeKind(StrEnum):
     EDIT_ZONE = "edit_zone"  # after: ZoneState
     ADD_ZONE = "add_zone"  # after: NewZone; with keepout rules it is a keep-out area
     REMOVE_ZONE = "remove_zone"  # after: {}
+    FILL_ZONES = "fill_zones"  # after: {}; KiCad computes the copper of all zones (via_pcb.zone_fill)
     EDIT_GRAPHIC = "edit_graphic"  # after: GraphicState; on Edge.Cuts it is a piece of the outline
     ADD_GRAPHIC = "add_graphic"  # after: NewGraphic
     REMOVE_GRAPHIC = "remove_graphic"  # after: {}
@@ -89,11 +90,11 @@ _AFTER: dict[ChangeKind, type[BaseModel]] = {
     ChangeKind.EDIT_GRAPHIC: states.GraphicState, ChangeKind.ADD_GRAPHIC: states.NewGraphic,
     ChangeKind.EDIT_TEXT: states.TextState, ChangeKind.ADD_TEXT: states.NewText,
     ChangeKind.EDIT_LAYER: states.LayerState, ChangeKind.SET_COPPER_LAYER_COUNT: states.CopperCount,
-    **dict.fromkeys(_REMOVES, states.After),
+    **dict.fromkeys((*_REMOVES, ChangeKind.FILL_ZONES), states.After),
 }  # fmt: skip
 
 
-_TARGETS = "component | track | via | zone | graphic | text | layer | outline | stackup"
+_TARGETS = "component | track | via | zone | zones | graphic | text | layer | outline | stackup"
 
 #: Any text without NUL, which the database can't store.
 STORABLE = r"^[^\x00]*$"
@@ -149,6 +150,8 @@ _COMPONENT_KINDS = {k for k in ChangeKind if k.value.endswith("_component")}
 _TRACK_KINDS = {k for k in ChangeKind if "track" in k.value}
 _VIA_KINDS = {k for k in ChangeKind if "via" in k.value}
 _GRAPHIC_KINDS = {k for k in ChangeKind if k.value.endswith("_graphic")}
+#: There is one of each, whatever the target is called.
+_OF_THE_BOARD = {ChangeKind.SET_OUTLINE_RECT, ChangeKind.SET_COPPER_LAYER_COUNT, ChangeKind.FILL_ZONES}
 
 
 class UnsupportedChange(ValueError):
@@ -167,7 +170,7 @@ def collapse(changes: list[Change]) -> list[Change]:
     """One net change per object from a sequence of edits, in the order the objects were first touched."""
     net: dict[tuple[str, str], Change] = {}
     for ch in changes:
-        key = (ch.target.kind, ch.target.id)
+        key = (ch.kind.value, "") if ch.kind in _OF_THE_BOARD else (ch.target.kind, ch.target.id)
         old = net.get(key)
         if old is None:
             net[key] = ch.model_copy(update={"kind": _STATE_KINDS.get(ch.kind, ch.kind)})
@@ -202,7 +205,7 @@ def without_noops(changes: list[Change]) -> list[Change]:
     """Drop what a change sets to the value it already has (``before`` has to be filled in)."""
     out = []
     for ch in changes:
-        if ch.kind in _ADDS or ch.kind in _REMOVES:
+        if ch.kind in _ADDS or ch.kind in _REMOVES or (ch.kind == ChangeKind.FILL_ZONES and ch.before["zones"]):
             out.append(ch)
             continue
         before: dict[str, Any] = {}
@@ -221,9 +224,35 @@ def without_noops(changes: list[Change]) -> list[Change]:
     return out
 
 
+#: What can be set on an object while the copper of zones around it stays the same. On all others: whether it's locked.
+_BESIDE_COPPER = {"component": {"locked", "reference", "value", "properties", "flags"}, "zone": board.KEEPS_FILL}
+
+
+def moves_copper(design: PCBDesign, changes: list[Change]) -> bool:
+    """Whether the zones have to be filled again after ``changes``, because their copper may come out differently."""
+    matters = {la.name for la in design.layers if la.kind == LayerKind.COPPER} | {board.EDGE, "Margin"}
+    layer = {g.id: g.layer for g in (*design.graphics, *own_edges(design))} | {t.id: t.layer for t in design.texts}
+    for ch in changes:
+        noun = ch.kind.value.split("_")[1]
+        if noun in {"layer", "zones"}:  # how a layer is called, or the filling itself
+            continue
+        if noun in {"graphic", "text"} and matters.isdisjoint((layer.get(ch.target.id), ch.after.get("layer"))):
+            continue
+        if not ch.after or ch.after.keys() - _BESIDE_COPPER.get(noun, {"locked"}):
+            return True
+    return False
+
+
 def own_edges(design: PCBDesign) -> list[Graphic]:
     """The outline's drawings that belong to the board. Those of its footprints come behind them."""
     return design.outline.graphics[: len(design.outline.graphics) - len(_edges(design.components))]
+
+
+def poured(design: PCBDesign, changes: list[Change]) -> set[str | None]:
+    """The copper zones there are after ``changes``, by their id."""
+    zones = {z.id for z in design.zones if not z.keepout}
+    zones |= {ch.target.id for ch in changes if ch.kind == ChangeKind.ADD_ZONE and "keepout" not in ch.after}
+    return zones - {ch.target.id for ch in changes if ch.kind == ChangeKind.REMOVE_ZONE}
 
 
 def _noun(kind: ChangeKind) -> str:
@@ -275,6 +304,8 @@ def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
             before = design.outline.bbox.model_dump() if design.outline.bbox else {}
         elif ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT:
             before = {"count": sum(la.kind == LayerKind.COPPER for la in design.layers)}
+        elif ch.kind == ChangeKind.FILL_ZONES:
+            before = {"zones": len(poured(design, changes))}
         elif ch.kind == ChangeKind.EDIT_LAYER and (tid in gone or (tid not in known and _INNER.fullmatch(tid))):
             before = dict(a)  # it goes, or it came and went while editing: nothing is left to change
         else:
@@ -572,7 +603,7 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
         elif ch.kind == ChangeKind.SET_OUTLINE_RECT:
             x1, y1, x2, y2 = (float(a[k]) for k in ("min_x", "min_y", "max_x", "max_y"))
             own = [Graphic(kind="rect", layer="Edge.Cuts", width=0.05, points=[Point(x=x1, y=y1), Point(x=x2, y=y2)])]
-        elif ch.kind != ChangeKind.SET_COPPER_LAYER_COUNT:
+        elif ch.kind not in {ChangeKind.SET_COPPER_LAYER_COUNT, ChangeKind.FILL_ZONES}:
             raise UnsupportedChange(f"{ch.kind} can't be applied automatically")
     if gone:
         out.components = [c for c in out.components if c.id not in gone]

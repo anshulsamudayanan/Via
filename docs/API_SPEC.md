@@ -214,18 +214,21 @@ See docs/CHANGE_MANAGEMENT.md.
 ### Studio drafts (Stage 5, Milestone 5.2)
 Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else can read it. See
 [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts). `kind` is `add_`, `edit_` or `remove_` followed by `component`,
-`track` or `via` (tracks and vias since 5.3); what `after` may hold is checked for each.
+`track`, `via` (since 5.3), `zone`, `graphic` or `text` (since 5.4), or `edit_layer`, `set_copper_layer_count` or
+`fill_zones`; what `after` may hold is checked for each.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/designs/{design_id}/draft?revision_id=` | viewer | `{version, cursor, transactions[{label, changes[{kind, target, after}], created_at}], save, others[]}`; empty, with `version: null`, when there is none. `save` is the last attempt to save while it runs or after it failed; `others` are your drafts on other revisions |
+| GET | `/designs/{design_id}/draft?revision_id=` | viewer | `{version, cursor, transactions[{label, changes[{kind, target, after}], created_at}], save, others[]}`; empty, with `version: null`, when there is none. `save` is the last attempt to save while it runs or after it failed; `others` are your drafts on other revisions; `kicad` says whether this server can fill zones |
 | PATCH | `/designs/{design_id}/draft` | editor | `{revision_id, version, next_version, keep, append[{label, changes[]}], cursor}` → `{version}`. Keeps the first `keep` transactions, adds `append`, puts `cursor` in effect. Repeating a request is harmless. `409 draft_conflict / base_not_current / save_in_progress / project_archived`, `422 validation_error / invalid_draft / draft_full` |
 | DELETE | `/designs/{design_id}/draft?revision_id=` | editor | Discard; `409 save_in_progress` |
 | POST | `/designs/{design_id}/draft/save` | editor | `{revision_id, version}` → 202 with the change set (without its changes). `409 draft_conflict / base_not_current / save_in_progress / apply_in_progress`, `422 invalid_change / empty_change_set`; rate limited with analyses |
+| POST | `/designs/{design_id}/draft/fill` | editor | `{revision_id, version}` → 202. Has KiCad fill the zones of the board as the draft has it; nothing is saved. Errors as for saving, `503 kicad_unavailable`; 120/h per user |
+| GET | `/designs/{design_id}/draft/fill?revision_id=&version=` | viewer (your own) | `{status: "running"}`, `{status: "failed", message}`, or `{status: "done", kicad_version, rules, ids[], copper[][]}`: for each zone id its filled pieces as in the normalized design. `rules` says where the clearances came from: `project`, `board` (KiCad 5) or `defaults`. Kept for ten minutes |
 
 ### Test coverage
 Every route is exercised by `tests/integration/test_security_regression.py` (authentication,
-CSRF, cross-user 404s, rate limits). Checkpoint 6 added no endpoints.
+CSRF, cross-user 404s, rate limits).
 
 ## VIA Learn (Phase 4)
 Feedback, the knowledge library, contributions, review, per-project Learn consent and evaluation. Routes, roles and limits are in [VIA_LEARN.md](VIA_LEARN.md#api-apiv1).

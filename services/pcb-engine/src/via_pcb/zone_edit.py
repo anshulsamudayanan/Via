@@ -1,12 +1,13 @@
-"""Copper zones and keep-out areas in the KiCad file: changing them in place, writing new ones, and their fill.
+"""Copper zones and keep-out areas in the KiCad file: changing them in place, and writing new ones.
 
 ``want`` is what ``via_opt.changes`` calls the state of a zone: ``outline`` and ``holes`` (lists of corners), ``net``,
 ``layers``, ``name``, ``priority``, ``clearance``, ``min_thickness``, ``pad_connection``, ``thermal_gap``,
 ``thermal_bridge``, ``islands``, ``island_area``, ``smoothing``, ``smoothing_radius``, ``keepout`` and ``locked``.
 What it doesn't name stays as it is: hatch pattern, border style, teardrop and placement settings.
 
-VIA doesn't compute fills. A zone whose copper would come out differently loses its fill, and ``refill`` puts in the
-one KiCad computed. What can't be expressed raises ``LookupError`` with a readable reason, like in ``footprint_edit``.
+VIA doesn't compute fills: a zone whose copper would come out differently loses its fill, until ``zone_fill`` puts in
+the one KiCad computed. What can't be expressed raises ``LookupError`` with a readable reason, like in
+``footprint_edit``.
 """
 
 from __future__ import annotations
@@ -48,7 +49,7 @@ def check_zone_format(version: int, want: dict[str, Any], *, keepout: bool) -> N
         raise LookupError(f"a zone can cover several layers {later}")
 
 
-def _put(ctx: BoardContext, parent: SExpr, name: str, value: str | None, behind: Sequence[str] = ()) -> list[Edit]:
+def put(ctx: BoardContext, parent: SExpr, name: str, value: str | None, behind: Sequence[str] = ()) -> list[Edit]:
     """Set the part called ``name``, or take it out. A new one goes behind the first of ``behind`` there is."""
     child = parent.child(name)
     if value is None:
@@ -130,9 +131,9 @@ def zone_edits(ctx: BoardContext, node: SExpr, want: dict[str, Any], old: list[l
     if "outline" in want or "holes" in want:
         edits += _polygons(ctx, node, want, old)
     if "net" in want:
-        edits += _put(ctx, node, "net", net_ref(ctx, want["net"]))
+        edits += put(ctx, node, "net", net_ref(ctx, want["net"]))
         if node.child("net_name") is not None:
-            edits += _put(ctx, node, "net_name", quote(want["net"]))
+            edits += put(ctx, node, "net_name", quote(want["net"]))
     if "layers" in want:
         layers = node.child("layers") or node.child("layer")
         if layers is None:
@@ -140,18 +141,18 @@ def zone_edits(ctx: BoardContext, node: SExpr, want: dict[str, Any], old: list[l
         edits.append((*span(layers), _layers(ctx, want["layers"])))
     if "name" in want:
         name = quote(want["name"]) if want["name"] else None
-        edits += _put(ctx, node, "name", name, ("uuid", "tstamp", "layers", "layer"))
+        edits += put(ctx, node, "name", name, ("uuid", "tstamp", "layers", "layer"))
     if "priority" in want:
         priority = str(want["priority"]) if want["priority"] else None
-        edits += _put(ctx, node, "priority", priority, ("hatch", "name", "uuid", "tstamp", "layers", "layer"))
+        edits += put(ctx, node, "priority", priority, ("hatch", "name", "uuid", "tstamp", "layers", "layer"))
     if "clearance" in want or "pad_connection" in want:
         connect = node.child("connect_pads")
         atoms = connect.atoms() if connect is not None else []
         now = (connect.atom("clearance") if connect is not None else None) or "0"
         value = _connect(want, now, atoms[0] if atoms else "")
-        edits += _put(ctx, node, "connect_pads", value, ("priority", "hatch", "layers", "layer"))
+        edits += put(ctx, node, "connect_pads", value, ("priority", "hatch", "layers", "layer"))
     if "min_thickness" in want:
-        edits += _put(ctx, node, "min_thickness", fmt(want["min_thickness"]), ("connect_pads", "hatch"))
+        edits += put(ctx, node, "min_thickness", fmt(want["min_thickness"]), ("connect_pads", "hatch"))
     if "keepout" in want:
         if rules is None:
             raise LookupError("it is a copper zone; draw a keep-out area instead")
@@ -175,21 +176,21 @@ def _fill_settings(ctx: BoardContext, node: SExpr, want: dict[str, Any]) -> list
         raise LookupError("it has no fill settings to change")
     edits: list[Edit] = []
     if "thermal_gap" in want:
-        edits += _put(ctx, fill, "thermal_gap", fmt(want["thermal_gap"]))
+        edits += put(ctx, fill, "thermal_gap", fmt(want["thermal_gap"]))
     if "thermal_bridge" in want:
-        edits += _put(ctx, fill, "thermal_bridge_width", fmt(want["thermal_bridge"]), ("thermal_gap",))
+        edits += put(ctx, fill, "thermal_bridge_width", fmt(want["thermal_bridge"]), ("thermal_gap",))
     if "smoothing" in want or "smoothing_radius" in want:
         style = want.get("smoothing", fill.atom("smoothing") or "none")
         radius = want.get("smoothing_radius", fill.number("radius") or 0.0)
         flat = style == "none"
-        edits += _put(ctx, fill, "smoothing", None if flat else style, ("thermal_bridge_width", "thermal_gap"))
-        edits += _put(ctx, fill, "radius", None if flat else fmt(radius), ("smoothing", "thermal_bridge_width"))
+        edits += put(ctx, fill, "smoothing", None if flat else style, ("thermal_bridge_width", "thermal_gap"))
+        edits += put(ctx, fill, "radius", None if flat else fmt(radius), ("smoothing", "thermal_bridge_width"))
     if ("islands" in want or "island_area" in want) and ctx.version >= V6:
         mode = _ISLANDS[want["islands"]] if "islands" in want else int(fill.number("island_removal_mode") or 0)
         area = want.get("island_area", fill.number("island_area_min") or 0.0)
         behind = ("radius", "smoothing", "thermal_bridge_width", "thermal_gap")
-        edits += _put(ctx, fill, "island_removal_mode", str(mode) if mode else None, behind)
-        edits += _put(ctx, fill, "island_area_min", fmt(area) if mode else None, ("island_removal_mode", *behind))
+        edits += put(ctx, fill, "island_removal_mode", str(mode) if mode else None, behind)
+        edits += put(ctx, fill, "island_area_min", fmt(area) if mode else None, ("island_removal_mode", *behind))
     return edits
 
 

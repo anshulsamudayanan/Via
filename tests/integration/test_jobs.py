@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import gzip
+import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from rq import SimpleWorker
 
 from tests.integration.conftest import register
 from via_api import jobs
@@ -70,3 +73,16 @@ def test_rq_queue_enqueues_with_timeout_and_callback(settings, test_redis):
     assert list(job.args) == [str(rid), 1]
     assert job.timeout == settings.parser_timeout_seconds + 120
     assert job.failure_callback is jobs.on_import_failure  # resolved from the stored dotted path
+
+
+def test_a_fill_waits_in_redis_for_the_browser_that_asked(pending_revision, job_env, fake_eda, settings, test_redis):
+    jobs.import_revision(pending_revision)
+    queue = jobs.RQJobQueue(test_redis, settings)
+    assert (queue.job_alive("fill-me"), queue.job_result("fill-me")) == (False, None)
+    queue.enqueue_fill("fill-me", uuid.UUID(pending_revision), [])
+    assert (queue.job_alive("fill-me"), queue.job_result("fill-me")) == (True, None)
+    SimpleWorker([queue.queue], connection=test_redis).work(burst=True)
+    assert not queue.job_alive("fill-me")
+    made = json.loads(gzip.decompress(queue.job_result("fill-me")))
+    assert (made["status"], len(made["ids"]), len(made["copper"])) == ("done", 1, 1) and made["copper"][0]
+    assert 0 < test_redis.ttl("rq:job:fill-me") <= 600 and 0 < test_redis.ttl("rq:results:fill-me") <= 600

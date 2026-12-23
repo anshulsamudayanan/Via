@@ -4,10 +4,13 @@
     POST /drc     body: bundle zip (board.kicad_pcb [+ board.kicad_pro, board.kicad_dru])
                   -> {"ok": true, "report": {...KiCad JSON...}, "rules": "project_file"|"defaults", ...}
                   -> {"ok": false, "error": {"code", "message"}}
+    POST /fill    the same body
+                  -> {"ok": true, "copper": {"zones": [...]}, "rules": ..., ...}, see fill_zones.py
 
 Only reachable on Compose's internal ``eda`` network. Settings (environment):
 VIA_EDA_PORT (8100), VIA_EDA_CONCURRENCY (2), VIA_EDA_TIMEOUT_SECONDS (120),
-VIA_EDA_MEMORY_LIMIT_MB (4096), VIA_EDA_MAX_BODY_BYTES (64 MiB), VIA_EDA_KICAD_CLI (kicad-cli).
+VIA_EDA_MEMORY_LIMIT_MB (4096), VIA_EDA_MAX_BODY_BYTES (64 MiB), VIA_EDA_KICAD_CLI (kicad-cli),
+VIA_EDA_PYTHON (python3; the one KiCad's module belongs to).
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from via_eda import __version__
-from via_eda.drc import BundleError, Limits, kicad_version, read_bundle, run_drc
+from via_eda.drc import BundleError, Limits, kicad_version, read_bundle, run_drc, run_fill
 
 logger = logging.getLogger("via_eda")
 
@@ -32,6 +35,7 @@ class Config:
         self.concurrency = int(env.get("VIA_EDA_CONCURRENCY", "2"))
         self.max_body = int(env.get("VIA_EDA_MAX_BODY_BYTES", str(64 * 1024**2)))
         self.kicad_cli = env.get("VIA_EDA_KICAD_CLI", "kicad-cli")
+        self.python = env.get("VIA_EDA_PYTHON", "python3")
         self.limits = Limits(
             timeout_seconds=int(env.get("VIA_EDA_TIMEOUT_SECONDS", "120")),
             memory_bytes=int(env.get("VIA_EDA_MEMORY_LIMIT_MB", "4096")) * 1024**2,
@@ -67,7 +71,7 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
             self._send(200 if ok else 503, {"status": "ok" if ok else "error", "kicad_version": version["kicad"]})
 
         def do_POST(self) -> None:
-            if self.path != "/drc":
+            if self.path not in {"/drc", "/fill"}:
                 self._send(404, {"error": "not_found"})
                 return
             try:
@@ -82,7 +86,7 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
                 return
             data = self.rfile.read(length)
             if not slots.acquire(blocking=False):
-                self._send(503, {"ok": False, "error": {"code": "busy", "message": "KiCad DRC is busy; retry later."}})
+                self._send(503, {"ok": False, "error": {"code": "busy", "message": "KiCad is busy; retry later."}})
                 return
             try:
                 try:
@@ -90,8 +94,10 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
                 except BundleError as exc:
                     self._send(400, {"ok": False, "error": {"code": "invalid_bundle", "message": str(exc)}})
                     return
-                result = run_drc(files, config.limits, config.kicad_cli)
-                payload = result.to_json()
+                if self.path == "/drc":
+                    payload = run_drc(files, config.limits, config.kicad_cli).to_json("report")
+                else:
+                    payload = run_fill(files, config.limits, config.python).to_json("copper")
                 if "kicad" not in version:
                     version["kicad"] = kicad_version(config.kicad_cli)
                 payload["kicad_version"] = version["kicad"]

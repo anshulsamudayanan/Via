@@ -68,5 +68,6 @@ describe("finding helpers", () => {
     expect(describeChange("remove_text", { text: "Rev\nA", layer: "F.SilkS" }, {})).toBe("was “Rev / A” on F.SilkS");
     expect(describeChange("edit_layer", { user_name: "", type: "signal" }, { user_name: "Ground", type: "power" })).toBe("user name none → Ground · type signal → power");
     expect(describeChange("set_copper_layer_count", { count: 2 }, { count: 4 })).toBe("2 → 4");
+    expect([1, 3].map((zones) => describeChange("fill_zones", { zones }, {}))).toEqual(["1 zone", "3 zones"]);
   });
 });

@@ -5,12 +5,13 @@ A change set collects explicit changes (from accepted optimization candidates or
 against one parsed base revision. Applying it runs a ``pcb_export`` job: the worker patches the
 original upload in the sandbox (``via_opt.cli``), which verifies the patch by re-parsing, stores the
 result as a new revision with ``parent_revision_id = base`` and imports it through the normal pipeline.
-Nothing is ever overwritten or deleted: rollback only makes the base revision current again.
+When copper moved, KiCad fills the zones of the new file again (``eda.fill_zones``); a change set isn't
+held up by that, its result says whether it worked. Nothing is ever overwritten or deleted: rollback
+only makes the base revision current again.
 """
 
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import io
 import logging
@@ -25,6 +26,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from via_opt import EXPORTABLE, Change, ChangeKind, apply, metrics, resolve
 
+from via_api.eda import FillOutcome
 from via_api.errors import APIError, not_found
 from via_api.models import (
     AnalysisFinding,
@@ -327,6 +329,24 @@ def _export_filename(original: str | None, number: int) -> str:
     return f"{base[:180]}-via-r{number}{ext or '.kicad_pcb'}"
 
 
+#: Why VIA doesn't fill zones on its own when a KiCad 6 or later board comes without its project.
+NO_RULES = (
+    "The file has no KiCad project (.kicad_pro) with it, so VIA doesn't know your clearances and left the zones alone."
+)
+STALE_COPPER = "Their copper doesn't match the new board yet: fill them in KiCad (press B) before you have it made."
+
+
+def _filled(outcome: ExportOutcome, filename: str | None, fill: Callable[..., FillOutcome]) -> tuple[bytes, dict[str, Any] | None]:  # fmt: skip
+    """The file to store, and what happened to its zones (None when their copper is still right)."""
+    assert outcome.data is not None
+    if outcome.fill == "no":
+        return outcome.data, None
+    done = fill(outcome.data, filename) if outcome.fill == "yes" else FillOutcome(problem=NO_RULES)
+    if done.data is None:
+        return outcome.data, {"filled": False, "message": f"{done.problem} {STALE_COPPER}"}
+    return done.data, {"filled": True, "kicad_version": done.kicad_version, "rules": outcome.rules}
+
+
 def process_export(
     db: Session,
     storage: StorageBackend,
@@ -334,6 +354,7 @@ def process_export(
     limits: SandboxLimits,
     *,
     import_revision: Callable[[uuid.UUID], DesignRevision | None],
+    fill: Callable[[bytes, str | None], FillOutcome],
     export: Callable[..., ExportOutcome] = run_exporter,
     attempt: int = 1,
     job_id: str | None = None,
@@ -368,9 +389,7 @@ def process_export(
         fail_change_set(db, cs, run, "storage_unavailable", "The original file couldn't be read. Try again shortly.")
         db.commit()
         return run
-    # Export parses the board, patches it and parses the result again: allow twice the parser's time.
-    export_limits = dataclasses.replace(limits, timeout_seconds=limits.timeout_seconds * 2)
-    outcome = export(data, src.original_filename, [_as_change(r).model_dump(mode="json") for r in rows], export_limits)
+    outcome = export(data, src.original_filename, [_as_change(r).model_dump(mode="json") for r in rows], limits)
     if outcome.data is None:
         fail_change_set(
             db, cs, run, outcome.error_code or "export_failed", outcome.error_message or "The export failed."
@@ -392,7 +411,8 @@ def process_export(
         )
         db.commit()
         return run
-    sha = hashlib.sha256(outcome.data).hexdigest()
+    new, zones = _filled(outcome, src.original_filename, fill)
+    sha = hashlib.sha256(new).hexdigest()
     number = design_svc.next_revision_number(db, cs.design_id)  # locks the design row
     current = db.scalar(select(Design.current_revision_id).where(Design.id == cs.design_id))
     if current != base.id:
@@ -411,7 +431,7 @@ def process_export(
     db.flush()
     key = revision_object_key(cs.project_id, rev.id, "source")
     try:
-        storage.put(key, io.BytesIO(outcome.data), content_type="application/octet-stream", size=len(outcome.data))
+        storage.put(key, io.BytesIO(new), content_type="application/octet-stream", size=len(new))
     except StorageError:
         db.rollback()
         fail_change_set(db, cs, run, "storage_unavailable", "The exported file couldn't be stored. Try again shortly.")
@@ -419,9 +439,9 @@ def process_export(
         return run
     db.add(DesignFile(revision_id=rev.id, project_id=cs.project_id, kind=DesignFileKind.SOURCE, storage_key=key,
                       original_filename=_export_filename(src.original_filename, number), content_type=src.content_type,
-                      size_bytes=len(outcome.data), sha256=sha))  # fmt: skip
+                      size_bytes=len(new), sha256=sha))  # fmt: skip
     cs.result_revision_id = rev.id
-    cs.result = {"applied": len(outcome.applied), "board_member": outcome.board_member, "sha256": sha, "size_bytes": len(outcome.data),
+    cs.result = {"applied": len(outcome.applied), "board_member": outcome.board_member, "sha256": sha, "size_bytes": len(new), "zones": zones,
                  "verification": "re-parsed; every changed object matches its change and every other object is unchanged"}  # fmt: skip
     db.commit()
     imported = import_revision(rev.id)
@@ -442,8 +462,11 @@ def process_export(
 
 
 def _finish(db: Session, cs: ChangeSet, run: AnalysisRun, rev: DesignRevision) -> None:
+    zones = cs.result.get("zones") or {}
     for r in changes_of(db, cs):
         r.status, r.status_reason = ChangeStatus.APPLIED, None
+        if r.kind == ChangeKind.FILL_ZONES and zones.get("filled") is False:  # the one change that may stay undone
+            r.status, r.status_reason = ChangeStatus.REFUSED, zones["message"]
     db.execute(delete(DesignDraft).where(DesignDraft.change_set_id == cs.id))  # what it held is in the new revision
     now = utcnow()
     cs.status, cs.applied_at = ChangeSetStatus.APPLIED, now

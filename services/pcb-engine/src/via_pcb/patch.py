@@ -11,7 +11,8 @@ Supported: ``edit_component`` (and its older special cases ``move_component`` an
 ``edit_via`` (and their special cases ``set_track_width``, ``set_track_ends``, ``move_via`` and ``set_via_size``),
 ``add_track``, ``add_via``, ``remove_track``, ``remove_via``; the same three for ``zone``, ``graphic`` and ``text``;
 ``edit_layer`` and ``set_copper_layer_count``; ``set_outline_rect`` (line or rectangle outlines made of top-level
-Edge.Cuts graphics). Anything else, or any change whose target can't be found unambiguously, is refused with a
+Edge.Cuts graphics); ``fill_zones``, which changes nothing here: ``zone_fill`` puts in the copper KiCad computes for
+the finished board. Anything else, or any change whose target can't be found unambiguously, is refused with a
 reason, never approximated. Footprints are handled by ``footprint_edit``, tracks and vias by ``track_edit``, zones by
 ``zone_edit``, drawings and texts by ``drawing_edit``, and the layer table by ``layer_edit``.
 """
@@ -51,7 +52,7 @@ SUPPORTED = {
     "edit_track", "add_track", "remove_track", "set_track_width", "set_track_ends",
     "edit_via", "add_via", "remove_via", "move_via", "set_via_size", "set_outline_rect",
     "edit_zone", "add_zone", "remove_zone", "edit_graphic", "add_graphic", "remove_graphic",
-    "edit_text", "add_text", "remove_text", "edit_layer", "set_copper_layer_count",
+    "edit_text", "add_text", "remove_text", "edit_layer", "set_copper_layer_count", "fill_zones",
 }  # fmt: skip
 
 
@@ -218,6 +219,8 @@ def _edits_for(text: str, idx: _Index, change: dict[str, Any]) -> list[Edit]:
         return _drawing_edits(text, idx, kind, tid, want)
     if "track" in kind or "via" in kind:
         return _copper_edits(text, idx, kind, tid, want)
+    if kind == "fill_zones":
+        return []
     if kind == "edit_layer":
         return layer_edits(idx.board, idx.root, tid, want) if tid not in idx.new_layers else []
     if kind == "set_copper_layer_count":

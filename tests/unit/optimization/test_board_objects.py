@@ -41,7 +41,7 @@ def board(version: str = "20240108") -> PCBDesign:
 
 
 def ch(kind: str, tid: str | None = NEW, /, **after) -> Change:
-    what = "stackup" if kind == "set_copper_layer_count" else kind.split("_")[1]
+    what = {"set_copper_layer_count": "stackup"}.get(kind, kind.split("_")[1])
     return Change(kind=ChangeKind(kind), target=Target(kind=what, id=tid or ""), before={}, after=after, reason="t")
 
 
@@ -283,3 +283,19 @@ def test_collapse_merges_what_happened_to_one_object():
     assert collapse([ch("add_text", **TEXT), ch("edit_text", NEW, bold=True), ch("remove_text", NEW)]) == []
     with pytest.raises(ValueError, match="deleted earlier"):
         collapse([ch("remove_graphic", z), ch("edit_graphic", z, width=0.3)])
+
+
+def test_filling_zones_is_a_step_without_values():
+    d = board()
+    fill = ch("fill_zones", "zones")
+    (got,) = resolve(d, [fill])
+    assert (got.before, got.after) == ({"zones": 2}, {})  # the keep-out has no copper
+    assert without_noops([got]) == [got]
+    assert apply(d, [got]) == d  # KiCad makes the copper, once the file is written
+    # Twice is once, and it counts for the board as it is in the end, wherever it comes in the list.
+    line = ch("add_graphic", **LINE)
+    assert [c.kind for c in collapse([fill, line, ch("fill_zones", "all")])] == ["fill_zones", "add_graphic"]
+    gone = resolve(d, [ch("remove_zone", z.id) for z in d.zones if not z.keepout] + [fill])
+    assert [c.kind for c in without_noops(gone)] == ["remove_zone", "remove_zone"]
+    with pytest.raises(ValidationError):
+        ch("fill_zones", "zones", clearance=0.2)

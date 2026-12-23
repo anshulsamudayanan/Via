@@ -4,10 +4,15 @@ A draft is a list of transactions (what one action changed, as absolute values) 
 redo only move the cursor. Saving merges the transactions in effect into one change set, which is applied
 like any other (``services/changes.py``): the original file is patched and verified, and becomes the next
 revision. A draft belongs to one user and one revision; nobody else can see it.
+
+The copper of zones on the screen comes from KiCad too: ``filled`` runs in the worker, on the file that
+saving the draft would give.
 """
 
 from __future__ import annotations
 
+import gzip
+import json
 import uuid
 from collections import Counter
 from typing import Any
@@ -17,16 +22,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from via_opt import Change, ChangeKind, collapse, without_noops
 
+from via_api.config import Settings
+from via_api.eda import fill_zones
 from via_api.errors import APIError
 from via_api.models import ChangeSet, Design, DesignChange, DesignDraft, DesignRevision, DraftTransaction
 from via_api.models.enums import ChangeSetStatus, ChangeStatus, ProjectRole
+from via_api.parsing.importer import source_file
+from via_api.parsing.sandbox import SandboxLimits, run_exporter
 from via_api.services import access
 from via_api.services import changes as changes_svc
 from via_api.services import designs as design_svc
 from via_api.services.activity import ClientInfo
 from via_api.services.analysis import _load_design
 from via_api.services.auth import AuthContext
-from via_api.storage import StorageBackend
+from via_api.storage import StorageBackend, StorageError
 
 MAX_TRANSACTIONS = 2_000
 #: Changes in all transactions of a draft together (each is a few hundred bytes).
@@ -161,6 +170,30 @@ def discard(db: Session, ctx: AuthContext, design_id: uuid.UUID, revision_id: uu
         db.delete(draft)
 
 
+def net_changes(
+    db: Session,
+    storage: StorageBackend,
+    ctx: AuthContext,
+    design_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    version: uuid.UUID | None,
+) -> tuple[Design, DesignRevision, DesignDraft | None, list[Change]]:
+    """What the draft changes altogether, checked against the revision it is for."""
+    design, revision, draft = _open(db, ctx, design_id, revision_id)
+    if design.current_revision_id != revision.id:
+        raise _outdated()
+    if (draft.version if draft is not None else None) != version:
+        raise _conflict()
+    if draft is None:
+        return design, revision, None, []
+    made = [as_change(c) for t in transactions(db, draft)[: draft.cursor] for c in t.changes]
+    try:
+        net = collapse(made)
+    except ValueError as exc:
+        raise APIError(422, "invalid_change", f"{exc}.") from None
+    return design, revision, draft, without_noops(changes_svc.check(_load_design(db, storage, revision), net))
+
+
 def save(
     db: Session,
     storage: StorageBackend,
@@ -171,18 +204,8 @@ def save(
     client: ClientInfo,
 ) -> ChangeSet:
     """A change set with the net effect of the draft, ready to be applied."""
-    design, revision, draft = _open(db, ctx, design_id, revision_id)
-    if design.current_revision_id != revision.id:
-        raise _outdated()
-    if draft is None or draft.version != version:
-        raise _conflict()
-    made = [as_change(c) for t in transactions(db, draft)[: draft.cursor] for c in t.changes]
-    try:
-        net = collapse(made)
-    except ValueError as exc:
-        raise APIError(422, "invalid_change", f"{exc}.") from None
-    net = without_noops(changes_svc.check(_load_design(db, storage, revision), net))
-    if not net:
+    design, revision, draft, net = net_changes(db, storage, ctx, design_id, revision_id, version)
+    if draft is None or not net:
         raise APIError(422, "empty_change_set", "There is nothing to save: the board is as it was.")
     failed = db.get(ChangeSet, draft.change_set_id) if draft.change_set_id else None
     if failed is not None and failed.status == ChangeSetStatus.FAILED:
@@ -192,13 +215,57 @@ def save(
     return cs
 
 
+def fill_job_id(user_id: uuid.UUID, revision_id: uuid.UUID, version: uuid.UUID | None) -> str:
+    """One per person and state of the draft, so nobody can ask for another person's."""
+    return f"fill-{user_id}-{revision_id}-{version or 'base'}"
+
+
+def filled(
+    db: Session,
+    storage: StorageBackend,
+    revision_id: uuid.UUID,
+    changes: list[dict[str, Any]],
+    settings: Settings,
+    limits: SandboxLimits,
+) -> bytes:
+    """Worker side: the zones' copper once ``changes`` are made, as gzipped JSON.
+
+    ``{"status": "done", "kicad_version", "rules", "ids": [zone id, ...], "copper": [[fill, ...], ...]}`` with a list
+    for each zone, or ``{"status": "failed", "message"}``. A fill is as in the normalized design."""
+
+    def failed(message: str) -> bytes:
+        return gzip.compress(json.dumps({"status": "failed", "message": message}).encode())
+
+    revision = db.get(DesignRevision, revision_id)
+    source = source_file(db, revision) if revision is not None else None
+    if source is None:
+        return failed("The board's file is missing.")
+    try:
+        data = storage.get(source.storage_key)
+    except (StorageError, OSError):
+        return failed("The board's file couldn't be read. Try again shortly.")
+    board = run_exporter(data, source.original_filename, changes, limits)
+    if board.data is None or board.refused:
+        return failed(board.refused[0][1] if board.refused else board.error_message or "The edits can't be written.")
+    copper = fill_zones(board.data, source.original_filename, settings, limits, screen=True)
+    if copper.data is None:
+        return failed(copper.problem)
+    head = {"status": "done", "kicad_version": copper.kicad_version, "rules": board.rules, "ids": board.zones}
+    return gzip.compress(json.dumps(head)[:-1].encode() + b', "copper": ' + copper.data + b"}")
+
+
+#: Changes that aren't "3 parts edited".
+_IN_WORDS = {ChangeKind.SET_OUTLINE_RECT: "a new outline", ChangeKind.FILL_ZONES: "zones filled"}
+
+
 def summary(changes: list[Change]) -> str:
     """What the history calls a save, e.g. "Studio: 3 parts edited, 1 part added, 2 tracks removed"."""
     verbs = {"edit": "edited", "add": "added", "remove": "removed"}
     nouns = {"component": "part", "graphic": "drawing"}
     count = next((ch for ch in changes if ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT), None)
-    made = Counter(tuple(ch.kind.value.split("_", 1)) for ch in changes if ch is not count)
+    made = Counter(tuple(ch.kind.value.split("_", 1)) for ch in changes if ch is not count and ch.kind not in _IN_WORDS)
     parts = [f"{n} {nouns.get(noun, noun)}{'' if n == 1 else 's'} {verbs[verb]}" for (verb, noun), n in made.items()]
     if count is not None:
         parts.append(f"{count.after['count']} copper layers instead of {count.before['count']}")
+    parts += [words for kind, words in _IN_WORDS.items() if any(ch.kind == kind for ch in changes)]
     return "Studio: " + ", ".join(parts)

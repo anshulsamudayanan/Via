@@ -37,12 +37,14 @@ The reaper runs in the worker's main loop, not a thread: forking a work-horse wh
 - Starts are rate limited (60/h per user) and deduplicated while one is queued or running ✅.
 
 ## KiCad tool service (Stage 2)
-KiCad's C++ parser is a large attack surface, so it runs only in the `eda` container:
+KiCad's C++ parser is a large attack surface, so it runs only in the `eda` container, both for DRC and for filling zones:
 - **No secrets, no reach:** no credentials (no database, storage or Redis access), no published ports, only the internal `eda` network.
 - **Hardened container:** read-only root filesystem with a tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, non-root `kicad` user.
 - **Per run:** a throwaway directory, ulimit CPU (`VIA_EDA_TIMEOUT_SECONDS`), memory (4 GiB) and file-size limits, and an environment containing only `HOME`, `PATH` and `LANG`.
 - **Bundle handling:** bundles may contain only `board.kicad_pcb`, `board.kicad_pro` and `board.kicad_dru` (fixed names), with size limits. The worker builds them inside the parser sandbox, so untrusted archives are never opened in the worker ✅ (`tests/unit/eda`, `tests/integration/test_kicad_drc_pipeline.py`, e2e `analysis.spec.ts`).
-- **Concurrency:** limited to `VIA_EDA_CONCURRENCY`; when busy, the service answers 503 and the check is skipped with the reason.
+- **Concurrency:** limited to `VIA_EDA_CONCURRENCY`; when busy, the service answers 503. A DRC check is then skipped with the reason; filling tries again for a minute.
+- **What comes back is not trusted either:** answers are limited to 128 MB. KiCad's copper is checked in the parser sandbox before it is used (number of zones, layers, corners), and the file it goes into has to be otherwise unchanged ✅ (`tests/engineering/test_zone_fill.py`).
+- **Filling a draft** needs the same rights as editing it. The result waits in Redis for ten minutes under an id made of the caller's user id, the revision and the draft's version, so nobody else can ask for it ✅ (`tests/integration/test_zone_filling.py`). Starts are rate limited (120/h per user).
 
 ## Change sets and export (Stage 2)
 - Only project editors can create, apply, discard or roll back change sets. Viewers can read them and download exported files. Everyone else gets 404, enforced in `services/changes.py` and covered by the security regression suite.

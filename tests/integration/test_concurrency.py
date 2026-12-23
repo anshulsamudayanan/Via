@@ -200,7 +200,8 @@ def test_export_refuses_a_base_that_stopped_being_current(live, settings):
         s.commit()
     with live.factory() as s:
         change_svc.process_export(s, LocalStorage(settings.local_storage_path), live.queue.exports[-1],
-                                  SandboxLimits(timeout_seconds=60, memory_bytes=1024**3), import_revision=lambda rid: None)  # fmt: skip
+                                  SandboxLimits(timeout_seconds=60, memory_bytes=1024**3), import_revision=lambda rid: None,
+                                  fill=lambda data, filename: pytest.fail("no copper moved"))  # fmt: skip
     got = live.client.get(f"/api/v1/change-sets/{cs['id']}").json()
     assert got["status"] == "failed" and got["error_code"] == "base_not_current"
 

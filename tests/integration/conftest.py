@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import io
+import json
+import threading
 import uuid
+import zipfile
 from collections.abc import Callable, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,14 +19,19 @@ from tests.conftest import require_env
 from via_api.config import Settings, StorageBackendName, get_settings
 from via_api.db import alembic_config, get_db
 from via_api.deps import get_email_sender, get_job_queue
-from via_api.eda import kicad_drc_input
+from via_api.eda import fill_zones, kicad_drc_input
 from via_api.emails import MemoryEmailSender
 from via_api.main import create_app
 from via_api.parsing.importer import process_revision
 from via_api.parsing.sandbox import SandboxLimits
 from via_api.redis_client import get_redis
+from via_api.services import drafts
 from via_api.services.analysis import process_analysis
 from via_api.storage import LocalStorage, get_storage
+from via_pcb.adapters.kicad import KiCadAdapter
+
+FIXTURES = Path(__file__).resolve().parents[1] / "engineering" / "fixtures"
+REPORT = json.loads((FIXTURES / "via_reference_v8.kicad_drc.json").read_text())
 
 
 def reset_schema(engine: Engine) -> None:
@@ -98,6 +108,7 @@ class InlineQueue:
         self.analyses: list[tuple[uuid.UUID, int]] = []
         self.optimizations: list[tuple[uuid.UUID, int]] = []
         self.exports: list[tuple[uuid.UUID, int]] = []
+        self.fills: dict[str, bytes] = {}
         self.alive: set[str] = set()  # job ids reported as still queued/running
         self.run = True
         self.fail = False
@@ -178,14 +189,75 @@ class InlineQueue:
                 run_id,
                 limits,
                 import_revision=lambda rid: process_revision(self.db, storage, rid, limits),
+                fill=lambda data, filename: fill_zones(data, filename, self.settings, limits),
                 attempt=attempt,
             )
             follow_up = (run.result_summary or {}).get("follow_up_analysis_run_id") if run else None
             if follow_up:
                 self.enqueue_analysis(uuid.UUID(follow_up))
 
+    def enqueue_fill(self, job_id: str, revision_id: uuid.UUID, changes: list[dict]) -> None:
+        if self.fail:
+            raise ConnectionError("queue down")
+        limits = SandboxLimits(timeout_seconds=60, memory_bytes=1024**3)
+        storage = LocalStorage(self.storage_root)
+        self.fills[job_id] = drafts.filled(self.db, storage, revision_id, changes, self.settings, limits)
+
     def job_alive(self, job_id: str) -> bool:
         return job_id in self.alive
+
+    def job_result(self, job_id: str) -> bytes | None:
+        return self.fills.get(job_id)
+
+
+@pytest.fixture
+def fake_eda(settings):
+    """Stands in for the KiCad service: a real KiCad report for the reference board, and "copper" that goes right up to
+    the outline of each zone. The list gets every bundle it was sent."""
+    received: list[dict[str, bytes]] = []
+    behaviour = {"mode": "ok"}
+
+    def path(zone):
+        return [round(v * 1_000_000) for p in zone.outline for v in (p.x, p.y)]
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):  # quiet
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            with zipfile.ZipFile(io.BytesIO(body)) as zf:
+                received.append({n: zf.read(n) for n in zf.namelist()})
+            if behaviour["mode"] == "fail":
+                payload = {
+                    "ok": False,
+                    "error": {"code": "drc_failed", "message": "KiCad couldn't load or check this board."},
+                }
+            elif behaviour["mode"] == "busy":
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b'{"ok": false, "error": {"code": "busy", "message": "KiCad is busy; retry later."}}')
+                return
+            else:
+                rules = "project_file" if "board.kicad_pro" in received[-1] else "defaults"
+                made = {"report": REPORT}
+                if self.path == "/fill":
+                    zones = KiCadAdapter().parse(received[-1]["board.kicad_pcb"], filename="b.kicad_pcb").zones
+                    made = {"copper": {"zones": [[] if z.keepout else [[la, False, path(z)] for la in z.layers]
+                                                 for z in zones]}}  # fmt: skip
+                payload = {"ok": True, **made, "rules": rules, "kicad_version": "9.0.6", "duration_seconds": 1.0}
+            data = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    settings.eda_url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    yield received, behaviour
+    httpd.shutdown()
+    httpd.server_close()
 
 
 @pytest.fixture

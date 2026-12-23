@@ -26,6 +26,16 @@ def inner_index(n: int, back: int) -> int:
     return 2 * n + 2 if back == _B_CU_V9 else n
 
 
+def kicad_names(layers: list[Layer]) -> dict[str, str]:
+    """What KiCad calls each copper layer -> its name in this file. In KiCad 5 a designer could rename them there."""
+    ends = {Side.TOP: "F.Cu", Side.BOTTOM: "B.Cu"}
+    v9 = any(la.side == Side.BOTTOM and la.index == _B_CU_V9 for la in layers)
+    return {
+        ends.get(la.side, la.name if v9 else f"In{la.index}.Cu"): la.name
+        for la in layers if la.kind == LayerKind.COPPER
+    }  # fmt: skip
+
+
 def split(last: StackupLayer, new: list[str]) -> list[StackupLayer]:
     """The dielectric ``last`` with copper layers called ``new`` in it, as thick as before."""
     if last.thickness is None:

@@ -15,7 +15,8 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from via_eda.drc import BundleError, Limits, read_bundle, run_drc
+from via_eda import drc
+from via_eda.drc import BundleError, Limits, read_bundle, run_drc, run_fill
 from via_eda.server import Config, make_handler
 
 FAKE_CLI = """#!{python}
@@ -33,6 +34,25 @@ if "SLEEP" in board:
     time.sleep(30)
 json.dump({{"violations": [], "unconnected_items": [], "seen": seen}}, open(out, "w"))
 """
+
+
+#: Stands in for KiCad's Python: the program and its arguments are what the service really starts.
+FAKE_PYTHON = """#!{python}
+import json, os, sys
+program, board, out = sys.argv[-3:]
+if "FAIL" in open(board).read():
+    sys.exit(3)
+assert os.path.basename(program) == "fill_zones.py" and "pcbnew" in open(program).read()
+json.dump({{"zones": [[["F.Cu", False, [0, 0, 1000000, 0, 0, 1000000]]]]}}, open(out, "w"))
+"""
+
+
+@pytest.fixture
+def fake_python(tmp_path: Path) -> str:
+    path = tmp_path / "kicad-python"
+    path.write_text(FAKE_PYTHON.format(python=sys.executable))
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return str(path)
 
 
 @pytest.fixture
@@ -70,7 +90,7 @@ def test_drc_runs_with_minimal_environment_and_limits(fake_cli):
     files = {"board.kicad_pcb": BOARD, "board.kicad_pro": b"{}"}
     result = run_drc(files, Limits(timeout_seconds=20), kicad_cli=fake_cli)
     assert result.ok and result.rules == "project_file"
-    seen = result.report["seen"]
+    seen = result.output["seen"]
     assert seen["project"] is True
     assert "--severity-error" in seen["args"] and "--severity-all" not in seen["args"]  # exclusions stay excluded
     leaked = {k for k in seen["env"] if k.startswith(("VIA_", "AWS", "POSTGRES", "MINIO"))}
@@ -89,6 +109,22 @@ def test_failures_and_timeouts_are_reported_safely(fake_cli):
     assert (slow.ok, slow.error_code) == (False, "timeout")
 
 
+def test_zones_are_filled_the_same_way(fake_python):
+    done = run_fill({"board.kicad_pcb": BOARD, "board.kicad_pro": b"{}"}, Limits(), python=fake_python)
+    assert (done.ok, done.rules) == (True, "project_file")
+    assert done.to_json("copper")["copper"] == {"zones": [[["F.Cu", False, [0, 0, 1000000, 0, 0, 1000000]]]]}
+    failed = run_fill({"board.kicad_pcb": b"FAIL"}, Limits(), python=fake_python)
+    assert (failed.ok, failed.error_code) == (False, "fill_failed") and "couldn't load or fill" in failed.error_message
+
+
+def test_the_filler_is_the_only_program_that_uses_kicad_as_a_library():
+    """KiCad is under the GPL. The service starts it as a program, and this one says that it is under it too."""
+    folder = Path(drc.__file__).parent
+    users = [p.name for p in folder.glob("*.py") if "import pcbnew" in p.read_text()]
+    assert users == ["fill_zones.py"]
+    assert (folder / "fill_zones.py").read_text().startswith("# SPDX-License-Identifier: GPL-3.0-or-later")
+
+
 def test_temp_files_are_removed(fake_cli, tmp_path, monkeypatch):
     monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
     os.makedirs(tmp_path / "t")
@@ -100,9 +136,9 @@ def test_temp_files_are_removed(fake_cli, tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def server(fake_cli):
+def server(fake_cli, fake_python):
     config = Config({"VIA_EDA_PORT": "0", "VIA_EDA_KICAD_CLI": fake_cli, "VIA_EDA_MAX_BODY_BYTES": "4096",
-                     "VIA_EDA_CONCURRENCY": "1"})  # fmt: skip
+                     "VIA_EDA_CONCURRENCY": "1", "VIA_EDA_PYTHON": fake_python})  # fmt: skip
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(config))
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
@@ -111,8 +147,8 @@ def server(fake_cli):
     httpd.server_close()
 
 
-def post(url: str, data: bytes) -> tuple[int, dict]:
-    req = urllib.request.Request(f"{url}/drc", data=data, method="POST")
+def post(url: str, data: bytes, path: str = "drc") -> tuple[int, dict]:
+    req = urllib.request.Request(f"{url}/{path}", data=data, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return resp.status, json.loads(resp.read())
@@ -126,6 +162,8 @@ def test_server_health_and_drc(server):
         assert json.loads(resp.read()) == {"status": "ok", "kicad_version": "9.0.6"}
     status, body = post(server, bundle(**{"board.kicad_pcb": BOARD}))
     assert status == 200 and body["ok"] and body["rules"] == "defaults" and body["kicad_version"] == "9.0.6"
+    status, body = post(server, bundle(**{"board.kicad_pcb": BOARD}), "fill")
+    assert status == 200 and body["ok"] and body["kicad_version"] == "9.0.6" and len(body["copper"]["zones"]) == 1
 
 
 def test_server_rejects_bad_input(server):

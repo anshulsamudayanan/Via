@@ -5,6 +5,9 @@ compared with ``apply(original, changes)``: every changed object must match what
 and every other object must be exactly as it was: parts, tracks, vias, zones with their copper,
 drawings, texts, layers and stackup. Any mismatch fails the export; VIA never hands out a file it
 hasn't verified.
+
+The copper of zones comes afterwards, from KiCad: ``export_changes`` says whether the finished board
+needs it, and ``fill_board`` puts it in, verified in the same way.
 """
 
 from __future__ import annotations
@@ -14,14 +17,17 @@ import math
 from array import array
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
-from via_opt.changes import Change, apply, own_edges
+from via_opt.changes import Change, ChangeKind, apply, moves_copper, own_edges, poured
 from via_pcb import geometry as geo
 from via_pcb.adapters.kicad import KiCadAdapter
 from via_pcb.layer_edit import still_named
 from via_pcb.models import Component, Graphic, LayerKind, PCBDesign, Point, Text, Zone
-from via_pcb.patch import board_of, parse_with_spans, patch_board, replace_board_member
+from via_pcb.patch import parse_with_spans, patch_board, replace_board_member
+from via_pcb.project import ProjectFiles, is_project_archive, read_project
+from via_pcb.zone_edit import KEEPS_FILL
+from via_pcb.zone_fill import fill_file, has_pen, read_copper, set_copper
 
 TOL = 1e-4  # mm: patched numbers are written with 6 decimals
 
@@ -39,6 +45,12 @@ class ExportResult:
     applied: list[int] = field(default_factory=list)
     refused: list[tuple[int, str]] = field(default_factory=list)
     board_member: str | None = None
+    #: Whether KiCad has to fill the zones now: "yes", "no", or "ask" when it would have to guess the rules for that.
+    fill: str = "no"
+    #: Where the clearances come from: "project" (its .kicad_pro), "board" (KiCad 5), or "defaults" (KiCad's own).
+    rules: str = "defaults"
+    #: The ids of the zones, in the order of the file.
+    zones: list[str] = field(default_factory=list)
 
 
 def _near(a: float, b: float) -> bool:
@@ -261,9 +273,31 @@ def compare(expected: PCBDesign | Digest, actual: PCBDesign | Digest) -> list[st
     return problems
 
 
+def _files(data: bytes, filename: str | None) -> ProjectFiles:
+    return read_project(data) if is_project_archive(filename, data[:8]) else ProjectFiles("", data)
+
+
+def _packed(data: bytes, files: ProjectFiles, board: bytes) -> bytes:
+    return replace_board_member(data, files.board_name, board) if files.board_name else board
+
+
+def _fill_needed(design: PCBDesign, changes: list[Change], rules: str) -> str:
+    left = poured(design, changes)
+    if not left:
+        return "no"
+    if any(ch.kind == ChangeKind.FILL_ZONES for ch in changes):
+        return "yes"
+    was_filled = any(z.filled for z in design.zones if z.id in left)
+    drawn = any(ch.target.id in left and ch.after.keys() - KEEPS_FILL for ch in changes)
+    if not (was_filled or drawn) or not moves_copper(design, changes):
+        return "no"
+    return "ask" if rules == "defaults" else "yes"
+
+
 def export_changes(data: bytes, filename: str | None, changes: list[Change]) -> ExportResult:
     """Patch ``data`` (a board or project archive) with ``changes`` and verify the result."""
-    board, member = board_of(data, filename)
+    files = _files(data, filename)
+    board = files.board
     # Large boards: parse once (one tree shared by the patcher and the adapter), then keep only a
     # compact digest of the expected result before re-parsing the patched file, so a single full
     # board is in memory at any time.
@@ -272,8 +306,12 @@ def export_changes(data: bytes, filename: str | None, changes: list[Change]) -> 
     original = parsed.design
     del parsed
     before = {la.name for la in original.layers}
-    after = apply(original, [changes[i] for i in patched.applied], copy=False)
+    applied = [changes[i] for i in patched.applied]
+    rules = "project" if files.project is not None else "board" if has_pen(original) else "defaults"
+    fill = _fill_needed(original, applied, rules)
+    after = apply(original, applied, copy=False)
     now = {la.name for la in after.layers}
+    zones = [z.id or "" for z in after.zones]
     expected = digest(after, frozenset(now - before))
     del original, after
     gc.collect()
@@ -283,7 +321,30 @@ def export_changes(data: bytes, filename: str | None, changes: list[Change]) -> 
     problems = compare(expected, actual)
     if problems:
         raise ExportVerificationError(problems)
-    out = replace_board_member(data, member, patched.data) if member else patched.data
     return ExportResult(
-        data=out, board=patched.data, applied=patched.applied, refused=patched.refused, board_member=member
-    )
+        data=_packed(data, files, patched.data), board=patched.data, applied=patched.applied,
+        refused=patched.refused, board_member=files.board_name or None, fill=fill, rules=rules, zones=zones,
+    )  # fmt: skip
+
+
+def fill_board(data: bytes, filename: str | None, copper: Any) -> bytes:
+    """``data`` with the copper KiCad computed for its zones (see ``via_pcb.zone_fill``), and nothing else changed."""
+    files = _files(data, filename)
+    parsed = parse_with_spans(files.board)
+    pieces = read_copper(parsed.design, copper)
+    filled = fill_file(parsed, pieces)
+    set_copper(parsed.design, pieces)
+    expected = digest(parsed.design)
+    del parsed, pieces
+    gc.collect()
+    problems = compare(expected, digest(KiCadAdapter().parse(filled, filename="board.kicad_pcb")))
+    if problems:
+        raise ExportVerificationError(problems)
+    return _packed(data, files, filled)
+
+
+def zone_copper(data: bytes, filename: str | None, copper: Any) -> list[list[dict[str, Any]]]:
+    """The same copper as ``PCBDesign`` holds it, per zone: for showing it on a board that isn't saved."""
+    design = KiCadAdapter().parse(_files(data, filename).board, filename="board.kicad_pcb")
+    set_copper(design, read_copper(design, copper))
+    return [[f.model_dump() for f in z.fills or []] for z in design.zones]

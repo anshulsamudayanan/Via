@@ -71,7 +71,14 @@ def parts_of(data: bytes) -> dict:
 
 def test_edits_undo_and_redo_are_kept_on_the_server(setup):
     _, _, studio, parts = setup
-    assert studio.get() == {"version": None, "cursor": 0, "transactions": [], "save": None, "others": []}
+    assert studio.get() == {
+        "version": None,
+        "cursor": 0,
+        "transactions": [],
+        "save": None,
+        "others": [],
+        "kicad": False,
+    }
     assert studio.send(0, ("Move R1", [edit(parts["R1"], x=6, y=7)])).status_code == 200
     assert studio.send(1, ("Rotate R1", [edit(parts["R1"], rotation=-90)]), ("Lock R2", [edit(parts["R2"], locked=True)])).status_code == 200  # fmt: skip
     draft = studio.get()
@@ -173,7 +180,7 @@ def test_saving_makes_the_next_revision_and_clears_the_draft(client, setup, db):
     # The new revision is current and has no draft; the one it was made from has none left either.
     detail = client.get(f"/api/v1/designs/{design['id']}").json()
     assert detail["current_revision"]["id"] == cs["result_revision_id"] and detail["revision_count"] == 2
-    empty = {"version": None, "cursor": 0, "transactions": [], "save": None, "others": []}
+    empty = {"version": None, "cursor": 0, "transactions": [], "save": None, "others": [], "kicad": False}
     assert studio.get() == studio.get(cs["result_revision_id"]) == empty
     assert db.scalar(select(func.count()).select_from(DesignDraft)) == 0
     # A tab that still shows the old revision is told that there is a newer one, whatever it tries, and at its
@@ -282,7 +289,7 @@ def test_zones_drawings_texts_and_layers_are_saved_into_the_board_file(client, s
 def test_what_cannot_be_saved_says_why_and_keeps_the_draft(client, setup, db):
     _, _, studio, parts = setup
     r1, r2 = parts["R1"], parts["R2"]
-    assert studio.save().json()["error"]["code"] == "draft_conflict"  # nothing was ever recorded
+    assert studio.save().json()["error"]["code"] == "empty_change_set"  # nothing was ever recorded
     studio.send(0, ("Move R1", [edit(r1, x=6)]), ("Move R1 back", [edit(r1, x=5)]))
     assert studio.save().json()["error"]["code"] == "empty_change_set"
     for step, reason in [

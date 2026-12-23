@@ -24,11 +24,13 @@ The exported file is the original upload with only the changed objects' text edi
    lifecycle: heartbeat, reaper, retries, `worker_lost`. The job:
    - patches the original upload in the credential-free parser sandbox (`python -I -m via_opt.cli`);
    - verifies the patch (below);
+   - has KiCad [fill the zones](#filling-zones) again when copper moved;
    - stores the result as a new revision with `parent_revision_id = base`;
    - imports it through the normal pipeline.
 
    A change set applies as a whole or not at all. If any change is refused, the set fails and each
-   refused change records why. Applying needs the base to still be the design's current revision
+   refused change records why. The one exception is `fill_zones`: when KiCad can't fill the zones, the
+   other changes are applied and that one is refused with the reason. Applying needs the base to still be the design's current revision
    (409, `base_not_current`).
 5. **Follow-up analysis.** If the base revision had a successful analysis, the same analysis
    configuration (checks, options and profile snapshot, including KiCad DRC when it ran) is queued on
@@ -72,6 +74,7 @@ layer table. The values each kind accepts are declared in `via_opt.states`; what
 | `add_zone` | A copper zone, or a keep-out area when it comes with rules, behind the last zone |
 | `edit_graphic`, `add_graphic` | A line, arc, circle, rectangle or polygon of the board: points, line width, layer, filled, net, lock. On Edge.Cuts it is a piece of the outline. See [Editing drawings and texts](#editing-drawings-and-texts) |
 | `edit_text`, `add_text` | A text of the board: text, place, rotation, layer, size, thickness, bold, italic, alignment, mirroring, lock |
+| `fill_zones` | The copper of all zones, computed by KiCad for the board with all other changes. See [Filling zones](#filling-zones) |
 | `remove_zone`, `remove_graphic`, `remove_text` | The object's text goes, and its id from the groups that listed it |
 | `edit_layer` | The name shown for a layer, and the type of a copper layer (signal, power, mixed, jumper) |
 | `set_copper_layer_count` | Inner copper layers are added or taken away in front of the back layer. See [Changing the number of copper layers](#changing-the-number-of-copper-layers) |
@@ -119,14 +122,45 @@ The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](
 
 ## Editing zones
 
-- VIA doesn't compute fills. A zone loses its filled copper when anything but its name or lock changes, because the
-  copper would come out differently.
+- A zone loses its filled copper when anything but its name or lock changes, because the copper would come out
+  differently. It is there again after [filling](#filling-zones).
 - An outline with rounded edges can be moved as a whole, not reshaped: VIA knows it only as short lines.
 - Settings at KiCad's default are left out of the file, as KiCad does. Hatch pattern, border style, teardrop and
   placement settings stay as they are.
 - Refused with a reason: an outline that crosses itself or has no area, a cut-out outside the outline, spokes
   narrower than the minimum width, a net for a keep-out area, and what the board's KiCad version can't store: names,
   locks, island settings, several layers, and rules for pads and footprints need KiCad 6.
+
+## Filling zones
+
+VIA doesn't compute fills. KiCad does it, in the [KiCad tool service](ARCHITECTURE.md#5c-kicad-tool-service-stage-2-milestone-3),
+and VIA puts the copper into the original file and checks that nothing else changed (`via_pcb.zone_fill`,
+`via_opt.export.fill_board`).
+
+**When a save fills the zones:**
+
+- Copper moved, or what copper keeps away from: parts, pads and their nets, tracks, vias, zones, drawings and texts on
+  copper, the outline, the number of layers. Names, values, locks and drawings on other layers don't count
+  (`via_opt.changes.moves_copper`).
+- And a zone was filled before, or a copper zone was drawn or changed. A board whose zones were left unfilled stays so.
+- And VIA knows the clearances: from the project file (`.kicad_pro`) in an uploaded archive, or from a KiCad 5 board,
+  which has them itself. A KiCad 6 or later board on its own doesn't. KiCad would take its default clearances for it,
+  which may be less than the board needs, so there the zones are filled only when the draft or change set has a
+  `fill_zones` change, which is what "Fill zones" in Studio adds.
+
+All zones are filled, as with B in KiCad. The result of the change set says what happened (`zones`: `null` when there was
+nothing to do, or `filled` with KiCad's version and the source of the rules, or the reason why not). A save never fails
+because of the zones: without KiCad their copper stays as it was, changed and new zones have none, and the result says so.
+
+**For a draft** the worker does the same without saving: it makes the edited file, has KiCad fill it, and hands the
+copper to the browser that asked.
+
+**KiCad 5 boards:** KiCad 5 draws the edge of a fill with a pen as wide as the zone's minimum width, and takes a pad as
+connected when its centre is in the copper. The copper is stored smaller by half of that width, and runs on under the
+pads it reaches, so that KiCad 5 shows the shape KiCad 9 computed and finds the same connections.
+
+Teardrops are zones too and get filled, but their shape doesn't follow a track that moved: KiCad makes them anew when it
+fills zones itself.
 
 ## Editing drawings and texts
 
@@ -212,6 +246,11 @@ The tests:
 - `tests/integration/test_drafts_api.py` goes from the edits a browser sends to the KiCad file that comes
   out, and covers undo, repeated and conflicting writes, refusals, failed saves, newer revisions, and
   that one person's draft stays out of everybody else's reach.
+- `tests/engineering/test_zone_fill.py` compares the copper in the file with text written by hand for KiCad 5, 7 and 9,
+  and lists what makes filling necessary. `tests/integration/test_zone_filling.py` saves and fills drafts with a
+  stand-in for KiCad. `scripts/kicad_fill.py` uses KiCad itself: it fills real boards through the service, and the
+  KiCad version each board is from opens the result. It finds the same copper and no missing connection in both demo
+  boards of KiCad 5.1, 6, 7, 8 and 9.
 - `apps/web/lib/studio/edit-parity.test.ts` edits every part of every test board in the engine and in the
   browser's code, and compares the two: what is shown has to be what is written.
 - `apps/web/e2e/studio.spec.ts` drags, turns, edits, places, reloads and saves in a browser, then downloads
@@ -233,5 +272,4 @@ Migration `0012` adds `design_drafts` and `draft_transactions` for Studio.
 ## Not done
 
 - Exporting to formats other than KiCad.
-- Zone refill: a pour keeps the fill it has in the file until it is refilled (press B in KiCad), so
-  after moving a part the pour around it is out of date. VIA's DRC runs without refilling.
+- Teardrops that follow an edited track (see [Filling zones](#filling-zones)).
