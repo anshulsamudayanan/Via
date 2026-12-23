@@ -32,11 +32,7 @@ router = APIRouter(tags=["changes"])
 
 
 class ChangeIn(BaseModel):
-    kind: str = Field(
-        description="edit_component | add_component | remove_component | move_component | rotate_component | "
-        "edit_track | add_track | remove_track | set_track_width | set_track_ends | "
-        "edit_via | add_via | remove_via | move_via | set_via_size | set_outline_rect"
-    )
+    kind: str = Field(description=" | ".join(ChangeKind))
     target: dict[str, Any] = Field(description="{kind, id, label?}: the object's stable id from the normalized design")
     after: dict[str, Any]
     reason: str | None = Field(default=None, max_length=2000, pattern=STORABLE)

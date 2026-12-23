@@ -2,8 +2,9 @@
 
 ``via_pcb.patch`` edits only the target nodes' text. Here the patched board is parsed again and
 compared with ``apply(original, changes)``: every changed object must match what the change says,
-and every other object must be exactly as it was. Any mismatch fails the export; VIA never hands
-out a file it hasn't verified.
+and every other object must be exactly as it was: parts, tracks, vias, zones with their copper,
+drawings, texts, layers and stackup. Any mismatch fails the export; VIA never hands out a file it
+hasn't verified.
 """
 
 from __future__ import annotations
@@ -11,13 +12,15 @@ from __future__ import annotations
 import gc
 import math
 from array import array
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from via_opt.changes import Change, apply
+from via_opt.changes import Change, apply, own_edges
+from via_pcb import geometry as geo
 from via_pcb.adapters.kicad import KiCadAdapter
-from via_pcb.models import Component, PCBDesign, Point
+from via_pcb.layer_edit import still_named
+from via_pcb.models import Component, Graphic, LayerKind, PCBDesign, Point, Text, Zone
 from via_pcb.patch import board_of, parse_with_spans, patch_board, replace_board_member
 
 TOL = 1e-4  # mm: patched numbers are written with 6 decimals
@@ -89,6 +92,58 @@ def _part(c: Component, shared: Callable[[list[str]], frozenset[str]]) -> PartDi
     return PartDigest(facts, c.position.x, c.position.y, c.rotation, pads, drawing)
 
 
+class ShapeDigest(NamedTuple):
+    """A drawing, a text or a zone. ``facts`` has to be equal; the numbers may differ by a rounding."""
+
+    name: str
+    facts: tuple[object, ...]
+    numbers: array[float]
+
+
+def _numbers(values: Iterable[float | None], points: Iterable[Point] = ()) -> array[float]:
+    out = array("d", (-1.0 if v is None else v for v in values))
+    for p in points:
+        out.extend((p.x, p.y))
+    return out
+
+
+def _drawing(g: Graphic) -> ShapeDigest:
+    points = g.points
+    if g.kind == "arc":  # three points say which arc it is, but not where on it the second one lies
+        a, b, c = ((p.x, p.y) for p in points)
+        points = [Point(x=x, y=y) for x, y in geo.sample_arc(a, b, c, max_step_deg=360)]
+    return ShapeDigest(
+        f"drawing {g.id}", (g.kind, g.layer, g.filled, g.net, g.locked, g.arcs), _numbers([g.width], points)
+    )
+
+
+def _text(t: Text) -> ShapeDigest:
+    facts = (t.text, t.layer, t.bold, t.italic, t.align, t.valign, t.mirrored, t.font, t.locked)
+    return ShapeDigest(
+        f"text {t.text!r}", (*facts, round(t.rotation, 4) % 360),
+        _numbers([t.width, t.height, t.thickness], [t.position]),
+    )  # fmt: skip
+
+
+def _zone(z: Zone, shared: Callable[[list[str]], frozenset[str]]) -> ShapeDigest:
+    rules = z.keepout_rules
+    allowed = [getattr(rules, k) is not False for k in type(rules).model_fields] if rules is not None else []
+    copper = b"".join(array("q", f.path).tobytes() + f"{f.layer}{f.stroke}".encode() for f in z.fills or [])
+    facts = (
+        z.net, shared(z.layers), z.name, z.locked, z.priority or 0, z.keepout, tuple(allowed), z.pad_connection,
+        z.islands, z.smoothing, z.hatched, z.filled, z.arcs, tuple(len(h) for h in z.holes), hash(copper),
+    )  # fmt: skip
+    # The file has these two only where they mean something.
+    area = z.island_area if z.islands == "below_area" else None
+    radius = z.smoothing_radius if z.smoothing not in {None, "none"} else None
+    settings = [z.clearance, z.min_thickness, z.thermal_gap, z.thermal_bridge, area, radius]
+    return ShapeDigest(
+        f"zone {z.name or z.net or z.id}",
+        facts,
+        _numbers(settings, [p for ring in (z.outline, *z.holes) for p in ring]),
+    )
+
+
 @dataclass
 class Digest:
     """What verification compares: far smaller than the design on large boards."""
@@ -98,17 +153,33 @@ class Digest:
     tracks: list[tuple[str, float, float, float, float, float, str, str | None, bool]]
     vias: list[tuple[str, float, float, float, float, str | None, frozenset[str], bool]]
     outline: tuple[tuple[float, float, float, float] | None, bool]
+    #: The board's own drawings on Edge.Cuts, or None after ``set_outline_rect``, which replaces them all.
+    edges: list[ShapeDigest] | None
+    drawings: list[ShapeDigest]
+    texts: list[ShapeDigest]
+    zones: list[ShapeDigest]
+    layers: list[tuple[object, ...]]
+    stackup: list[tuple[object, ...]]
 
 
-def digest(d: PCBDesign) -> Digest:
+def digest(d: PCBDesign, added: frozenset[str] = frozenset()) -> Digest:
+    """``added`` are copper layers the board gets: what goes through the whole board is on them too, but not
+    every object says so (KiCad writes ``*.Cu`` or lists the layers)."""
     bb = d.outline.bbox
+    copper = [la.name for la in d.layers if la.kind == LayerKind.COPPER]
+    outer = {copper[0], copper[-1]} if copper else set()
     layer_sets: dict[tuple[str, ...], frozenset[str]] = {}
 
     def shared(names: list[str]) -> frozenset[str]:  # boards have few distinct ones
-        return layer_sets.setdefault(tuple(names), frozenset(names))
+        key = tuple(names)
+        if key not in layer_sets:
+            layer_sets[key] = frozenset(names) - (added if outer <= set(names) else frozenset())
+        return layer_sets[key]
+
+    edges = own_edges(d)
 
     return Digest(
-        counts=(len(d.components), len(d.tracks), len(d.vias), len(d.zones), len(d.nets)),
+        counts=(len(d.components), len(d.tracks), len(d.vias), len(d.nets)),
         components=[_part(c, shared) for c in d.components],
         tracks=[
             (t.id or "", t.width, t.start.x, t.start.y, t.end.x, t.end.y, t.layer, t.net, t.locked) for t in d.tracks
@@ -118,6 +189,12 @@ def digest(d: PCBDesign) -> Digest:
             for v in d.vias
         ],
         outline=((bb.min_x, bb.min_y, bb.max_x, bb.max_y) if bb else None, d.outline.closed),
+        edges=[_drawing(g) for g in edges] if all(g.id for g in edges) else None,
+        drawings=[_drawing(g) for g in d.graphics],
+        texts=[_text(t) for t in d.texts],
+        zones=[_zone(z, shared) for z in d.zones],
+        layers=[(la.name, la.index, la.kind, la.side, la.source_type, la.user_name or None) for la in d.layers],
+        stackup=[tuple(la.model_dump().values()) for la in d.stackup.layers] if d.stackup is not None else [],
     )  # fmt: skip
 
 
@@ -139,11 +216,21 @@ def _part_differences(e: PartDigest, a: PartDigest) -> list[str]:
     return out
 
 
+def _shape_differences(what: str, expected: list[ShapeDigest], actual: list[ShapeDigest]) -> list[str]:
+    if len(expected) != len(actual):
+        return [f"{len(actual)} {what} instead of {len(expected)}"]
+    return [
+        f"{e.name} differs"
+        for e, a in zip(expected, actual, strict=True)
+        if e.facts != a.facts or len(e.numbers) != len(a.numbers) or not all(map(_near, e.numbers, a.numbers))
+    ]
+
+
 def compare(expected: PCBDesign | Digest, actual: PCBDesign | Digest) -> list[str]:
     """Differences between the design a change set should produce and the one the patch produced."""
     e = expected if isinstance(expected, Digest) else digest(expected)
     a = actual if isinstance(actual, Digest) else digest(actual)
-    names = ("components", "tracks", "vias", "zones", "nets")
+    names = ("components", "tracks", "vias", "nets")
     problems = [f"{n} count changed" for n, x, y in zip(names, e.counts, a.counts, strict=True) if x != y]
     if problems:
         return problems
@@ -162,6 +249,15 @@ def compare(expected: PCBDesign | Digest, actual: PCBDesign | Digest) -> list[st
         problems.append("board outline differs")
     if eclosed != aclosed:
         problems.append("board outline closure differs")
+    if e.edges is not None and a.edges is not None:
+        problems += _shape_differences("outline drawings", e.edges, a.edges)
+    problems += _shape_differences("drawings", e.drawings, a.drawings)
+    problems += _shape_differences("texts", e.texts, a.texts)
+    problems += _shape_differences("zones", e.zones, a.zones)
+    if e.layers != a.layers:
+        problems.append("layer table differs")
+    if e.stackup != a.stackup:
+        problems.append("stackup differs")
     return problems
 
 
@@ -171,13 +267,19 @@ def export_changes(data: bytes, filename: str | None, changes: list[Change]) -> 
     # Large boards: parse once (one tree shared by the patcher and the adapter), then keep only a
     # compact digest of the expected result before re-parsing the patched file, so a single full
     # board is in memory at any time.
-    text, root, original = parse_with_spans(board)
-    patched = patch_board(board, [c.model_dump(mode="json") for c in changes], design=original, parsed=(text, root))
-    del text, root
-    expected = digest(apply(original, [changes[i] for i in patched.applied], copy=False))
-    del original
+    parsed = parse_with_spans(board)
+    patched = patch_board(board, [c.model_dump(mode="json") for c in changes], parsed)
+    original = parsed.design
+    del parsed
+    before = {la.name for la in original.layers}
+    after = apply(original, [changes[i] for i in patched.applied], copy=False)
+    now = {la.name for la in after.layers}
+    expected = digest(after, frozenset(now - before))
+    del original, after
     gc.collect()
-    actual = digest(KiCadAdapter().parse(patched.data, filename="board.kicad_pcb"))
+    if before - now and (left := still_named(patched.data.decode("utf-8"), before - now)):
+        raise ExportVerificationError([f"something VIA doesn't show is still on {' and '.join(left)}"])
+    actual = digest(KiCadAdapter().parse(patched.data, filename="board.kicad_pcb"), frozenset(now - before))
     problems = compare(expected, actual)
     if problems:
         raise ExportVerificationError(problems)

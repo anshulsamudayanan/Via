@@ -88,11 +88,21 @@ export const CHANGE_KIND_LABEL: Record<string, string> = {
   remove_via: "Remove via",
   move_via: "Move via",
   set_via_size: "Via size",
+  edit_zone: "Edit zone",
+  add_zone: "Add zone",
+  remove_zone: "Remove zone",
+  edit_graphic: "Edit drawing",
+  add_graphic: "Add drawing",
+  remove_graphic: "Remove drawing",
+  edit_text: "Edit text",
+  add_text: "Add text",
+  remove_text: "Remove text",
+  edit_layer: "Edit layer",
   set_outline_rect: "Board outline",
   set_copper_layer_count: "Copper layer count",
 };
 
-/** Each value that differs, e.g. "x 5 → 9", "MPN none → RC0603", "start (5, 5) → (6, 5)". */
+/** Each value that differs, e.g. "x 5 → 9", "MPN none → RC0603", "start (5, 5) → (6, 5)", "outline 4 → 5 corners". */
 function differences(before: Record<string, unknown>, after: Record<string, unknown>, prefix = ""): string[] {
   const show = (v: unknown): string => {
     if (v === null || v === undefined || v === "") return "none";
@@ -101,15 +111,31 @@ function differences(before: Record<string, unknown>, after: Record<string, unkn
   };
   return Object.entries(after).flatMap(([k, v]) => {
     const was = before[k];
+    if (Array.isArray(v)) {
+      const old = Array.isArray(was) ? was : [];
+      if (v.every((n) => typeof n === "string") && v.length) return [`${k} ${old.join(", ") || "none"} → ${v.join(", ")}`];
+      const count = old.length === v.length ? "moved" : `${old.length} → ${v.length}`;
+      return [k === "holes" ? `cut-outs ${count}` : `${k} ${count}${count === "moved" ? "" : " corners"}`];
+    }
     if (v && typeof v === "object") {
       const [to, from] = [v as Record<string, unknown>, (was ?? {}) as Record<string, unknown>];
       if ("x" in to && "y" in to) return [`${k} (${show(from.x)}, ${show(from.y)}) → (${show(to.x)}, ${show(to.y)})`];
-      return differences(from, to, k === "pad_nets" ? "pad " : "");
+      const differing = Object.fromEntries(Object.entries(to).filter(([name, value]) => from[name] !== value));
+      return differences(from, differing, k === "pad_nets" ? "pad " : "");
     }
     // Pads are addressed by their place in the footprint, which people count from 1.
     const name = prefix ? `${prefix}${Number(k) + 1}` : k.replaceAll("_", " ");
     return [`${name} ${show(was)} → ${show(v)}`];
   });
+}
+
+/** A zone, drawing or text in a few words, e.g. "GND zone on F.Cu, 4 corners" or "“Rev A” on F.SilkS". */
+function whatIsThere(state: Record<string, unknown>): string {
+  if (typeof state.text === "string") return `“${state.text.replaceAll("\n", " / ")}” on ${String(state.layer)}`;
+  if (state.shape) return `${String(state.shape)} on ${String(state.layer)}`;
+  const layers = Array.isArray(state.layers) ? state.layers.join(", ") : "?";
+  const what = state.keepout ? "keep-out area" : `${state.net ? String(state.net) : "netless"} zone`;
+  return `${what} on ${layers}, ${Array.isArray(state.outline) ? state.outline.length : "?"} corners`;
 }
 
 type XY = { x?: unknown; y?: unknown } | undefined;
@@ -142,9 +168,23 @@ export function describeChange(kind: string, before: Record<string, unknown>, af
       return `at ${at(after)}, ⌀${n(after.diameter)}/${n(after.drill)} mm${net(after)}`;
     case "add_track":
       return `${at(after.start)} to ${at(after.end)}, ${n(after.width)} mm wide on ${String(after.layer)}${net(after)}`;
+    case "add_zone":
+    case "add_graphic":
+    case "add_text":
+      return whatIsThere(after);
+    case "remove_zone":
+    case "remove_graphic":
+    case "remove_text":
+      return `was ${whatIsThere(before)}`;
+    case "set_copper_layer_count":
+      return `${n(before.count)} → ${n(after.count)}`;
     case "edit_component":
     case "edit_track":
     case "edit_via":
+    case "edit_zone":
+    case "edit_graphic":
+    case "edit_text":
+    case "edit_layer":
     case "set_track_ends":
       return differences(before, after).join(" · ");
     default:

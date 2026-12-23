@@ -84,7 +84,7 @@ def test_run_analysis_end_to_end(client, broken):
     assert run["status"] == "succeeded"
     assert run["revision_id"] == revision["id"] and run["revision_number"] == 1
     assert run["analysis_version"] and run["engine_version"]
-    assert run["design_schema_version"] == "1.2.0" and run["design_parser_version"]
+    assert run["design_schema_version"] == "1.3.0" and run["design_parser_version"]
     assert {c["check_id"]: c["status"] for c in run["checks"]} == {
         "board_outline": "ok", "design_rules_source": "ok", "pads_without_net": "ok", "import_warnings": "ok",
         "kicad_drc": "skipped",  # no KiCad service in this test (see test_kicad_drc_pipeline.py)
@@ -253,9 +253,9 @@ def test_designs_parsed_with_an_older_schema_are_reimported(client, broken, db, 
     doc["schema_version"] = "1.0.0"  # as stored before Stage 2
     storage.put(file.storage_key, gzip.compress(json.dumps(doc).encode()), content_type="application/gzip")
     run = client.get(f"/api/v1/analysis-runs/{start(client, design['id']).json()['id']}").json()
-    assert run["status"] == "succeeded" and run["design_schema_version"] == "1.2.0"
+    assert run["status"] == "succeeded" and run["design_schema_version"] == "1.3.0"
     restored = json.loads(gzip.decompress(storage.get(file.storage_key)))
-    assert restored["schema_version"] == "1.2.0"
+    assert restored["schema_version"] == "1.3.0"
 
 
 def test_compare_rejects_runs_of_other_designs(client, broken):

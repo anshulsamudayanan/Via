@@ -53,4 +53,20 @@ describe("finding helpers", () => {
     expect(describeChange("remove_via", { x: 5.5, y: 2, diameter: 0.6, drill: 0.3, net: "GND" }, {})).toBe("was at (5.5, 2) mm, GND");
     expect(describeChange("edit_via", { x: 5.5, diameter: 0.6 }, { x: 6, diameter: 0.8 })).toBe("x 5.5 → 6 · diameter 0.6 → 0.8");
   });
+
+  it("describes zones, drawings, texts and layers", () => {
+    const box = [[0, 0], [9, 0], [9, 9], [0, 9]];
+    const zone = { outline: box, holes: [], layers: ["F.Cu", "B.Cu"], net: "GND", keepout: null };
+    expect(describeChange("add_zone", {}, zone)).toBe("GND zone on F.Cu, B.Cu, 4 corners");
+    expect(describeChange("remove_zone", { ...zone, net: "", keepout: { tracks: false } }, {})).toBe("was keep-out area on F.Cu, B.Cu, 4 corners");
+    expect(describeChange("edit_zone", { outline: box, holes: [], layers: ["F.Cu"] }, { outline: box.slice(1), holes: [box], layers: ["B.Cu"] })).toBe(
+      "outline 4 → 3 corners · cut-outs 0 → 1 · layers F.Cu → B.Cu",
+    );
+    expect(describeChange("edit_zone", { outline: box, clearance: 0.2 }, { outline: [...box].reverse(), clearance: 0.3 })).toBe("outline moved · clearance 0.2 → 0.3");
+    expect(describeChange("edit_zone", { keepout: { tracks: true, vias: true } }, { keepout: { tracks: false, vias: true } })).toBe("tracks yes → no");
+    expect(describeChange("add_graphic", {}, { shape: "rect", points: [[0, 0], [1, 1]], layer: "Edge.Cuts", width: 0.1 })).toBe("rect on Edge.Cuts");
+    expect(describeChange("remove_text", { text: "Rev\nA", layer: "F.SilkS" }, {})).toBe("was “Rev / A” on F.SilkS");
+    expect(describeChange("edit_layer", { user_name: "", type: "signal" }, { user_name: "Ground", type: "power" })).toBe("user name none → Ground · type signal → power");
+    expect(describeChange("set_copper_layer_count", { count: 2 }, { count: 4 })).toBe("2 → 4");
+  });
 });

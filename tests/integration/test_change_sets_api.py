@@ -155,12 +155,12 @@ def test_validation_conflicts_and_undo(client, setup):
                     {
                         "kind": "set_copper_layer_count",
                         "target": {"kind": "stackup", "id": "stackup"},
-                        "after": {"count": 2},
+                        "after": {"count": 3},  # copper layers come in pairs
                     }
                 ]
             },
         ).json()["error"]["code"]
-        == "not_exportable"
+        == "invalid_change"
     )
     assert (
         client.post(

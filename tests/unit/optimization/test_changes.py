@@ -300,7 +300,6 @@ def test_what_the_board_cannot_take_is_refused():
         (edit(a, properties={"Footprint": "x"}), "belongs to the schematic"),
         (add("nope", "R9"), "isn't in this revision"), (add(a, "R9", tid=NEW, pad_nets={"9": None}), "no pad 9"),
         (ch("set_track_ends", "nope", {"end": {"x": 1.0, "y": 1.0}}, "track"), "isn't in this revision"),
-        (ch("set_copper_layer_count", "stackup", {"count": 2}, "stackup"), "can't be exported"),
         (track("edit", "nope", width=1.0), "track nope isn't in this revision"),
         (via("remove", "nope"), "via nope isn't in this revision"),
         (track("edit", t, layer="In1.Cu"), "no copper layer called In1.Cu"),

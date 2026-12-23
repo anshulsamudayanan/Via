@@ -25,7 +25,7 @@ def design() -> PCBDesign:
 
 
 def test_schema_version(design):
-    assert design.schema_version == "1.2.0"
+    assert design.schema_version == "1.3.0"
 
 
 def test_locked_footprints_both_syntaxes(design):

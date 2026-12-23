@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from via_opt import analysis
 from via_opt.algorithms import copper, outline, placement
-from via_opt.candidates import Candidate, CandidateStatus, Validation, ValidationStatus
-from via_opt.changes import Change, ChangeKind, Target, apply
+from via_opt.candidates import Candidate, CandidateStatus, ValidationStatus
+from via_opt.changes import Change, ChangeKind, Target, apply, resolve
 from via_opt.comparison import pareto_front
 from via_opt.constraints import Constraints
 from via_opt.modules import spec_for
@@ -30,7 +30,7 @@ from via_pcb.analysis import default_engine
 from via_pcb.analysis.context import AnalysisContext
 from via_pcb.models import PCBDesign
 
-OPTIMIZER_VERSION = "1.1.0"
+OPTIMIZER_VERSION = "1.2.0"
 
 #: Human-readable metric names and units, for benefits/trade-offs text.
 LABELS = {
@@ -351,17 +351,25 @@ def optimize(
             target = max(2, count - len(unused))
             target += target % 2
             if target < count:
+                carry = f"{', '.join(unused)} {'carries' if len(unused) == 1 else 'carry'} no routing"
                 change = Change(kind=ChangeKind.SET_COPPER_LAYER_COUNT, target=Target(kind="stackup", id="stackup", label="Copper layers"),
-                                before={"count": count, "unused": unused}, after={"count": target},
-                                reason=f"{', '.join(unused)} carry no routing; a {target}-layer stackup may suffice.")  # fmt: skip
-                cands.append(finish(Candidate(
-                    key="layer_reduction", algorithm="layer_usage", algorithm_version="1.0.0", objectives=[Objective.LAYERS.value, Objective.COST.value],
-                    title=f"Consider a {target}-layer board", summary=change.reason, changes=[change], metrics_before=baseline, metrics_after={},
-                    expected_benefits=[f"copper layers: {count} -> {target}"],
-                    trade_offs=["Needs a new stackup and re-check of impedance and plane strategy in KiCad.", "Unused layers may be planned for shielding or symmetry."],
-                    validation=Validation(status=ValidationStatus.MANUAL, notes=["Layer count changes are made in KiCad, not exported by VIA."]),
-                    status=CandidateStatus.PROPOSED,
-                ), time.perf_counter()))  # fmt: skip
+                                before={}, after={"count": target}, reason=f"{carry}; a {target}-layer stackup may suffice.")  # fmt: skip
+                try:
+                    changes = resolve(design, [change])
+                except (LookupError, ValueError) as exc:
+                    notes.append(f"Layers: {carry}, but VIA can't propose {target} layers: {exc}.")
+                else:
+                    c = _candidate(design, "layer_reduction", "layer_usage", "1.1.0", [Objective.LAYERS, Objective.COST],
+                                   f"Consider a {target}-layer board", change.reason, changes, cons, options, baseline,
+                                   ["What lay between the removed layers becomes one dielectric sheet of the same total thickness.",
+                                    "Unused layers may be planned for shielding or symmetry."])  # fmt: skip
+                    c.expected_benefits.insert(0, f"copper layers: {count} -> {target}")
+                    if c.validation.status == ValidationStatus.PASSED:  # VIA's checks say nothing about a stackup
+                        c.validation.status, c.status = ValidationStatus.MANUAL, CandidateStatus.PROPOSED
+                        c.warnings.append(
+                            "Check the new stackup yourself: impedance, planes, and what your manufacturer offers."
+                        )
+                    cands.append(c)
         else:
             notes.append("Layers: every copper layer carries routing.")
 

@@ -24,9 +24,9 @@ design.model_dump_json()  # persisted form
 
 - Millimetres, mm², degrees. Absolute board coordinates (footprint-local coordinates are resolved). KiCad's +Y-down axis is kept and recorded as `source.y_axis = "down"`.
 - Rotations (components, pads) are normalized to `[0, 360)`; positive is counter-clockwise on screen.
-- `schema_version` (semver) and `engine_version` are embedded in every design. Current: schema **1.2.0**, engine 0.2.0. Designs stored with 1.0.0 or 1.1.0 still load (everything added since is optional), and an analysis reads their file again first.
+- `schema_version` (semver) and `engine_version` are embedded in every design. Current: schema **1.3.0**, engine 0.2.0. Designs stored with an older 1.x still load (everything added since is optional), and an analysis reads their file again first.
 - `source.sha256` and `source.size_bytes` identify the exact input bytes (for a project archive: the `.zip` as uploaded; `source.board_file` and `source.project_files` name the members used).
-- **Object identity (1.1):** components, pads, tracks, vias and zones carry `uuid` (exactly as in the source, `null` when absent: KiCad 5 tracks and vias, pads before KiCad 8) and `id`, a stable reference within the design: the source UUID when present and unique, otherwise a content-derived id (`trk:…`, `via:…`, `fp:…`, `zone:…`; pads `<component id>/pad:<number>`), with `~n` for duplicates. Re-parsing the same file gives the same ids. KiCad's DRC reports objects by UUID, so its findings map onto these ids.
+- **Object identity (1.1):** components, pads, tracks, vias, zones, and (1.3) the board's drawings and texts carry `uuid` (exactly as in the source, `null` when absent: KiCad 5 tracks and vias, pads before KiCad 8) and `id`, a stable reference within the design: the source UUID when present and unique, otherwise a content-derived id (`trk:…`, `via:…`, `fp:…`, `zone:…`, `gfx:…`, `txt:…`; pads `<component id>/pad:<number>`), with `~n` for duplicates. Re-parsing the same file gives the same ids. KiCad's DRC reports objects by UUID, so its findings map onto these ids.
 - Fields that a source does not contain are `null`/empty, never zero-filled or guessed.
 - `warnings[]` lists everything skipped or suspicious (codes below). Repeated warnings are capped at 5 per code plus a summary line.
 
@@ -55,11 +55,13 @@ Accepted file versions: anything that parses. Outside `20171130`…`20250324` a
 | Footprint graphics | ✅ | `fp_line/arc/circle/rect/poly` transformed to board space; rotated rects become polygons. |
 | Tracks | ✅ | Segments and arcs: start, end, mid, width, layer, net, length (true arc length), uuid, `locked` (a bit of the `status` in KiCad 5, bare token in 6 and 7, `(locked yes)` in 8+). A KiCad 9 track with an open solder mask is read with its copper layer; the mask layer isn't modelled. |
 | Vias | ✅ | Position, diameter, drill, layers, net, type (through/blind/micro), uuid, `locked`. KiCad 5 omits the drill when a via uses its net class default: VIA resolves it from the net's class `via_drill` (else `setup via_drill`) and notes `via_default_drill` (found in Stage 2: 750 of 815 vias in the KiCad 5.1 `video` demo had been recorded with drill 0). |
-| Zones | ✅ | Net, layers, outline polygon, outline area, filled flag, keep-out flag and rules (tracks, vias, pads, copper pour, footprints: allowed / not allowed), name, uuid, priority, clearance, minimum thickness. **Filled copper (1.2):** every island with its layer, its corners to 0.1 µm (stored as steps, so a 180,000-corner pour adds about 0.15 MB) and, for KiCad 5, the pen its edge is drawn with. KiCad's DRC (Stage 2) checks the fills as stored in the file; KiCad 9.0.6's CLI doesn't refill them. |
+| Zones | ✅ | Net, layers, outline polygon, outline area, filled flag, keep-out flag and rules (tracks, vias, pads, copper pour, footprints: allowed / not allowed), name, uuid, priority, clearance, minimum thickness. Since 1.3 also: cut-outs, `locked`, how it connects to pads, thermal gap and spoke width, what happens to islands, corner smoothing, whether it is hatched, and whether its outline has rounded edges (`arcs`; those are stored as short lines). **Filled copper (1.2):** every island with its layer, its corners to 0.1 µm (stored as steps, so a 180,000-corner pour adds about 0.15 MB) and, for KiCad 5, the pen its edge is drawn with. KiCad's DRC (Stage 2) checks the fills as stored in the file; KiCad 9.0.6's CLI doesn't refill them. |
 | Stackup | ✅ | `(setup (stackup ...))`: each layer's name, type, thickness, material, εr, loss tangent; copper finish; dielectric constraints. Only the first sub-layer of a multi-material dielectric is recorded (`stackup_sublayers` warning). No stackup in the file → `null`, never assumed. |
-| Board graphics | ✅ | `gr_line/arc/circle/rect/poly` on non-Edge layers, with the net of a drawing on copper (KiCad 8+; schema 1.2). |
+| Board graphics | ✅ | `gr_line/arc/circle/rect/poly` on non-Edge layers, with the net of a drawing on copper (KiCad 8+; schema 1.2); identity, `locked` and rounded polygon edges since 1.3. A file without a fill setting (KiCad 5) is read by KiCad's own rule: polygons are filled unless they are the outline. |
+| Board texts | ✅ | `gr_text` (schema 1.3): text as stored (variables such as `${REVISION}` are not replaced), position, rotation, layer, character size, line thickness, bold, italic, alignment, mirroring, font name, `locked`. |
 | Design constraints | ✅ with a project archive; ⚠️ board file alone | From the board file: thickness, `pad_to_mask_clearance`, `solder_mask_min_width`, `pad_to_paste_clearance`, legacy in-file net classes (KiCad 5). From a project `.zip` (see below): board-wide minimums, net classes with resolved nets, custom rules. `constraints.rules_source` says which (`board_file` or `project_file`). |
-| Text, dimensions, groups, images, 3D models | ❌ | Silently skipped (no electrical meaning for Stage 1). |
+| Dimensions, text boxes, tables, images, targets, barcodes | ❌ | Not read. A `not_shown` note counts them ("2 dimensions stay in the file but aren't shown"), and they stay in the file through every edit. |
+| Groups, texts inside footprints other than reference and value, 3D models | ❌ | Not read (no electrical meaning); kept in the file. A group forgets an object that is deleted. |
 | Bezier curves (`gr_curve`, `fp_curve`) | ❌ | Skipped with `unsupported_curve` warning. |
 | Unknown top-level objects | ❌ | Skipped with `unsupported_object` warning. |
 
@@ -213,7 +215,7 @@ KiCad's own DRC reported 54 false violations without the project file and none w
 
 ## Warning codes
 
-`via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `unsupported_curve`, `unsupported_object`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`.
+`via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `invalid_text`, `unsupported_curve`, `unsupported_object`, `not_shown`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`.
 
 ## Errors
 

@@ -66,8 +66,13 @@ def test_counts_match_independent_text_scan(fx):
     assert design.stats.net_count == regex_count(head, r"^\s*\(net [1-9]\d* ")
     assert design.outline.closed
     # Only informational notes are allowed: KiCad 5 boards omit default via drills, which VIA
-    # resolves from the net class (via_default_drill); anything else would be a parser gap.
-    assert [w for w in design.warnings if w.code != "via_default_drill"] == []
+    # resolves from the net class (via_default_drill), and VIA says what it doesn't show. Anything
+    # else would be a parser gap.
+    dimensions = regex_count(text, r"^\s*\(dimension[\s(]")
+    assert dimensions == (2 if fx["project"] == "video" else 0)
+    assert [w.message for w in design.warnings if w.code != "via_default_drill"] == (
+        [f"{dimensions} dimensions stay in the file but aren't shown"] if dimensions else []
+    )
     if fx["kicad_tag"].startswith("5."):
         assert "via_default_drill" in {w.code for w in design.warnings}
 

@@ -21,7 +21,7 @@ export const OBJECTIVES: { id: Objective; label: string; hint: string }[] = [
   { id: "routing", label: "Routing length", hint: "Shorter routed copper" },
   { id: "thermal", label: "Current capacity", hint: "Widen tracks for the currents you entered" },
   { id: "cost", label: "Relative cost", hint: "Illustrative index from area, layers and class" },
-  { id: "layers", label: "Layer count", hint: "Propose fewer copper layers (manual)" },
+  { id: "layers", label: "Layer count", hint: "Take away copper layers that are empty" },
 ];
 
 type Tone = "success" | "danger" | "warning" | "neutral";

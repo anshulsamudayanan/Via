@@ -194,12 +194,11 @@ def save(
 
 def summary(changes: list[Change]) -> str:
     """What the history calls a save, e.g. "Studio: 3 parts edited, 1 part added, 2 tracks removed"."""
-    words = {
-        ChangeKind.EDIT_COMPONENT: ("part", "edited"), ChangeKind.ADD_COMPONENT: ("part", "added"),
-        ChangeKind.REMOVE_COMPONENT: ("part", "removed"), ChangeKind.EDIT_TRACK: ("track", "edited"),
-        ChangeKind.ADD_TRACK: ("track", "added"), ChangeKind.REMOVE_TRACK: ("track", "removed"),
-        ChangeKind.EDIT_VIA: ("via", "edited"), ChangeKind.ADD_VIA: ("via", "added"),
-        ChangeKind.REMOVE_VIA: ("via", "removed"),
-    }  # fmt: skip
-    counts = Counter(words.get(ch.kind, ("object", "changed")) for ch in changes)
-    return "Studio: " + ", ".join(f"{n} {noun}{'' if n == 1 else 's'} {verb}" for (noun, verb), n in counts.items())
+    verbs = {"edit": "edited", "add": "added", "remove": "removed"}
+    nouns = {"component": "part", "graphic": "drawing"}
+    count = next((ch for ch in changes if ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT), None)
+    made = Counter(tuple(ch.kind.value.split("_", 1)) for ch in changes if ch is not count)
+    parts = [f"{n} {nouns.get(noun, noun)}{'' if n == 1 else 's'} {verbs[verb]}" for (verb, noun), n in made.items()]
+    if count is not None:
+        parts.append(f"{count.after['count']} copper layers instead of {count.before['count']}")
+    return "Studio: " + ", ".join(parts)

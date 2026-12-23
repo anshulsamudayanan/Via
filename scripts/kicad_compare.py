@@ -12,8 +12,12 @@ Needs Docker and a KiCad 9 image::
 
 Without boards it uses the committed fixture and the real boards, when those have been fetched.
 
-``--open`` checks something simpler that works with any KiCad since 5.1: that it opens VIA's files and
-reads the same parts, pads, tracks, vias and nets as VIA does. Use the version that wrote the board, or a newer one.
+Two more passes add zones, keep-out areas, drawings and texts of every kind and then change all there are,
+together with the board's copper layers. Here KiCad says what it reads in VIA's files, and that must be what
+VIA reads in them, which ``export_changes`` has compared with what was asked for.
+
+``--open`` does that for all passes, and works with any KiCad since 5.1. Use the version that wrote the board,
+or a newer one.
 """
 
 from __future__ import annotations
@@ -30,10 +34,13 @@ from itertools import repeat
 from pathlib import Path
 from typing import Any
 
-from via_opt.changes import takes_net
+from via_opt.changes import Change, resolve, takes_net
+from via_opt.export import export_changes
 
+from via_pcb import geometry as geo
+from via_pcb.drawing_edit import V7_TEXT_LOCK, V8_NETS
 from via_pcb.footprint_edit import V6, V8_DNP, V8_FIELDS
-from via_pcb.models import Component, LayerKind, PCBDesign, Point, Side
+from via_pcb.models import Component, Graphic, LayerKind, PCBDesign, Point, Side, Zone
 from via_pcb.patch import parse_with_spans, patch_board
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -185,10 +192,146 @@ def track_pass(design: PCBDesign) -> tuple[list[dict[str, Any]], list[dict[str, 
     return changes, ops
 
 
+# --------------------------------------------------------- zones, drawings, texts, layers
+
+
+def new_objects(design: PCBDesign, version: int) -> list[dict[str, Any]]:
+    """Zones, keep-out areas, drawings and texts of every kind, in every setting this KiCad version has."""
+    out: list[dict[str, Any]] = []
+    nets = [n.name for n in design.nets if n.name]
+    copper = [la.name for la in design.layers if la.kind == LayerKind.COPPER]
+    v6, later = version >= V6, version >= V8_NETS
+
+    def add(noun: str, state: dict[str, Any]) -> None:
+        ident = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{noun} {len(out)}"))
+        out.append({"kind": f"add_{noun}", "target": {"kind": noun, "id": ident}, "after": state})
+
+    def box(i: int, size: float = 6.0) -> list[list[float]]:
+        x, y = 10.0 * (i % 20) - 0.123456, -80.0 - 10.0 * (i // 20)
+        return [[x, y], [x + size, y], [x + size, y + size - 1], [x + size / 2, y + size], [x, y + size - 1]]
+
+    settings: list[dict[str, Any]] = [
+        {}, {"clearance": 0.2, "min_thickness": 0.3}, {"pad_connection": "solid"}, {"pad_connection": "none"},
+        {"pad_connection": "thru_hole_only", "thermal_gap": 0.45, "thermal_bridge": 0.61},
+        {"smoothing": "chamfer", "smoothing_radius": 0.4}, {"smoothing": "fillet", "smoothing_radius": 0.7},
+        {"priority": 7}, {"net": ""},
+        {"holes": [[[x + dx, y + dy] for dx, dy in ((1, 1), (3, 1), (3, 2.5))] for x, y in [box(9)[0]]]},
+    ]  # fmt: skip
+    if v6:
+        settings += [{"islands": "never"}, {"islands": "below_area", "island_area": 12.5}, {"locked": True},
+                     {"name": 'Pour "1"', "layers": copper}]  # fmt: skip
+    for i, s in enumerate(settings):
+        net = {"net": nets[i % len(nets)]}
+        add("zone", {"outline": box(i), "layers": [copper[i % len(copper)]], "min_thickness": 0.25, **net, **s})
+    rules = ("tracks", "vias", "copper_pour", *(("pads", "footprints") if v6 else ()))
+    for i, no in enumerate(rules):
+        allowed = {k: k != no for k in ("tracks", "vias", "pads", "copper_pour", "footprints")}
+        add("zone", {"outline": box(20 + i), "layers": [copper[-1]] if i % 2 else copper, "keepout": allowed})
+    shapes: list[dict[str, Any]] = [
+        {"shape": "line", "points": [[0, -60], [5, -57.5]]}, {"shape": "circle", "points": [[12, -60], [12, -58.75]]},
+        {"shape": "arc", "points": [[20, -60], [21, -61], [22, -60]]},
+        {"shape": "arc", "points": [[30, -60], [31.9, -59.1], [30.5, -58.2]]},
+        {"shape": "polygon", "points": box(3, 4.0), "filled": True},
+        *([{"shape": "rect", "points": [[40, -60], [45, -56]]}, {"shape": "polygon", "points": box(4, 4.0)},
+           {"shape": "rect", "points": [[50, -60], [55, -56]], "filled": True, "width": 0.0},
+           {"shape": "circle", "points": [[60, -60], [61, -60]], "filled": True, "locked": True}] if v6 else []),
+    ]  # fmt: skip
+    there = [la.name for la in design.layers]
+    for i, s in enumerate(shapes):
+        for layer in (n for n in ("F.SilkS", "Dwgs.User", copper[0], "Edge.Cuts") if n in there):
+            net = {"net": nets[i % len(nets)]} if layer == copper[0] and later else {}
+            state = {"width": 0.15, "layer": layer, **s, **net}
+            if layer == "Edge.Cuts" and not v6:
+                state.pop("filled", None)  # KiCad 5 doesn't fill the outline
+            add("graphic", state)
+    silk = ("F.SilkS", "B.SilkS", copper[0]) if "B.SilkS" in there else (copper[0],) * 3
+    for i in range(9):
+        align, valign = ("left", "center", "right")[i % 3], ("top", "center", "bottom")[i // 3]
+        add("text", {"text": f"Text {i}\nline 2" if i == 4 else f'Text "{i}"', "x": 10.0 * i, "y": -50.0,
+                     "layer": silk[i % 3], "width": 1.2, "height": 1.5, "thickness": 0.18,
+                     "align": align, "valign": valign, "mirrored": i % 3 == 1, "bold": i % 2 == 0, "italic": i > 5,
+                     "rotation": 45.0 * i, "locked": version >= V7_TEXT_LOCK and i % 4 == 0})  # fmt: skip
+    return out
+
+
+def changed_objects(design: PCBDesign, version: int) -> list[dict[str, Any]]:
+    """Every zone, drawing and text of the board gets one change, a different one each, or is removed."""
+    out: list[dict[str, Any]] = []
+    nets = [n.name for n in design.nets if n.name]
+    copper = [la.name for la in design.layers if la.kind == LayerKind.COPPER]
+    v6, v7, later = version >= V6, version >= V7_TEXT_LOCK, version >= V8_NETS
+    there = [la.name for la in design.layers]
+    silk, other = (n if n in there else copper[0] for n in ("B.SilkS", "Cmts.User"))
+
+    def edit(noun: str, o: Any, choices: list[dict[str, Any] | None], i: int) -> None:
+        after = next(c for c in choices[i % len(choices) :] + choices if c is not None)
+        kind = "edit" if after else "remove"
+        out.append({"kind": f"{kind}_{noun}", "target": {"kind": noun, "id": o.id}, "after": after})
+
+    def moved(points: list[Point], dx: float, dy: float) -> list[list[float]]:
+        return [[round(p.x + dx, 6), round(p.y + dy, 6)] for p in points]
+
+    for i, z in enumerate(design.zones):
+        shift = {"outline": moved(z.outline, 0.5, -0.25), "holes": [moved(h, 0.5, -0.25) for h in z.holes]}
+        shape = shift if z.arcs else {"outline": [[1.5, -100.25], [9, -100], [5, -92.5]], "holes": []}
+        if z.keepout:
+            allowed = {k: k != "vias" for k in ("tracks", "vias", "pads", "copper_pour", "footprints")}
+            edit("zone", z, [{"keepout": allowed}, shift, {"layers": [copper[0]]}, shape], i)
+            continue
+        spokes = {"pad_connection": "thermal", "thermal_gap": 0.4, "thermal_bridge": (z.min_thickness or 0) + 0.3}
+        edit("zone", z, [
+            shift, {"net": nets[(i * 7) % len(nets)]}, {"clearance": 0.35, "min_thickness": 0.111}, spokes,
+            {"pad_connection": "solid"}, {"pad_connection": "none"}, {"smoothing": "fillet", "smoothing_radius": 0.33},
+            {"smoothing": "none"}, {"priority": 3}, {"priority": 0}, {"islands": "never"} if v6 else None,
+            {"islands": "below_area", "island_area": 7.5} if v6 else None, {"islands": "always"} if v6 else None,
+            {"name": "New"} if v6 else None, {"name": ""} if v6 else None, {"locked": not z.locked} if v6 else None,
+            {"layers": copper} if v6 else {"layers": [copper[-1]]}, shape, {},
+        ], i * 5)  # fmt: skip
+    own = [g for g in design.outline.graphics if g.id]
+    for i, g in enumerate([*design.graphics, *own]):
+        closed, on_copper = g.kind not in {"line", "arc"}, g.layer in copper
+        edit("graphic", g, [
+            {"points": moved(g.points, 0.5, -0.25)}, {"width": 0.222},
+            {"layer": other, "net": ""} if v6 else None,
+            {"filled": not g.filled, "width": 0.1} if closed and v6 else None,
+            {"net": nets[i % len(nets)]} if on_copper and later else None, {"locked": not g.locked} if v6 else None,
+            {"layer": "Edge.Cuts", "net": ""} if v6 else None, {},
+        ], i)  # fmt: skip
+    for i, t in enumerate(design.texts):
+        edit("text", t, [
+            {"text": 'New "text" \\ 1\nand 2'}, {"x": t.position.x + 1}, {"rotation": 33.0}, {"rotation": 0.0},
+            {"layer": silk, "mirrored": True}, {"width": 2.0}, {"height": 0.8, "thickness": 0.1},
+            {"bold": not t.bold}, {"italic": not t.italic}, {"align": "left", "valign": "top"},
+            {"align": "center", "valign": "center", "mirrored": False}, {"locked": not t.locked} if v7 else None, {},
+        ], i)  # fmt: skip
+    count = {"count": len(copper) + 2}
+    out.append({"kind": "set_copper_layer_count", "target": {"kind": "stackup", "id": "stackup"}, "after": count})
+    for i, name in enumerate(copper):
+        kind = {"type": ("power", "mixed", "jumper", "signal")[i % 4]}
+        state = kind | ({"user_name": f"Layer {i}"} if v6 else {})
+        out.append({"kind": "edit_layer", "target": {"kind": "layer", "id": name}, "after": state})
+    return out
+
+
+def object_passes(data: bytes, version: int) -> tuple[list[bytes], int, list[str]]:
+    """(the files VIA wrote, how many changes, what it refused)."""
+    files, done, refused = [], 0, []
+    for make in (new_objects, changed_objects):
+        base = files[-1] if files else data
+        design = parse_with_spans(base).design
+        plan = make(design, version)
+        result = export_changes(base, None, resolve(design, [Change(**c, before={}, reason="test") for c in plan]))
+        refused += [f"    refused {plan[i]['kind']} {plan[i]['after']}: {why}" for i, why in result.refused]
+        files.append(result.data)
+        done += len(plan)
+    return files, done, refused
+
+
 def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, int]:
     """(report, edits compared, differences) for one board."""
     data = board.read_bytes()
-    text, root, design = parse_with_spans(data)
+    parsed = parse_with_spans(data)
+    design = parsed.design
     version = int(design.source.format_version or 0)
     # Before KiCad 8, fields other than these have no place on the board; KiCad makes one up.
     placed = {"Reference", "Value"}
@@ -202,16 +345,31 @@ def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, i
         work.chmod(0o777)
         (work / "original.kicad_pcb").write_bytes(data)
         for n, (changes, ops) in enumerate(passes):
-            result = patch_board(data, changes, design=design, parsed=(text, root))
+            result = patch_board(data, changes, parsed)
             failures += len(result.refused)
             lines += [f"    refused {changes[i]['kind']} {changes[i]['target']}: {why}" for i, why in result.refused]
             (work / f"{n}.kicad_pcb").write_bytes(result.data)
             if only_open:
-                expected.append(as_via_reads_it(result.data))
+                expected.append(result.data)
             else:
                 job.append({"board": "/w/original.kicad_pcb", "ops": ops})
             job.append({"board": f"/w/{n}.kicad_pcb", "brief": only_open})
+        files, done, refused = object_passes(data, version)
+        failures += len(refused)
+        lines += refused
+        for n, file in enumerate(files):
+            (work / f"objects{n}.kicad_pcb").write_bytes(file)
+            job.append({"board": f"/w/objects{n}.kicad_pcb", "brief": True})
         kicad5, out = run_kicad(image, work, job)
+    for n, (file, theirs) in enumerate(zip(files, out[-len(files) :], strict=True)):
+        problems = differences(settled(theirs), as_via_reads_it(file, kicad5))
+        failures += len(problems)
+        seen = ", ".join(f"{len(theirs[k])} {k}" for k in ("zones", "drawings", "texts", "layers"))
+        lines.append(f"{board.name} objects {n + 1} ({seen}): {len(problems)} differences")
+        lines += [f"    {p}" for p in problems[:12]]
+    out = out[: -len(files)]
+    if only_open:
+        expected, out = [as_via_reads_it(e, kicad5) for e in expected], [settled(o) for o in out]
     pairs = zip(expected, out, strict=True) if only_open else zip(out[::2], out[1::2], strict=True)
     for n, (theirs, ours) in enumerate(pairs):
         for f in () if only_open else (*theirs["footprints"], *ours["footprints"]):
@@ -229,12 +387,104 @@ def compare_board(board: Path, image: str, only_open: bool) -> tuple[str, int, i
         failures += len(problems)
         lines.append(f"{board.name} pass {n + 1}: {len(problems)} differences")
         lines += [f"    {p}" for p in problems[:12]]
-    return "\n".join(lines), sum(len(changes) for changes, _ in passes), failures
+    return "\n".join(lines), done + sum(len(changes) for changes, _ in passes), failures
 
 
-def as_via_reads_it(data: bytes) -> dict[str, Any]:
-    """VIA's own parse of a file it wrote, in the form ``kicad_dump.brief`` has for KiCad's."""
-    d = parse_with_spans(data)[2]
+def settled(kicad: dict[str, Any]) -> dict[str, Any]:
+    """Three points say which arc it is, but not where on it the second one lies, nor which end is the first.
+    Curves are left out: VIA doesn't read them (and says so)."""
+    kicad["drawings"] = [d for d in kicad["drawings"] if d["kind"] != "curve"]
+    for d in kicad["drawings"]:
+        if "arc5" in d:
+            cx, cy, x, y, angle = d.pop("arc5")
+            d["arc"] = [(x, y), *geo.arc_mid_from_center((x, y), (cx, cy), angle)]
+        if "arc" in d:
+            d["arc"] = an_arc(d["arc"])
+    kicad["drawings"].sort(key=in_order)
+    return kicad
+
+
+def in_order(drawing: dict[str, Any]) -> str:
+    """VIA keeps the outline apart from the other drawings."""
+    where = drawing.get("points") or drawing.get("rings") or drawing["arc"][:2]
+    return json.dumps([drawing["layer"], drawing["kind"], drawing["width"], where])
+
+
+def an_arc(points: list[Any]) -> list[Any]:
+    a, mid, b = geo.sample_arc(*(tuple(p) for p in points), 360)
+    return [*sorted([list(a), list(b)]), list(mid)]
+
+
+#: What KiCad's enumerations are called in VIA's model.
+JOINED = ["none", "thermal", "solid", "thru_hole_only"]
+SMOOTH = ["none", "chamfer", "fillet"]
+ISLANDS = ["always", "never", "below_area"]
+TYPES = ["signal", "power", "mixed", "jumper"]
+
+
+def zone_as_read(z: Zone, named: dict[str, str], kicad5: bool) -> dict[str, Any]:
+    layers = sorted(named.get(n, n) for n in z.layers)
+    out: dict[str, Any] = {
+        "net": z.net or "", "name": z.name or "", "layers": layers, "locked": str(z.locked),
+        "rings": "rounded" if z.arcs else [[nm(p) for p in ring] for ring in (z.outline, *z.holes)],
+    }  # fmt: skip
+    if z.keepout and z.keepout_rules is not None:
+        r = z.keepout_rules
+        no = [r.tracks, r.vias, r.copper_pour, *([] if kicad5 else [r.pads, r.footprints])]
+        return {**out, "forbids": str([x is False for x in no])}
+    islands = [named.get(f.layer, f.layer) for f in z.fills or []]
+    out["filled"] = {"": len(islands)} if kicad5 else {n: islands.count(n) for n in layers}
+    smooth, mode = SMOOTH.index(z.smoothing or "none"), ISLANDS.index(z.islands or "always")
+    out["settings"] = str([z.priority or 0, JOINED.index(z.pad_connection or "thermal"), smooth, mode])
+    relief = [0.5 if v is None else v for v in (z.thermal_gap, z.thermal_bridge)]  # KiCad's, when the file is silent
+    sizes = [z.clearance, z.min_thickness, *relief, z.smoothing_radius if smooth else 0]
+    return out | {"sizes": [*(round((v or 0) * 1e6) for v in sizes), (z.island_area or 0) * 1e6 if mode == 2 else 0]}
+
+
+def drawing_as_read(g: Graphic, named: dict[str, str], kicad5: bool) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "kind": g.kind, "layer": named.get(g.layer, g.layer), "locked": str(g.locked), "width": round(g.width * 1e6),
+        "net": g.net or "",
+    }  # fmt: skip
+    if not kicad5:
+        out["filled"] = str(g.filled)
+    points = [nm(p) for p in g.points]
+    if g.kind == "polygon":
+        return out | {"rings": "rounded" if g.arcs else [points]}
+    if g.kind == "arc":
+        return out | {"arc": an_arc(points)}
+    if g.kind == "circle":
+        return out | {"points": points[:1], "radius": math.dist(*points)}
+    return out | {"points": sorted(points)}
+
+
+def as_via_reads_it(data: bytes, kicad5: bool) -> dict[str, Any]:
+    """VIA's own parse of a file it wrote, in the form ``kicad_dump`` has for KiCad's."""
+    d = parse_with_spans(data).design
+    copper_layers = [la for la in d.layers if la.kind == LayerKind.COPPER]
+    # A KiCad 5 board can call its copper layers anything; these are KiCad's own names for them.
+    named = {
+        la.name: la.name if la.name.endswith(".Cu") else {Side.TOP: "F.Cu", Side.BOTTOM: "B.Cu"}.get(la.side)
+        or f"In{la.index}.Cu" for la in copper_layers
+    }  # fmt: skip
+    own = [g for g in d.outline.graphics if g.id]
+    objects = {
+        "zones": [zone_as_read(z, named, kicad5) for z in d.zones],
+        "drawings": sorted((drawing_as_read(g, named, kicad5) for g in [*d.graphics, *own]), key=in_order),
+        "texts": [
+            {
+                "text": t.text, "layer": named.get(t.layer, t.layer), "locked": str(t.locked), "at": nm(t.position),
+                "angle": t.rotation, "size": [round((v or 0) * 1e6) for v in (t.width, t.height, t.thickness)],
+                "style": str([t.bold, t.italic, t.mirrored, ("left", "center", "right").index(t.align) - 1,
+                              ("top", "center", "bottom").index(t.valign) - 1]),
+            }
+            for t in d.texts
+        ],
+        "layers": {
+            named[la.name]: [la.user_name or la.name, str(TYPES.index(la.source_type or "signal"))]
+            for la in copper_layers
+        },
+    }  # fmt: skip
     shown = {la.name: la.user_name or la.name for la in d.layers}
     copper = [
         ["track", *nm(t.start), *(nm(t.mid) if t.mid else []), *nm(t.end), round(t.width * 1e6), shown[t.layer]]
@@ -254,7 +504,7 @@ def as_via_reads_it(data: bytes) -> dict[str, Any]:
         }
         for c in d.components
     ]  # fmt: skip
-    return {"footprints": footprints, "tracks": lines}
+    return {"footprints": footprints, "tracks": lines, **objects}
 
 
 def run_kicad(image: str, work: Path, job: list[dict[str, Any]]) -> tuple[bool, list[Any]]:

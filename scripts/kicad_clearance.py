@@ -117,10 +117,11 @@ def main() -> None:
         designs: dict[str, PCBDesign] = {}
         for pro in projects:
             data = pro.with_suffix(".kicad_pcb").read_bytes()
-            text, root, designs[pro.stem] = parse_with_spans(data)
+            parsed = parse_with_spans(data)
+            designs[pro.stem] = parsed.design
             for name, recipe in VARIANTS.items():
                 changes = moved(designs[pro.stem], recipe)
-                result = patch_board(data, changes, design=designs[pro.stem], parsed=(text, root))
+                result = patch_board(data, changes, parsed)
                 assert not result.refused, result.refused[:3]
                 (work / f"{pro.stem}~{name}.kicad_pcb").write_bytes(result.data)
                 (work / f"{pro.stem}~{name}.kicad_pro").write_text(project(pro.read_text(), recipe))

@@ -1,6 +1,7 @@
 """Runs inside KiCad's own Python (see ``kicad_compare.py``): edit the footprints, tracks and vias of a board
-with KiCad's own functions, and write down where KiCad says everything ends up. Numbers are coordinates or
-angles and may differ by a rounding; everything that has to be exactly equal is written as text.
+with KiCad's own functions, and write down where KiCad says everything ends up, or what it reads in a file.
+Numbers are coordinates or angles and may differ by a rounding; everything that has to be exactly equal is
+written as text.
 
 Usage: ``python3 kicad_dump.py job.json out.json``. The job is a list of ``{"board": path, "ops": [...]}``.
 An operation names a footprint, track or via by index (``i``, ``track``, ``via``) and what to do with it; see
@@ -146,6 +147,104 @@ def tracks_of(b):
     return sorted(copper(b, t) for t in b.GetTracks())
 
 
+def call(o, *names):
+    """The first of these functions that this version of KiCad has: names change, meanings don't."""
+    return next(getattr(o, n) for n in names if hasattr(o, n))()
+
+
+#: Layer number -> its name in the file. What functions such as ``GetLayerName`` say depends on the version.
+LAYERS = {
+    getattr(pcbnew, name.replace(".", "_")): name
+    for name in [
+        "F.Cu", *(f"In{n}.Cu" for n in range(1, 31)), "B.Cu", "F.SilkS", "B.SilkS", "F.Mask", "B.Mask", "F.Paste",
+        "B.Paste", "F.Adhes", "B.Adhes", "F.CrtYd", "B.CrtYd", "F.Fab", "B.Fab", "Dwgs.User", "Cmts.User",
+        "Eco1.User", "Eco2.User", "Edge.Cuts", "Margin", *(f"User.{n}" for n in range(1, 10)),
+    ]
+    if hasattr(pcbnew, name.replace(".", "_"))
+}  # fmt: skip
+
+
+def layer_names(ls):
+    return sorted(LAYERS[i] for i in ls.Seq())
+
+
+def rings(ps):
+    """The corners of an outline and its cut-outs. KiCad samples rounded edges in its own way."""
+    chains = [ps.Outline(0), *(ps.Hole(0, h) for h in range(ps.HoleCount(0)))]
+    if any(c.ArcCount() for c in chains if hasattr(c, "ArcCount")):
+        return "rounded"
+    return [[mm(c.CPoint(k)) for k in range(c.PointCount())] for c in chains]
+
+
+def zone(z):
+    d = {
+        "net": z.GetNetname(), "name": z.GetZoneName() if hasattr(z, "GetZoneName") else "",
+        "layers": layer_names(z.GetLayerSet()), "locked": str(z.IsLocked()),
+        "rings": rings(z.Outline()),
+    }  # fmt: skip
+    if call(z, "GetIsRuleArea", "GetIsKeepout"):
+        no = [z.GetDoNotAllowTracks(), z.GetDoNotAllowVias(), z.GetDoNotAllowCopperPour()]
+        if hasattr(z, "GetDoNotAllowPads"):
+            no += [z.GetDoNotAllowPads(), z.GetDoNotAllowFootprints()]
+        return {**d, "forbids": str([bool(x) for x in no])}
+    d["filled"] = {
+        LAYERS[i]: z.GetFilledPolysList(i).OutlineCount() for i in z.GetLayerSet().Seq()
+    } if hasattr(z, "GetIsRuleArea") else {"": z.GetFilledPolysList().OutlineCount()}  # fmt: skip
+    smooth, islands = z.GetCornerSmoothingType(), z.GetIslandRemovalMode() if hasattr(z, "GetIslandRemovalMode") else 0
+    d["settings"] = str([call(z, "GetAssignedPriority", "GetPriority"), int(z.GetPadConnection()), smooth, islands])
+    d["sizes"] = [
+        call(z, "GetLocalClearance", "GetZoneClearance"), z.GetMinThickness(), z.GetThermalReliefGap(),
+        call(z, "GetThermalReliefSpokeWidth", "GetThermalReliefCopperBridge"),
+        z.GetCornerRadius() if smooth else 0, z.GetMinIslandArea() / 1e6 if islands == 2 else 0,
+    ]  # fmt: skip
+    return d
+
+
+def drawing(s):
+    """Lines and rectangles by their ends, circles by centre and radius, arcs by three points (KiCad 5: centre,
+    start and angle), polygons by their corners."""
+    kind = ["line", "rect", "arc", "circle", "polygon", "curve"][int(s.GetShape())]
+    d = {
+        "kind": kind, "layer": LAYERS[s.GetLayer()], "locked": str(s.IsLocked()), "width": s.GetWidth(),
+        "net": s.GetNetname() if hasattr(s, "GetNetname") else "",
+    }  # fmt: skip
+    if hasattr(s, "IsFilled"):
+        d["filled"] = str(s.IsFilled())
+    if kind == "polygon":
+        d["rings"] = rings(s.GetPolyShape())
+    elif kind == "arc" and not hasattr(s, "GetArcMid"):
+        d["arc5"] = [*mm(s.GetCenter()), *mm(s.GetArcStart()), s.GetAngle() / 10]
+    elif kind == "arc":
+        d["arc"] = [mm(s.GetStart()), mm(s.GetArcMid()), mm(s.GetEnd())]
+    elif kind == "circle":
+        d["points"], d["radius"] = [mm(s.GetCenter())], s.GetRadius()
+    else:
+        d["points"] = sorted([mm(s.GetStart()), mm(s.GetEnd())])
+    return d
+
+
+def board_text(t):
+    return {
+        "text": t.GetText(), "layer": LAYERS[t.GetLayer()], "locked": str(t.IsLocked()),
+        "at": mm(t.GetTextPos()), "angle": t.GetTextAngleDegrees(),
+        "size": [t.GetTextWidth(), t.GetTextHeight(), call(t, "GetTextThickness", "GetThickness")],
+        "style": str([bool(t.IsBold()), bool(t.IsItalic()), bool(t.IsMirrored()), int(t.GetHorizJustify()),
+                      int(t.GetVertJustify())]),
+    }  # fmt: skip
+
+
+def board_objects(b):
+    zones = b.Zones() if hasattr(b, "Zones") else [b.GetArea(i) for i in range(b.GetAreaCount())]
+    drawings = list(b.GetDrawings())
+    copper = [i for i in b.GetEnabledLayers().Seq() if pcbnew.IsCopperLayer(i)]
+    return {
+        "zones": [zone(z) for z in zones],
+        "drawings": [drawing(d) for d in drawings if d.GetClass() in {"PCB_SHAPE", "DRAWSEGMENT"}],
+        "texts": [board_text(t) for t in drawings if t.GetClass() in {"PCB_TEXT", "PTEXT"}],
+        "layers": {LAYERS[i]: [str(b.GetLayerName(i)), str(int(b.GetLayerType(i)))] for i in copper},
+    }  # fmt: skip
+
+
 def brief_footprints(b):
     fps = b.GetFootprints() if hasattr(b, "GetFootprints") else b.GetModules()
     return [
@@ -224,7 +323,7 @@ def main():
         b = as_saved(step["board"])
         if step.get("brief"):
             footprints = brief_footprints(pcbnew.LoadBoard(step["board"]))
-            out.append({"footprints": footprints, "tracks": tracks_of(b)})
+            out.append({"footprints": footprints, "tracks": tracks_of(b), **board_objects(b)})
             continue
         fps = list(b.GetFootprints())
         both = list(b.GetTracks())

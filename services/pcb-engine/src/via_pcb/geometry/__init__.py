@@ -124,6 +124,50 @@ def polygon_area(points: Sequence[Vec]) -> float:
     return abs(acc) / 2.0
 
 
+def inside(p: Vec, ring: Sequence[Vec]) -> bool:
+    """Whether a point lies in a closed ring, or on its edge."""
+    x, y = p
+    found = False
+    for (x1, y1), (x2, y2) in zip(ring, (*ring[1:], ring[0]), strict=True):
+        cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+        if abs(cross) <= 1e-9 * max(1.0, distance((x1, y1), (x2, y2))) and (
+            min(x1, x2) - 1e-9 <= x <= max(x1, x2) + 1e-9 and min(y1, y2) - 1e-9 <= y <= max(y1, y2) + 1e-9
+        ):
+            return True
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            found = not found
+    return found
+
+
+def _turn(a: Vec, b: Vec, c: Vec) -> float:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def crosses_itself(ring: Sequence[Vec]) -> bool:
+    """Whether two edges of a closed ring cross each other. Edges that only touch don't count: KiCad hangs a
+    cut-out on an outline by a slit, whose two sides lie on each other."""
+    n = len(ring)
+    edges = sorted(
+        (min(a[0], b[0]), max(a[0], b[0]), a, b) for a, b in ((ring[i], ring[(i + 1) % n]) for i in range(n)) if a != b
+    )
+    for i, (_, right, a, b) in enumerate(edges):
+        for left, _, c, d in edges[i + 1 :]:
+            if left >= right:
+                break
+            if _turn(a, b, c) * _turn(a, b, d) < -1e-18 and _turn(c, d, a) * _turn(c, d, b) < -1e-18:
+                return True
+    return False
+
+
+def shift(old: Sequence[Vec], new: Sequence[Vec]) -> Vec | None:
+    """How far ``new`` is ``old`` moved as a whole, or None when more than its place is different."""
+    if len(old) != len(new) or not old:
+        return None
+    dx, dy = new[0][0] - old[0][0], new[0][1] - old[0][1]
+    same = all(abs(b[0] - a[0] - dx) <= 1e-5 and abs(b[1] - a[1] - dy) <= 1e-5 for a, b in zip(old, new, strict=True))
+    return (dx, dy) if same else None
+
+
 def polyline_length(points: Sequence[Vec]) -> float:
     return sum(distance(points[i], points[i + 1]) for i in range(len(points) - 1))
 
@@ -236,11 +280,14 @@ __all__ = [
     "arc_mid_from_center",
     "assemble_outline",
     "circle_through",
+    "crosses_itself",
     "distance",
+    "inside",
     "polygon_area",
     "polyline_length",
     "rotate",
     "sample_arc",
     "sample_circle",
+    "shift",
     "to_board",
 ]

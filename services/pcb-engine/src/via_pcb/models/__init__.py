@@ -12,11 +12,12 @@ Conventions
   consumers can flip if needed.
 * All positions are *absolute* (footprint-local coordinates are resolved by the
   adapter).
-* Object identity (schema 1.1+): components, pads, tracks, vias and zones carry
-  ``uuid`` (exactly as in the source, ``None`` when the source has none) and ``id``
-  (a stable reference within the design: the source UUID when present, otherwise
-  derived deterministically from the object's content, so re-parsing the same file
-  gives the same ids). Designs stored with schema 1.0 have ``id = None``.
+* Object identity (schema 1.1+): components, pads, tracks, vias and zones, and the
+  board's own drawings and texts (1.3+), carry ``uuid`` (exactly as in the source,
+  ``None`` when the source has none) and ``id`` (a stable reference within the
+  design: the source UUID when present, otherwise derived deterministically from the
+  object's content, so re-parsing the same file gives the same ids). Designs stored
+  with an older schema have ``id = None``.
 * ``SCHEMA_VERSION`` follows semver: bump the minor version for additive changes
   and the major version for breaking ones. Persisted designs carry the version
   they were produced with.
@@ -28,7 +29,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-SCHEMA_VERSION = "1.2.0"
+SCHEMA_VERSION = "1.3.0"
 ENGINE_VERSION = "0.2.0"
 
 
@@ -138,6 +139,31 @@ class Graphic(_Model):
     )
     filled: bool = False
     net: str | None = Field(default=None, description="A drawing on copper can carry a net (KiCad 8+; schema 1.2+)")
+    id: str | None = Field(default=None, description="Stable reference, for drawings of the board itself (schema 1.3+)")
+    uuid: str | None = None
+    locked: bool = False
+    arcs: bool = Field(default=False, description="A polygon with rounded edges, given here as short lines (1.3+)")
+
+
+class Text(_Model):
+    """A text of the board itself (schema 1.3+). Texts of footprints aren't recorded."""
+
+    text: str = Field(description="As written in the source: variables such as ${TITLE} aren't filled in")
+    layer: str
+    position: Point
+    rotation: float = 0.0
+    width: float = Field(description="Of one character")
+    height: float
+    thickness: float | None = Field(default=None, description="Of the pen; None when the source leaves it to the tool")
+    bold: bool = False
+    italic: bool = False
+    align: str = Field(default="center", description="left | center | right: which part of the text is at its position")
+    valign: str = Field(default="center", description="top | center | bottom")
+    mirrored: bool = False
+    font: str | None = Field(default=None, description="Name of an outline font; None for the tool's own stroke font")
+    id: str | None = None
+    uuid: str | None = None
+    locked: bool = False
 
 
 class Component(_Model):
@@ -241,6 +267,21 @@ class Zone(_Model):
     priority: int | None = None
     clearance: float | None = Field(default=None, description="Zone-to-other-copper clearance")
     min_thickness: float | None = None
+    holes: list[list[Point]] = Field(default_factory=list, description="Cut-outs of the outline (schema 1.3+)")
+    arcs: bool = Field(default=False, description="Its outline has rounded edges, given here as short lines (1.3+)")
+    locked: bool = False
+    pad_connection: str | None = Field(
+        default=None, description="thermal | solid | none | thru_hole_only: how pads of its net are joined (1.3+)"
+    )
+    thermal_gap: float | None = None
+    thermal_bridge: float | None = Field(default=None, description="Width of the spokes of a thermal relief")
+    islands: str | None = Field(
+        default=None, description="always | never | below_area: which unconnected islands the fill leaves out (1.3+)"
+    )
+    island_area: float | None = Field(default=None, description="For below_area: the smallest island kept, in mm²")
+    smoothing: str | None = Field(default=None, description="none | chamfer | fillet: how its corners are cut (1.3+)")
+    smoothing_radius: float | None = None
+    hatched: bool = Field(default=False, description="Filled with a grid instead of solid copper (1.3+)")
     fills: list[ZoneFill] | None = Field(
         default=None, description="The zone's copper; empty when it isn't filled, None when not recorded (schema < 1.2)"
     )
@@ -413,6 +454,7 @@ class PCBDesign(_Model):
     vias: list[Via]
     zones: list[Zone]
     graphics: list[Graphic] = Field(description="Board-level drawings, excluding the outline")
+    texts: list[Text] = Field(default_factory=list, description="Board-level texts (schema 1.3+)")
     outline: BoardOutline
     constraints: DesignConstraints = Field(default_factory=DesignConstraints)
     stackup: Stackup | None = None
@@ -450,6 +492,7 @@ __all__ = [
     "SourceInfo",
     "Stackup",
     "StackupLayer",
+    "Text",
     "Track",
     "Via",
     "Zone",

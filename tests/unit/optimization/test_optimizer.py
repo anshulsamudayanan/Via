@@ -20,6 +20,7 @@ from via_opt import (
 
 from tests.engineering.synthetic import Board
 from via_pcb import parse_pcb
+from via_pcb.models import Zone
 
 
 def design(board: Board):
@@ -138,16 +139,25 @@ def test_placement_moves_respect_fixed_parts_and_need_rerouting():
     assert "placement_ratsnest" not in by_key(none)
 
 
-def test_layer_reduction_is_a_manual_proposal():
+def test_layer_reduction_is_proposed_only_when_the_layers_are_empty():
     b = (
         Board(copper=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))
         .footprint("R1", 5, 5, [{"net": "A"}])
         .footprint("R2", 15, 5, [{"net": "A"}])
     )
     b.track((5, 5), (15, 5), 0.25, "A").track((5, 6), (15, 6), 0.25, "A", layer="B.Cu")
-    c = by_key(optimize(design(b), [Objective.LAYERS]))["layer_reduction"]
-    assert c.changes[0].after == {"count": 2} and c.validation.status == ValidationStatus.MANUAL
-    assert c.status == CandidateStatus.PROPOSED and not c.changes[0].exportable
+    d = design(b)
+    c = by_key(optimize(d, [Objective.LAYERS]))["layer_reduction"]
+    assert [(x.before, x.after) for x in c.changes] == [({"count": 4}, {"count": 2})] and c.changes[0].exportable
+    assert (c.metrics_before["copper_layer_count"], c.metrics_after["copper_layer_count"]) == (4, 2)
+    # VIA's checks find nothing against it, but they don't look at a stackup: a person has to.
+    assert c.validation.status == ValidationStatus.MANUAL and c.status == CandidateStatus.PROPOSED
+    assert any("Check the new stackup yourself" in w for w in c.warnings)
+    # A keep-out area on an inner layer isn't routing, but the layer isn't empty either.
+    d.zones.append(Zone(layers=["In1.Cu"], outline=[], area=0, keepout=True, id="k"))
+    result = optimize(d, [Objective.LAYERS])
+    assert "layer_reduction" not in by_key(result)
+    assert any("In1.Cu, In2.Cu carry no routing" in n and "1 zone" in n for n in result.notes)
 
 
 def test_pareto():

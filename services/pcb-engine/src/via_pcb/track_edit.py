@@ -13,17 +13,17 @@ import re
 from typing import Any
 
 from via_pcb.footprint_edit import V6, V8_BOOLS, BoardContext, Edit, drop, fmt, line_start, quote, span
-from via_pcb.parser import SExpr, atom_spans
+from via_pcb.parser import SExpr, Symbol, atom_spans
 
 #: The bit of a KiCad 5 track's ``(status ...)`` that locks it (TRACK_LOCKED).
 V5_LOCKED = 0x40000
 
 
-def _layer(ctx: BoardContext, name: str) -> str:
+def layer_ref(ctx: BoardContext, name: str) -> str:
     return quote(name) if ctx.version >= V6 or re.search(r'[\s()"]', name) else name
 
 
-def _net(ctx: BoardContext, name: str) -> str:
+def net_ref(ctx: BoardContext, name: str) -> str:
     if not ctx.net_codes:  # nets are stored by name
         return quote(name)
     code = ctx.net_codes.get(name) if name else 0
@@ -38,16 +38,17 @@ def is_locked(node: SExpr) -> bool:
     if status is not None and re.fullmatch(r"[0-9A-Fa-f]+", status) and int(status, 16) & V5_LOCKED:
         return True
     child = node.child("locked")
-    return node.has_atom("locked") or (child is not None and child.atoms()[:1] in ([], ["yes"]))
+    bare = any(isinstance(a, Symbol) and a == "locked" for a in node)  # not a text that reads "locked"
+    return bare or (child is not None and child.atoms()[:1] in ([], ["yes"]))
 
 
-def _cut(text: str, node: SExpr) -> Edit:
+def cut(text: str, node: SExpr) -> Edit:
     """Remove a node together with the blank in front of it, or with its line."""
     s, e, _ = drop(text, node)
     return (s - 1 if text[s - 1] == " " else s, e, "")
 
 
-def _lock(ctx: BoardContext, node: SExpr, on: bool) -> list[Edit]:
+def lock_edits(ctx: BoardContext, node: SExpr, on: bool) -> list[Edit]:
     if on == is_locked(node):
         return []
     text = ctx.text
@@ -55,11 +56,11 @@ def _lock(ctx: BoardContext, node: SExpr, on: bool) -> list[Edit]:
     if ctx.version < V6:
         bits = int(status.atoms()[0], 16) ^ V5_LOCKED if status is not None else V5_LOCKED
         if status is not None:
-            return [(*span(status), f"(status {bits:X})")] if bits else [_cut(text, status)]
+            return [(*span(status), f"(status {bits:X})")] if bits else [cut(text, status)]
         end = span(node)[1] - 1
         return [(end, end, f" (status {bits:X})")]
     if not on:
-        out = [_cut(text, child)] if child is not None else []
+        out = [cut(text, child)] if child is not None else []
         bare = [sp for sp in atom_spans(text, node)[1:] if text[sp[0] : sp[1]] == "locked"]
         return out + [(s - 1, e, "") for s, e in bare]
     if child is not None:
@@ -94,7 +95,7 @@ def copper_edits(ctx: BoardContext, node: SExpr, want: dict[str, Any]) -> list[E
     if "layer" in want:
         if node.child("layer") is None:
             raise LookupError("its solder mask is open, so VIA can't move it to another layer")
-        put("layer", _layer(ctx, want["layer"]))
+        put("layer", layer_ref(ctx, want["layer"]))
     if "x" in want or "y" in want:
         x, y = (node.child("at") or node).atoms()[:2]
         put("at", f"{fmt(want.get('x', x))} {fmt(want.get('y', y))}")
@@ -112,33 +113,32 @@ def copper_edits(ctx: BoardContext, node: SExpr, want: dict[str, Any]) -> list[E
             end = span(size)[1]
             edits.append((end, end, f" (drill {fmt(want['drill'])})"))
     if "net" in want:
-        put("net", _net(ctx, want["net"]))
+        put("net", net_ref(ctx, want["net"]))
     if "locked" in want:
-        edits += _lock(ctx, node, bool(want["locked"]))
+        edits += lock_edits(ctx, node, bool(want["locked"]))
     return edits
 
 
-def _new(ctx: BoardContext, name: str, parts: list[str], want: dict[str, Any], ident: str) -> str:
-    """One node in the style of the board's KiCad version."""
-    parts.append(f"(net {_net(ctx, want.get('net', ''))})")
-    locked = bool(want.get("locked"))
+def new_node(ctx: BoardContext, name: str, parts: list[str], ident: str, *, locked: bool, text: str = "") -> str:
+    """An object of its own in the style of the board's KiCad version. ``text`` is what a text says."""
+    text = f" {text}" if text else ""
     if ctx.version >= V8_BOOLS:
-        if locked:
-            parts.append("(locked yes)")
-        return "\n\t\t".join([f"({name}", *parts, f'(uuid "{ident}")']) + "\n\t)"
+        lock = ["(locked yes)"] if locked else []
+        return "\n\t\t".join([f"({name}{text}", *parts, *lock, f'(uuid "{ident}")']) + "\n\t)"
     if ctx.version >= V6:
-        return " ".join([f"({name} locked" if locked else f"({name}", *parts, f"(tstamp {ident})"]) + ")"
-    parts.append(f"(tstamp {ident.replace('-', '')[:8].upper()})")
-    return " ".join([f"({name}", *parts, *([f"(status {V5_LOCKED:X})"] if locked else [])]) + ")"
+        return " ".join([f"({name}{' locked' if locked else ''}{text}", *parts, f"(tstamp {ident})"]) + ")"
+    parts = [*parts, f"(tstamp {ident.replace('-', '')[:8].upper()})", *([f"(status {V5_LOCKED:X})"] if locked else [])]
+    return " ".join([f"({name}{text}", *parts]) + ")"
 
 
 def new_track(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
     start, end = want["start"], want["end"]
     parts = [
         f"(start {fmt(start['x'])} {fmt(start['y'])})", f"(end {fmt(end['x'])} {fmt(end['y'])})",
-        f"(width {fmt(want['width'])})", f"(layer {_layer(ctx, want['layer'])})",
+        f"(width {fmt(want['width'])})", f"(layer {layer_ref(ctx, want['layer'])})",
+        f"(net {net_ref(ctx, want.get('net', ''))})",
     ]  # fmt: skip
-    return _new(ctx, "segment", parts, want, ident)
+    return new_node(ctx, "segment", parts, ident, locked=bool(want.get("locked")))
 
 
 def new_via(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
@@ -147,6 +147,7 @@ def new_via(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
         raise LookupError("a via needs a board with two copper layers")
     parts = [
         f"(at {fmt(want['x'])} {fmt(want['y'])})", f"(size {fmt(want['diameter'])})", f"(drill {fmt(want['drill'])})",
-        f"(layers {_layer(ctx, copper[0])} {_layer(ctx, copper[-1])})",
+        f"(layers {layer_ref(ctx, copper[0])} {layer_ref(ctx, copper[-1])})",
+        f"(net {net_ref(ctx, want.get('net', ''))})",
     ]  # fmt: skip
-    return _new(ctx, "via", parts, want, ident)
+    return new_node(ctx, "via", parts, ident, locked=bool(want.get("locked")))

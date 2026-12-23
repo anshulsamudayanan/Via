@@ -136,7 +136,9 @@ MODULES: list[ModuleSpec] = [
         "partial",
         cannot_evaluate=CANNOT_EVALUATE,
         preserves=[],
-        limitations=["A proposal only: the stackup change and any re-routing are made in KiCad."],
+        limitations=[
+            "Only the last inner layers can go, and only when nothing is on them. The new stackup is for you to check."
+        ],
     ),
     _m(
         "area_analysis",

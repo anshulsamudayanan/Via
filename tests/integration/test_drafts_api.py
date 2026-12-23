@@ -116,7 +116,8 @@ def test_edits_that_could_not_be_written_are_refused_at_once(setup, monkeypatch)
         edit(r1, colour="red"),
         edit(r1, reference="  "),
         {**edit(r1, x=1), "before": {"x": 0}},  # what was there before is read from the board, never sent
-        {"kind": "set_copper_layer_count", "target": {"kind": "stackup", "id": "stackup"}, "after": {"count": 2}},
+        {"kind": "set_copper_layer_count", "target": {"kind": "stackup", "id": "stackup"}, "after": {"count": 3}},
+        {"kind": "add_zone", "target": {"kind": "zone", "id": str(uuid.uuid4())}, "after": {"layers": ["F.Cu"]}},
         {"kind": "add_component", "target": {"kind": "component", "id": "not-a-uuid"}, "after": {}},
         edit(r1, value="10k\u2028ohm"),
         edit({**r1, "reference": "R\x001"}, x=1),  # NUL can't be stored
@@ -182,8 +183,9 @@ def test_saving_makes_the_next_revision_and_clears_the_draft(client, setup, db):
         assert (resp.status_code, resp.json()["error"]["code"]) == (409, "base_not_current")
 
 
-def copper(kind: str, tid: str, **after) -> dict:
-    return {"kind": kind, "target": {"kind": kind.split("_")[1], "id": tid}, "after": after}
+def thing(kind: str, ident: str, **after) -> dict:
+    target = "stackup" if ident == "stackup" else kind.split("_")[1]
+    return {"kind": kind, "target": {"kind": target, "id": ident}, "after": after}
 
 
 def test_routing_is_saved_into_the_board_file(client, setup):
@@ -195,18 +197,18 @@ def test_routing_is_saved_into_the_board_file(client, setup):
         ("add_track", {"start": corner, "end": moved, "width": 0.3}), ("edit_track", {"width": 0}),
         ("add_via", {**corner, "diameter": 0.6}), ("edit_via", {"net": None}), ("remove_via", {"x": 1}),
     ):  # fmt: skip
-        assert studio.send(0, ("x", [copper(kind, via, **bad)])).status_code == 422, kind
+        assert studio.send(0, ("x", [thing(kind, via, **bad)])).status_code == 422, kind
     studio.send(
         0,
         ("Route A", [
-            copper("add_track", down, start={"x": 5, "y": 5}, end=corner, width=0.3, layer="F.Cu", net="A"),
-            copper("add_via", via, **corner, diameter=0.6, drill=0.3, net="A"),
-            copper("add_track", across, start=corner, end={"x": 15, "y": 12}, width=0.3, layer="B.Cu", net="A"),
+            thing("add_track", down, start={"x": 5, "y": 5}, end=corner, width=0.3, layer="F.Cu", net="A"),
+            thing("add_via", via, **corner, diameter=0.6, drill=0.3, net="A"),
+            thing("add_track", across, start=corner, end={"x": 15, "y": 12}, width=0.3, layer="B.Cu", net="A"),
         ]),
-        ("Delete a track", [copper("remove_track", old["id"])]),
-        ("Widen", [copper("edit_track", across, width=0.5)]),
-        ("Move a via", [copper("edit_via", via, **moved), copper("edit_track", down, end=moved),
-                        copper("edit_track", across, start=moved)]),
+        ("Delete a track", [thing("remove_track", old["id"])]),
+        ("Widen", [thing("edit_track", across, width=0.5)]),
+        ("Move a via", [thing("edit_via", via, **moved), thing("edit_track", down, end=moved),
+                        thing("edit_track", across, start=moved)]),
     )  # fmt: skip
     resp = studio.save()
     assert resp.status_code == 202, resp.text
@@ -223,18 +225,58 @@ def test_routing_is_saved_into_the_board_file(client, setup):
     # What the board can't hold is refused with a reason when saving, and the edits are kept.
     studio.revision_id, studio.version = cs["result_revision_id"], None
     for change, reason in (
-        (copper("edit_track", across, layer="In1.Cu"), "The board has no copper layer called In1.Cu."),
-        (copper("edit_via", via, drill=0.6), "A via's drill has to be smaller than the via."),
-        (copper("edit_track", across, start={"x": 15, "y": 12}), "A track can't start and end at the same point."),
-        (copper("remove_track", old["id"]), f"Track {old['id']} isn't in this revision."),
+        (thing("edit_track", across, layer="In1.Cu"), "The board has no copper layer called In1.Cu."),
+        (thing("edit_via", via, drill=0.6), "A via's drill has to be smaller than the via."),
+        (thing("edit_track", across, start={"x": 15, "y": 12}), "A track can't start and end at the same point."),
+        (thing("remove_track", old["id"]), f"Track {old['id']} isn't in this revision."),
     ):
         assert studio.send(0, ("x", [change])).status_code == 200
         error = studio.save().json()["error"]
         assert (error["code"], error["message"]) == ("invalid_change", reason)
     # However often it is saved, the file is named after the board and its own revision.
-    studio.send(0, ("Narrow", [copper("edit_track", across, width=0.4)]))
+    studio.send(0, ("Narrow", [thing("edit_track", across, width=0.4)]))
     file = client.get(f"/api/v1/change-sets/{studio.save().json()['id']}/download")
     assert 's-via-r3.kicad_pcb"' in file.headers["content-disposition"]
+
+
+def test_zones_drawings_texts_and_layers_are_saved_into_the_board_file(client, setup):
+    _, design, studio, _ = setup
+    zone, area, line, text = (str(uuid.uuid4()) for _ in range(4))
+    edge = client.get(f"/api/v1/pcb/{design['id']}/normalized").json()["outline"]["graphics"][0]
+    box = [[2, 2], [38, 2], [38, 28], [2, 28]]
+    rules = {"tracks": False, "vias": False, "pads": True, "copper_pour": False, "footprints": True}
+    studio.send(
+        0,
+        ("Add 2 layers", [thing("set_copper_layer_count", "stackup", count=4)]),
+        ("Draw a zone", [thing("add_zone", zone, outline=box, layers=["In1.Cu"], net="A", clearance=0.2)]),
+        ("Name In1.Cu", [thing("edit_layer", "In1.Cu", user_name="Ground", type="power")]),
+        ("Draw a keep-out", [thing("add_zone", area, outline=box[:3], layers=["F.Cu", "B.Cu"], keepout=rules)]),
+        ("Resize the board", [thing("edit_graphic", edge["id"], points=[[0, 0], [42, 30]])]),
+        ("Draw a line", [thing("add_graphic", line, shape="line", points=[[1, 1], [5, 1]], width=0.15, layer="F.SilkS")]),
+        ("Write", [thing("add_text", text, text="Rev A", x=3, y=3, layer="F.SilkS", width=1, height=1, thickness=0.15)]),
+        ("Write", [thing("edit_text", text, text="Rev B")]),
+    )  # fmt: skip
+    resp = studio.save()
+    assert resp.status_code == 202, resp.text
+    cs = client.get(f"/api/v1/change-sets/{resp.json()['id']}").json()
+    assert (cs["status"], cs["title"]) == (
+        "applied",
+        "Studio: 2 zones added, 1 layer edited, 1 drawing edited, 1 drawing added, 1 text added, "
+        "4 copper layers instead of 2",
+    )
+    made = KiCadAdapter().parse(client.get(f"/api/v1/change-sets/{cs['id']}/download").content, filename="x.kicad_pcb")
+    assert [(z.id, z.layers, z.net, z.keepout) for z in made.zones] == [
+        (zone, ["In1.Cu"], "A", False), (area, ["F.Cu", "B.Cu"], None, True),
+    ]  # fmt: skip
+    copper = [(la.name, la.user_name, la.source_type) for la in made.layers if la.kind == "copper"]
+    assert copper[1:3] == [("In1.Cu", "Ground", "power"), ("In2.Cu", None, "signal")]
+    assert (made.stats.board_width, made.graphics[-1].id, made.texts[-1].text) == (42.0, line, "Rev B")
+    # A layer with something on it stays, and the edits do too.
+    studio.revision_id, studio.version = cs["result_revision_id"], None
+    studio.send(0, ("Remove 2 layers", [thing("set_copper_layer_count", "stackup", count=2)]))
+    error = studio.save().json()["error"]
+    assert error["message"] == "In1.Cu and In2.Cu can't go while something is on it: 1 zone."
+    assert len(studio.get()["transactions"]) == 1
 
 
 def test_what_cannot_be_saved_says_why_and_keeps_the_draft(client, setup, db):

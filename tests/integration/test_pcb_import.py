@@ -51,7 +51,7 @@ def test_upload_parses_and_exposes_board_data(client, project, db, settings):
 
     rev = client.get(f"/api/v1/revisions/{revision['id']}").json()
     assert rev["status"] == "ready"
-    assert rev["parser_version"] == ENGINE_VERSION and rev["schema_version"] == SCHEMA_VERSION == "1.2.0"
+    assert rev["parser_version"] == ENGINE_VERSION and rev["schema_version"] == SCHEMA_VERSION == "1.3.0"
     assert rev["imported_at"] is not None
     assert rev["warnings"] == []
     assert rev["object_counts"]["component_count"] == 4

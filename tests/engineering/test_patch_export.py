@@ -112,7 +112,7 @@ def test_unknown_targets_and_unsupported_kinds_are_refused_not_guessed():
         REF,
         [
             {"kind": "move_component", "target": {"id": "component:nope"}, "after": {"x": 1, "y": 1}},
-            {"kind": "set_copper_layer_count", "target": {"id": "stackup"}, "after": {"count": 2}},
+            {"kind": "swap_layers", "target": {"id": "stackup"}, "after": {"count": 2}},
         ],
     )
     assert result.applied == [] and [i for i, _ in result.refused] == [0, 1] and result.data == REF

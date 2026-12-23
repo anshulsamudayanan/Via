@@ -44,7 +44,7 @@ Candidate states: `proposed` (manual), `awaiting_validation` (needs re-routing),
 | `power_track_widening` | thermal | Tracks of nets with user currents widen towards the IPC-2221 width (worst layer), within clearance and the edge limit | Full |
 | `placement_ratsnest` | placement, routing | A descent pass (each part tries moving towards what it connects to) followed by **seeded simulated annealing** on the ratsnest, with shifts and quarter-turn rotations. Hard constraints (outline margin, component gap, keep-outs, fixed parts) are rejected, never traded against cost. A part is moved *or* rotated in one candidate. Nets over 40 pads are ignored while searching (the reported ratsnest includes them). Fixed seed and iteration count: reproducible | `requires_rerouting` when moved parts carry routed nets |
 | `placement_compaction` | area, placement, cost | The placement above, then the outline fitted to the result. Offered only when that outline is smaller than the plain fit | `requires_rerouting` |
-| `layer_reduction` | layers, cost | When copper layers carry no routing (only through-hole pads and vias), proposes a smaller even layer count | `manual`: layer changes are made in KiCad |
+| `layer_reduction` | layers, cost | When copper layers carry no routing (only through-hole pads and vias), proposes a smaller even layer count. Only when the layers are empty: otherwise a note says what is on them | `manual`: VIA writes the change, but its checks say nothing about impedance or a manufacturer's stackups |
 
 ## Constraints (never relaxed silently)
 `fixed_components`; `keep_locked_fixed` (KiCad-locked parts; default true); `keep_connectors_fixed` (connectors and mounting holes; default true); `outline_fixed`; `edge_margin_mm`; `component_gap_mm`; `max_board_width_mm`/`max_board_height_mm`.
@@ -52,7 +52,7 @@ Candidate states: `proposed` (manual), `awaiting_validation` (needs re-routing),
 The manufacturing profile's clearance, copper-to-edge and size minimums apply too. Generators that can't meet a constraint don't propose the change, and validation re-checks every candidate.
 
 ## Changes
-`move_component`, `rotate_component`, `set_track_width`, `move_via`, `set_via_size` and `set_outline_rect` are exportable (Milestone 6). `set_copper_layer_count` is not.
+`move_component`, `rotate_component`, `set_track_width`, `move_via`, `set_via_size`, `set_outline_rect` and `set_copper_layer_count` are all written into the file ([CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#what-can-be-exported)).
 
 Each change records:
 - its target (stable id and source UUID);

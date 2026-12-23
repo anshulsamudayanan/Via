@@ -86,7 +86,8 @@ def main() -> None:
         names: dict[str, dict[str, str]] = {}
         for board in boards:
             data = board.read_bytes()
-            text, root, design = parse_with_spans(data)
+            parsed = parse_with_spans(data)
+            design = parsed.design
             names[board.stem] = {n.name.replace("{slash}", "/"): n.name for n in design.nets}
             for name, take in VARIANTS.items():
                 changes = [
@@ -94,7 +95,7 @@ def main() -> None:
                     for what, objects in taken(design, take).items()
                     for o in objects
                 ]
-                result = patch_board(data, changes, design=design, parsed=(text, root))
+                result = patch_board(data, changes, parsed)
                 assert not result.refused, result.refused[:3]
                 (work / f"{board.stem}~{name}.kicad_pcb").write_bytes(result.data)
 

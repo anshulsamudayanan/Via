@@ -50,8 +50,10 @@ The exported file is the original upload with only the changed objects' text edi
 
 ## What can be exported
 
-The patcher is `services/pcb-engine/src/via_pcb/patch.py`; footprints are handled by `footprint_edit.py` and
-tracks and vias by `track_edit.py` next to it. The values each kind accepts are declared in `via_opt.changes`.
+The patcher is `services/pcb-engine/src/via_pcb/patch.py`; next to it `footprint_edit.py` handles footprints,
+`track_edit.py` tracks and vias, `zone_edit.py` zones, `drawing_edit.py` drawings and texts, and `layer_edit.py` the
+layer table. The values each kind accepts are declared in `via_opt.states`; what a board can take is checked in
+`via_opt.changes` and `via_opt.board_objects`.
 
 | Change | Edit made in the file |
 |---|---|
@@ -66,7 +68,13 @@ tracks and vias by `track_edit.py` next to it. The values each kind accepts are 
 | `add_via` | A through via, behind the last track or via |
 | `set_track_width`, `set_track_ends`, `move_via`, `set_via_size` | One of these values alone (what VIA Optimize proposes, and older Studio drafts) |
 | `set_outline_rect` | All top-level Edge.Cuts graphics are replaced by a rectangle in the file's own style: a copy of its first `gr_rect`, or four copies of its first `gr_line` (layer, width, stroke kept, fresh UUIDs or KiCad 5 tstamps). Refused when the outline includes footprint edges |
-| `set_copper_layer_count` | **Not exportable**: needs re-routing in the EDA tool |
+| `edit_zone` | Any of: outline, cut-outs, net, layers, name, lock, priority, clearance, minimum width, pad connection, thermal gap and spokes, islands, corner smoothing; for a keep-out area its rules. See [Editing zones](#editing-zones) |
+| `add_zone` | A copper zone, or a keep-out area when it comes with rules, behind the last zone |
+| `edit_graphic`, `add_graphic` | A line, arc, circle, rectangle or polygon of the board: points, line width, layer, filled, net, lock. On Edge.Cuts it is a piece of the outline. See [Editing drawings and texts](#editing-drawings-and-texts) |
+| `edit_text`, `add_text` | A text of the board: text, place, rotation, layer, size, thickness, bold, italic, alignment, mirroring, lock |
+| `remove_zone`, `remove_graphic`, `remove_text` | The object's text goes, and its id from the groups that listed it |
+| `edit_layer` | The name shown for a layer, and the type of a copper layer (signal, power, mixed, jumper) |
+| `set_copper_layer_count` | Inner copper layers are added or taken away in front of the back layer. See [Changing the number of copper layers](#changing-the-number-of-copper-layers) |
 
 Targets are found by mapping VIA's stable ids to source nodes in file order, the same order the
 adapter assigns ids in. If the object counts don't line up with VIA's parse, the patch is refused.
@@ -108,6 +116,36 @@ The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](
 - Refused with a reason: moving the ends of an arc; another layer for a track whose solder mask is open; another
   size for a via that has one per layer (KiCad 9 pad stacks); a drill as large as its via; a track without length;
   layers and nets the board doesn't have. New vias go through the whole board: no blind, buried or micro vias.
+
+## Editing zones
+
+- VIA doesn't compute fills. A zone loses its filled copper when anything but its name or lock changes, because the
+  copper would come out differently.
+- An outline with rounded edges can be moved as a whole, not reshaped: VIA knows it only as short lines.
+- Settings at KiCad's default are left out of the file, as KiCad does. Hatch pattern, border style, teardrop and
+  placement settings stay as they are.
+- Refused with a reason: an outline that crosses itself or has no area, a cut-out outside the outline, spokes
+  narrower than the minimum width, a net for a keep-out area, and what the board's KiCad version can't store: names,
+  locks, island settings, several layers, and rules for pads and footprints need KiCad 6.
+
+## Editing drawings and texts
+
+- What VIA doesn't model stays: dash patterns, mask margins, knockout, line spacing.
+- KiCad 5 stores an arc as centre, start and angle, has no rectangles, and fills every polygon that isn't part of the
+  outline. VIA writes it that way and refuses what it can't store. Drawings can be locked since KiCad 6, texts since
+  KiCad 7, and a drawing can have a net since KiCad 8.
+- A drawing that moves from or to the outline goes behind all other drawings in the file.
+- The glyphs KiCad stores for a text in a TrueType font are dropped when the text changes. KiCad draws them again.
+
+## Changing the number of copper layers
+
+- Layers come in pairs, 2 to 32. New ones go in front of the back layer; the layers that are there keep their name and
+  place. Only the last inner layers can go, and only when nothing is on them: VIA looks at the design and searches the
+  file itself, so that objects it doesn't show are found too.
+- A stackup in the file follows with as little change as possible: new layers split the last dielectric into equal
+  parts, with 0.035 mm of copper each, and removed ones give their thickness back to it. The board stays as thick as
+  it is. Whether a manufacturer offers such a stackup is for the designer to check.
+- Refused: a last dielectric made of several sheets, or one too thin to split.
 
 ## Editing footprints
 

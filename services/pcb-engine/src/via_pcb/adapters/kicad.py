@@ -7,22 +7,25 @@ warning; anything that is not a ``kicad_pcb`` S-expression is rejected.
 What is extracted (and only this — see docs/ENGINEERING.md):
 layers, nets, footprints (reference, value, position, rotation, side,
 attributes, properties, pads, graphics), tracks (segments + arcs), vias,
-zones, board graphics, Edge.Cuts outline, board thickness, a few setup rules
-and legacy in-file net classes.
+zones, board graphics and texts, Edge.Cuts outline, board thickness, a few setup
+rules and legacy in-file net classes.
 
-Not extracted: text objects, dimensions, 3D models, groups, the ``.kicad_pro``
-design rules, bezier curves (reported as warnings).
+Not extracted: texts of footprints, 3D models, groups, the ``.kicad_pro`` design
+rules; dimensions, images, text boxes, tables and bezier curves (reported as
+warnings).
 """
 
 from __future__ import annotations
 
 import hashlib
 import re
-from collections import defaultdict
-from collections.abc import Iterable
+from collections import Counter, defaultdict
+from collections.abc import Callable, Iterable
+from typing import TypeVar
 
 from via_pcb import geometry as geo
 from via_pcb.adapters.base import PCBAdapter, UnsupportedFormatError
+from via_pcb.drawing_edit import v5_filled
 from via_pcb.models import (
     BoardOutline,
     BoundingBox,
@@ -44,15 +47,18 @@ from via_pcb.models import (
     SourceInfo,
     Stackup,
     StackupLayer,
+    Text,
     Track,
     Via,
     Zone,
     ZoneFill,
 )
 from via_pcb.outline import board_outline, bounding_box
-from via_pcb.parser import SExpr, SExprParseError, parse_sexpr
+from via_pcb.parser import SExpr, SExprParseError, Symbol, parse_sexpr
 from via_pcb.stats import design_stats
 from via_pcb.track_edit import is_locked
+
+_T = TypeVar("_T")
 
 MIN_TESTED_VERSION = 20171130  # KiCad 5.0
 MAX_TESTED_VERSION = 20250324  # KiCad 9.0
@@ -78,17 +84,11 @@ _IGNORED_TOP = {
     "setup",
     "net",
     "net_class",
-    "gr_text",
-    "gr_text_box",
-    "dimension",
     "group",
-    "target",
     "embedded_fonts",
     "embedded_files",
-    "image",
     "property",
     "generated",
-    "table",
     "footprint",
     "module",
     "segment",
@@ -102,6 +102,16 @@ _IGNORED_TOP = {
     "gr_poly",
     "gr_curve",
     "gr_bbox",
+    "gr_text",
+}
+
+#: Objects that stay in the file as they are but that the model doesn't hold, and what a designer calls them.
+_NOT_SHOWN = {
+    "dimension": "dimension",
+    "image": "image",
+    "gr_text_box": "text box",
+    "table": "table",
+    "target": "alignment target",
 }
 
 _NUM_RE = re.compile(r"^-?\d+$")
@@ -165,9 +175,12 @@ def _stroke_width(node: SExpr) -> float:
     return node.number("width", default=0.0) or 0.0
 
 
-def _is_filled(node: SExpr) -> bool:
-    fill = node.atom("fill")
-    return fill in {"solid", "yes", "true"}
+def _is_filled(node: SExpr, shape: str, layer: str, width: float) -> bool:
+    fill = node.child("fill")
+    if fill is not None:
+        return fill.atoms()[:1] in (["solid"], ["yes"], ["true"])
+    # KiCad 5 doesn't say, and later versions read a rectangle or circle without a line as a filled one.
+    return v5_filled(shape, layer) or (width == 0 and shape in {"rect", "circle"})
 
 
 class _Context:
@@ -261,8 +274,12 @@ class KiCadAdapter(PCBAdapter):
             raise UnsupportedFormatError(f"Malformed KiCad file: {exc}") from exc
         return self.from_tree(root, data, filename)
 
-    def from_tree(self, root: SExpr, data: bytes, filename: str | None = None) -> PCBDesign:
-        """Build the design from an already parsed tree of ``data`` (lets the patcher parse only once)."""
+    def from_tree(
+        self, root: SExpr, data: bytes, filename: str | None = None, nodes: dict[str, SExpr] | None = None
+    ) -> PCBDesign:
+        """Build the design from an already parsed tree of ``data`` (lets the patcher parse only once).
+
+        ``nodes`` is filled with every object's id and the node of the tree it was read from."""
         if root.name != "kicad_pcb":
             raise UnsupportedFormatError("Not a KiCad PCB file: top-level node is not 'kicad_pcb'")
 
@@ -271,20 +288,24 @@ class KiCadAdapter(PCBAdapter):
         ctx.layers = self._layers(root, ctx)
         nets = self._nets(root, ctx)
 
-        components = [self._component(n, ctx) for n in root.children() if n.name in {"footprint", "module"}]
-        tracks = self._tracks(root, ctx)
-        constraints = self._constraints(root)
-        vias = [self._via(n, ctx, constraints, root) for n in root.children("via")]
-        zones = [z for n in root.children("zone") if (z := self._zone(n, ctx)) is not None]
+        sources: list[SExpr] = []  # of the objects read, in the order in which they get their ids
 
-        board_graphics: list[Graphic] = []
-        for node in root.children():
-            if node.name and node.name.startswith("gr_"):
-                g = self._graphic(node, ctx, origin=None)
-                if g is not None:
-                    board_graphics.append(g)
-            elif node.name not in _IGNORED_TOP:
-                ctx.warn("unsupported_object", f"Ignored unsupported top-level object '{node.name}'")
+        def read(names: set[str], make: Callable[[SExpr], _T | None]) -> list[_T]:
+            made = []
+            for node in root.children():
+                if node.name in names and (obj := make(node)) is not None:
+                    made.append(obj)
+                    sources.append(node)
+            return made
+
+        components = read({"footprint", "module"}, lambda n: self._component(n, ctx))
+        tracks = read({"segment", "arc"}, lambda n: self._track(n, ctx))
+        constraints = self._constraints(root)
+        vias = read({"via"}, lambda n: self._via(n, ctx, constraints, root))
+        zones = read({"zone"}, lambda n: self._zone(n, ctx))
+        board_graphics = read(_DRAWINGS, lambda n: self._graphic(n, ctx, origin=None))
+        texts = read({"gr_text"}, lambda n: self._text(n, ctx))
+        self._report_unread(root, ctx)
 
         outline_graphics = [g for g in board_graphics if g.layer == "Edge.Cuts"]
         outline_graphics += [g for c in components for g in c.graphics if g.layer == "Edge.Cuts"]
@@ -292,7 +313,10 @@ class KiCadAdapter(PCBAdapter):
         outline = self._outline(outline_graphics, ctx)
 
         stackup = self._stackup(root, ctx)
-        assign_ids(components, tracks, vias, zones)
+        assign_ids(components, tracks, vias, zones, board_graphics, texts)
+        if nodes is not None:
+            ids = [o.id for group in (components, tracks, vias, zones, board_graphics, texts) for o in group]
+            nodes.update((i or "", n) for i, n in zip(ids, sources, strict=True))
         bbox = outline.bbox or self._content_bbox(components, tracks, vias, other_graphics)
         stats, net_stats = design_stats(
             ctx.layers, nets, components, tracks, vias, zones, outline, constraints.board_thickness
@@ -310,6 +334,7 @@ class KiCadAdapter(PCBAdapter):
             vias=vias,
             zones=zones,
             graphics=other_graphics,
+            texts=texts,
             outline=outline,
             stackup=stackup,
             constraints=constraints,
@@ -320,6 +345,21 @@ class KiCadAdapter(PCBAdapter):
         )
 
     # --------------------------------------------------------------- sections
+    @staticmethod
+    def _report_unread(root: SExpr, ctx: _Context) -> None:
+        """Nothing is left out silently: name what the file has beyond what the model holds."""
+        unread: Counter[str] = Counter()
+        for node in root.children():
+            if node.name in _NOT_SHOWN:
+                unread[_NOT_SHOWN[node.name]] += 1
+            elif node.name not in _IGNORED_TOP:
+                ctx.warn("unsupported_object", f"Ignored unsupported top-level object '{node.name}'")
+        if unread:
+            names = [f"{n} {what}{'' if n == 1 else 'es' if what.endswith('x') else 's'}" for what, n in unread.items()]
+            listed = " and ".join(filter(None, [", ".join(names[:-1]), names[-1]]))
+            stay, are = ("stays", "isn't") if sum(unread.values()) == 1 else ("stay", "aren't")
+            ctx.warn("not_shown", f"{listed} {stay} in the file but {are} shown")
+
     def _source_info(self, root: SExpr, data: bytes, filename: str | None, ctx: _Context) -> SourceInfo:
         version = root.atom("version")
         if version is None:
@@ -508,15 +548,14 @@ class KiCadAdapter(PCBAdapter):
         origin: tuple[geo.Vec, float] | None,
     ) -> Graphic | None:
         kind = node.name.split("_", 1)[1] if node.name else ""
-        layer = node.atom("layer")
-        if layer is None:
+        layer = node.atom("layer") or _copper_of(node, ctx)
+        if not layer:
             return None
 
         def tf(p: geo.Vec) -> geo.Vec:
             return geo.to_board(p, origin[0], origin[1]) if origin else p
 
         width = _stroke_width(node)
-        filled = _is_filled(node)
         start, end = _xy(node.child("start")), _xy(node.child("end"))
         pts: list[geo.Vec]
         if kind == "line" and start and end:
@@ -542,9 +581,7 @@ class KiCadAdapter(PCBAdapter):
             if len(pts) < 2:
                 return None
             out_kind = "polygon"
-        elif kind in {"text", "text_box"}:
-            return None
-        elif kind in {"curve"}:
+        elif kind == "curve":
             ctx.warn("unsupported_curve", f"Bezier curve on layer {layer} is not supported and was skipped")
             return None
         else:
@@ -557,35 +594,66 @@ class KiCadAdapter(PCBAdapter):
             out_kind = "polygon"
         else:
             pts = [tf(p) for p in pts]
-        net = ctx.resolve_net(node) if origin is None else None  # KiCad connects drawings of the board, not of parts
-        return Graphic(kind=out_kind, layer=layer, width=width, points=[_pt(p) for p in pts], filled=filled, net=net)
+        filled = _is_filled(node, out_kind, layer, width)
+        g = Graphic(kind=out_kind, layer=layer, width=width, points=[_pt(p) for p in pts], filled=filled)
+        if origin is None:  # KiCad connects drawings of the board, not of parts
+            g.net, g.uuid, g.locked = ctx.resolve_net(node), _uuid(node), is_locked(node)
+        g.arcs = has_arcs(node.child("pts"))
+        return g
 
-    def _tracks(self, root: SExpr, ctx: _Context) -> list[Track]:
-        tracks: list[Track] = []
-        for node in root.children():
-            if node.name not in {"segment", "arc"}:
-                continue
-            start, end = _xy(node.child("start")), _xy(node.child("end"))
-            if start is None or end is None:
-                ctx.warn("invalid_track", "Track without start/end point skipped")
-                continue
-            mid = _xy(node.child("mid")) if node.name == "arc" else None
-            length = geo.arc_length(start, mid, end) if mid else geo.distance(start, end)
-            tracks.append(
-                Track(
-                    kind="arc" if mid else "segment",
-                    start=_pt(start),
-                    end=_pt(end),
-                    mid=_pt(mid) if mid else None,
-                    width=node.number("width", default=0.0) or 0.0,
-                    layer=node.atom("layer") or _copper_of(node, ctx),
-                    net=ctx.resolve_net(node),
-                    length=round(length, 6),
-                    uuid=_uuid(node),
-                    locked=is_locked(node),
-                )
-            )
-        return tracks
+    def _text(self, node: SExpr, ctx: _Context) -> Text | None:
+        words = [a for a in node.atoms() if not isinstance(a, Symbol) or a != "locked"]
+        at, layer = _xy(node.child("at")), node.atom("layer")
+        if not words or at is None or layer is None:
+            ctx.warn("invalid_text", "Text without a position or a layer skipped")
+            return None
+        effects = node.child("effects")
+        font = effects.child("font") if effects is not None else None
+        justify = effects.child("justify") if effects is not None else None
+        sides = justify.atoms() if justify is not None else []
+        size = font.numbers("size") if font is not None else []
+        angle = node.number("at", 2)
+
+        def on(name: str) -> bool:  # KiCad 5 to 7: a bare word; 8 and later: (bold yes)
+            return font is not None and (font.has_atom(name) or font.atom(name) == "yes")
+
+        return Text(
+            text=words[0],
+            layer=layer,
+            position=_pt(at),
+            rotation=_angle(angle) if angle is not None else 0.0,
+            height=size[0] if len(size) > 1 else _TEXT_SIZE,
+            width=size[1] if len(size) > 1 else _TEXT_SIZE,
+            thickness=font.number("thickness") if font is not None else None,
+            bold=on("bold"),
+            italic=on("italic"),
+            align=next((a for a in sides if a in {"left", "right"}), "center"),
+            valign=next((a for a in sides if a in {"top", "bottom"}), "center"),
+            mirrored="mirror" in sides,
+            font=font.atom("face") if font is not None else None,
+            uuid=_uuid(node),
+            locked=is_locked(node),
+        )
+
+    def _track(self, node: SExpr, ctx: _Context) -> Track | None:
+        start, end = _xy(node.child("start")), _xy(node.child("end"))
+        if start is None or end is None:
+            ctx.warn("invalid_track", "Track without start/end point skipped")
+            return None
+        mid = _xy(node.child("mid")) if node.name == "arc" else None
+        length = geo.arc_length(start, mid, end) if mid else geo.distance(start, end)
+        return Track(
+            kind="arc" if mid else "segment",
+            start=_pt(start),
+            end=_pt(end),
+            mid=_pt(mid) if mid else None,
+            width=node.number("width", default=0.0) or 0.0,
+            layer=node.atom("layer") or _copper_of(node, ctx),
+            net=ctx.resolve_net(node),
+            length=round(length, 6),
+            uuid=_uuid(node),
+            locked=is_locked(node),
+        )
 
     def _via(self, node: SExpr, ctx: _Context, constraints: DesignConstraints, root: SExpr) -> Via:
         at = _xy(node.child("at")) or (0.0, 0.0)
@@ -617,8 +685,8 @@ class KiCadAdapter(PCBAdapter):
         )
 
     def _zone(self, node: SExpr, ctx: _Context) -> Zone | None:
-        polygon = node.child("polygon")
-        outline = _poly_points(polygon.child("pts")) if polygon is not None else []
+        rings = [p.child("pts") for p in node.children("polygon")]
+        outline = _poly_points(rings[0]) if rings else []
         if len(outline) < 3:
             ctx.warn("invalid_zone", "Zone without a valid outline polygon skipped")
             return None
@@ -649,7 +717,7 @@ class KiCadAdapter(PCBAdapter):
         # KiCad 5 draws the edge of a fill with a pen as wide as the zone's minimum thickness.
         stroke = 0.0 if node.atom("filled_areas_thickness") == "no" else node.number("min_thickness") or 0.0
         islands = ((n, _poly_points(n.child("pts"))) for n in node.children("filled_polygon"))
-        return Zone(
+        zone = Zone(
             net=net_name or ctx.resolve_net(node),
             layers=layers,
             outline=[_pt(p) for p in outline],
@@ -665,7 +733,20 @@ class KiCadAdapter(PCBAdapter):
             fills=[
                 ZoneFill.of(n.atom("layer") or layers[0], pts, stroke) for n, pts in islands if layers and len(pts) > 2
             ],
+            holes=[[_pt(p) for p in pts] for ring in rings[1:] if len(pts := _poly_points(ring)) > 2],
+            arcs=any(has_arcs(ring) for ring in rings),
+            locked=is_locked(node),
         )
+        if keepout_node is None:  # how the copper is made; a keep-out area has none
+            joined = next((a for a in connect.atoms() if a in _PAD_CONNECTION), "") if connect is not None else ""
+            fill = node.child("fill") or SExpr()
+            zone.pad_connection = _PAD_CONNECTION.get(joined, "thermal")
+            zone.thermal_gap, zone.thermal_bridge = fill.number("thermal_gap"), fill.number("thermal_bridge_width")
+            zone.islands = _ISLANDS.get(fill.atom("island_removal_mode") or "0", "always")
+            zone.island_area = fill.number("island_area_min")
+            zone.smoothing, zone.smoothing_radius = fill.atom("smoothing") or "none", fill.number("radius")
+            zone.hatched = fill.atom("mode") == "hatch"
+        return zone
 
     def _outline(self, graphics: list[Graphic], ctx: _Context) -> BoardOutline:
         outline, open_chains = board_outline(graphics)
@@ -760,7 +841,18 @@ def _default_via_drill(net: str | None, constraints: DesignConstraints, root: SE
     return setup.number("via_drill") if setup is not None else None
 
 
+#: What a zone says about its own pads, and what a pad or footprint says about zones (a number).
+_PAD_CONNECTION = {"no": "none", "yes": "solid", "thru_hole_only": "thru_hole_only"}
 _ZONE_CONNECT = {"0": "none", "1": "thermal", "2": "solid", "3": "thru_hole_only"}
+_ISLANDS = {"0": "always", "1": "never", "2": "below_area"}
+
+_DRAWINGS = {"gr_line", "gr_arc", "gr_circle", "gr_rect", "gr_poly", "gr_curve"}
+_TEXT_SIZE = 1.27  # mm; KiCad's, for a text without a size (50 mils)
+
+
+def has_arcs(pts: SExpr | None) -> bool:
+    """Whether a polygon has rounded edges; its points are then only samples of them."""
+    return pts is not None and pts.child("arc") is not None
 
 
 def _copper_of(node: SExpr, ctx: _Context) -> str:
@@ -789,7 +881,14 @@ def _derived(prefix: str, *parts: object) -> str:
     return f"{prefix}:{hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:16]}"
 
 
-def assign_ids(components: list[Component], tracks: list[Track], vias: list[Via], zones: list[Zone]) -> None:
+def assign_ids(
+    components: list[Component],
+    tracks: list[Track],
+    vias: list[Via],
+    zones: list[Zone],
+    graphics: Iterable[Graphic] = (),
+    texts: Iterable[Text] = (),
+) -> None:
     """Give every object a stable ``id``: its source UUID when present and unique, otherwise one
     derived from its content (so re-parsing the same file yields the same ids). Duplicates get
     a ``~n`` suffix in file order."""
@@ -819,6 +918,10 @@ def assign_ids(components: list[Component], tracks: list[Track], vias: list[Via]
         v.id = pick(v.uuid, _derived("via", v.position.x, v.position.y, v.diameter, v.drill, ",".join(v.layers), v.net))
     for z in zones:
         z.id = pick(z.uuid, _derived("zone", ",".join(z.layers), z.net, *[f"{p.x:.6f},{p.y:.6f}" for p in z.outline]))
+    for g in graphics:
+        g.id = pick(g.uuid, _derived("gfx", g.kind, g.layer, g.width, *[f"{p.x:.6f},{p.y:.6f}" for p in g.points]))
+    for x in texts:
+        x.id = pick(x.uuid, _derived("txt", x.layer, x.position.x, x.position.y, x.rotation, x.text))
 
 
 def _angle(deg: float) -> float:
