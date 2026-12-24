@@ -124,7 +124,9 @@ Invitations and organization role management are not part of Stage 1.
 | GET | `/api/v1/designs/{id}` | viewer | Plus all `revisions` (newest first) |
 | PATCH | `/api/v1/designs/{id}` | editor | `{name?, description?}` |
 | DELETE | `/api/v1/designs/{id}` | editor | Deletes revisions, parsed rows **and stored objects** → `204` |
-| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `imported_at`, source file metadata |
+| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `imported_at`, source file metadata, `name`, `parent_revision_id`, and `kicad`: `{version, opens, counts, differences[{what, kicad, via}]}`, or null when KiCad wasn't asked |
+| PATCH | `/api/v1/revisions/{id}` | editor | `{name}`: up to 120 characters, or null for none. `409 project_archived` |
+| POST | `/api/v1/revisions/{id}/restore` | editor | Makes a parsed revision the current one again; nothing is deleted. `409 not_parsed / already_current / apply_in_progress / project_archived` |
 | POST | `/api/v1/revisions/{id}/reimport` | editor | Reads the stored file of an `outdated` revision (one that an older version of VIA has parsed) again with the current parser → `202`; follow it with `GET`. The board, its number and the ids of its objects stay the same, and what older versions didn't read is added. When it fails the revision stays as it was, still `outdated`. Does nothing for a revision that isn't, or is being read already. `409 project_archived`, `429`, `503 queue_unavailable` |
 | GET | `/api/v1/files?project_id=` | viewer | Original uploads: name, size, SHA-256, design and revision |
 | GET | `/api/v1/files/{id}/download` | viewer | The original bytes as `application/octet-stream` + `Content-Disposition: attachment` |
@@ -202,13 +204,13 @@ See docs/CHANGE_MANAGEMENT.md.
 |---|---|---|---|
 | POST | `/designs/{design_id}/change-sets` | editor | `{title?, candidate_ids[], changes[{kind, target{kind, id, label?}, after, reason?}]}` → 201; `409 conflicting_changes / candidate_not_accepted / candidate_outdated / not_exportable`, `422 invalid_change / empty_change_set` |
 | GET | `/designs/{design_id}/change-sets` | viewer | History, newest first |
-| GET | `/designs/{design_id}/lineage` | viewer | Revisions with `parent_revision_id` and producing `change_set_id` |
+| GET | `/designs/{design_id}/lineage` | viewer | Revisions with `parent_revision_id`, the `change_set_id` and `title` of what produced them, and `finding_count` of their last analysis |
 | GET | `/designs/{design_id}/compare?base=&head=` | viewer | Object counts and findings diff (introduced/resolved/persisting) of two revisions |
 | GET | `/change-sets/{change_set_id}` | viewer | Set with its changes and their status; `?include_changes=false` leaves the changes out, for polling. Lists hold the first 200 changes per set; `change_count` is the total |
 | GET | `/change-sets/{change_set_id}/preview` | viewer | Simulated metrics before/after |
 | DELETE | `/change-sets/{change_set_id}/changes/{change_id}` | editor | Undo one change (draft/failed only; `409 change_set_locked`) |
 | DELETE | `/change-sets/{change_set_id}` | editor | Discard a draft |
-| POST | `/change-sets/{change_set_id}/apply` | editor | 202; background export; `409 base_not_current`; rate limited with analyses |
+| POST | `/change-sets/{change_set_id}/apply` | editor | 202; background export; `409 base_not_current`; rate limited with analyses. A set that fails says why in `error_code`, for example `changes_refused`, `export_verification_failed` or `kicad_cannot_open` |
 | POST | `/change-sets/{change_set_id}/rollback` | editor | Base becomes current again; `409 not_applied / not_current` |
 | GET | `/change-sets/{change_set_id}/download` | viewer | The patched file; `409 not_exported` |
 
@@ -224,9 +226,10 @@ Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else
 | PATCH | `/designs/{design_id}/draft` | editor | `{revision_id, version, next_version, keep, append[{label, changes[]}], cursor}` → `{version}`. Keeps the first `keep` transactions, adds `append`, puts `cursor` in effect. Repeating a request is harmless. `409 draft_conflict / base_not_current / save_in_progress / project_archived`, `422 validation_error / invalid_draft / draft_full` |
 | DELETE | `/designs/{design_id}/draft?revision_id=` | editor | Discard; `409 save_in_progress` |
 | POST | `/designs/{design_id}/draft/save` | editor | `{revision_id, version}` → 202 with the change set (without its changes). `409 draft_conflict / base_not_current / save_in_progress / apply_in_progress`, `422 invalid_change / empty_change_set`; rate limited with analyses |
+| POST | `/designs/{design_id}/draft/bring-over` | editor | `{revision_id, version, made_on, changes[]}` → `{changes[], refused[], notes[]}`. What becomes of edits that were made on the revision `made_on` when they are made on the current one, `revision_id`, after the edits in this draft. `refused` and `notes` are `{target, reason}`. Stores nothing. `409 draft_conflict / base_not_current / project_archived / not_parsed`, `404` when `made_on` isn't a revision of this design, `422`; 120/h per user, together with `check` and `optimize` |
 | POST | `/designs/{design_id}/draft/fill` | editor | `{revision_id, version}` → 202. Has KiCad fill the zones of the board as the draft has it; nothing is saved. Errors as for saving, `503 kicad_unavailable`; 120/h per user |
 | GET | `/designs/{design_id}/draft/fill?revision_id=&version=` | viewer (your own) | `{status: "running"}`, `{status: "failed", message}`, or `{status: "done", kicad_version, rules, ids[], copper[][]}`: for each zone id its filled pieces as in the normalized design. `rules` says where the clearances came from: `project`, `board` (KiCad 5) or `defaults`. Kept for ten minutes |
-| POST | `/designs/{design_id}/draft/check` | editor | `{revision_id, version}` → 202. Analyses the board as the draft has it, the way the revision was last analysed, with KiCad's DRC on the file that saving would give. Errors as for saving; 120/h per user, together with `optimize` |
+| POST | `/designs/{design_id}/draft/check` | editor | `{revision_id, version}` → 202. Analyses the board as the draft has it, the way the revision was last analysed, with KiCad's DRC on the file that saving would give. Errors as for saving; 120/h per user, together with `optimize` and `bring-over` |
 | GET | `/designs/{design_id}/draft/check?revision_id=&version=` | viewer (your own) | `{status: "none" \| "running"}`, `{status: "failed", message}`, or `{status: "done", findings[], checks[], resolved[], compared_with, zones}`. A finding is as in a run, with `stored_id` (the same one in the revision's analysis), `new` (null when that analysis can't tell) and the decision people made about it. Kept for an hour. Without `version`: the revision's own newest analysis, with its `run_id` |
 | POST | `/designs/{design_id}/draft/optimize` | editor | `{revision_id, version, objectives[], constraints?, options?, weights?}` → 202 `{request}`. Proposes improvements to the board as the draft has it |
 | GET | `/designs/{design_id}/draft/optimize?revision_id=&version=&request=` | viewer (your own) | As above, or `{status: "done", candidates[], baseline, pareto[], notes[], analysis}`. Every change of a candidate has the `edits` that make it, as `PATCH /draft` takes them, or the reason why it is `blocked`. Kept for an hour |

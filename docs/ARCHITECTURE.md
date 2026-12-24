@@ -189,15 +189,17 @@ How a DRC request flows:
 
 Since Studio 5.4 the service also fills copper zones (`/fill`), with the same bundle, limits and slots. `fill_zones.py` is a program of its own that uses KiCad's Python module and is therefore under KiCad's GPL-3.0-or-later; the service starts it like `kicad-cli` and reads the JSON file it writes. What happens with the copper is in [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#filling-zones).
 
-The service is optional: without it, KiCad DRC is skipped with the reason and zones aren't filled. Milestone 6 reuses it through the follow-up analysis on an exported revision. That analysis repeats the base revision's configuration, including KiCad DRC when it ran, so DRC results can be compared before and after.
+Since 5.6 it also opens boards (`/open`): every uploaded and every saved file once, to say whether KiCad can read it and what it counts ([CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#opened-by-kicad)). `open_board.py` is a program of its own for the same reason as `fill_zones.py`, under the same licence.
+
+The service is optional: without it, KiCad DRC is skipped with the reason, zones aren't filled and revisions say nothing about KiCad. Milestone 6 reuses it through the follow-up analysis on an exported revision. That analysis repeats the base revision's configuration, including KiCad DRC when it ran, so DRC results can be compared before and after.
 
 ## 5d. Request flow: applying a change set (Stage 2, Milestone 6)
 
 1. `POST /change-sets/{id}/apply` creates a `pcb_export` run, a row in `analysis_runs` that shares the heartbeat, reaper and retries. The worker then picks it up.
 2. The worker sends the original upload and the changes to `python -I -m via_opt.cli`, which runs in the parser sandbox. The sandbox patches only the target nodes' text, re-parses the result and compares it with `apply()`.
-3. When copper moved, KiCad fills the zones of the patched file (section 5c), and the sandbox puts that copper in, verified in the same way. If that isn't possible the export goes on without it and says so.
+3. When copper moved, KiCad fills the zones of the patched file (section 5c), and the sandbox puts that copper in, verified in the same way. If that isn't possible the export goes on without it and says so. Then KiCad opens the finished file; if it can't, although it opens the original, the change set fails.
 4. The verified file is stored as a new revision (`parent_revision_id` = base) and imported through the normal pipeline. That revision becomes current, and the base's last analysis is queued again on it.
-4. Rollback only moves `designs.current_revision_id` back to the base. See docs/CHANGE_MANAGEMENT.md.
+5. Rollback only moves `designs.current_revision_id` back to the base, and restoring moves it to any parsed revision. See docs/CHANGE_MANAGEMENT.md.
 
 ## 6. Technical risks
 

@@ -19,7 +19,7 @@ checkpoints; do not build features from later checkpoints or stages early.
 .venv/bin/python scripts/fetch_real_fixtures.py    # real KiCad boards (CC BY-SA, never commit them)
 NODE_USE_ENV_PROXY=1 node scripts/fetch-fonts.mjs   # Array display font (ITF FFL: self-host only, never commit it)
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
-pnpm --filter @via/web e2e                        # Playwright; needs the Compose stack running
+pnpm --filter @via/web e2e                        # Playwright, needs the Compose stack running; --project=chromium for one browser only
 docker compose config --quiet                      # after editing compose or .env.example
 cd apps/api && alembic revision --autogenerate -m "..."   # review by hand; `alembic check` must pass
 ```
@@ -37,7 +37,8 @@ cd apps/api && alembic revision --autogenerate -m "..."   # review by hand; `ale
 - Studio's `real-boards.test.ts` and `edit-parity.test.ts` run when the real boards are fetched and `.venv` exists, and are skipped otherwise. CI sets `VIA_REQUIRE_REAL_BOARDS=1`, so there they can't be skipped.
 - An edit means the same in three places: `via_pcb/*_edit.py` (file and model), `via_opt/changes.py`, `states.py` and `board_objects.py` (rules) and `apps/web/lib/studio/component-state.ts`, `board-objects.ts` and `live-board.ts` (screen). Change them together; `edit-parity.test.ts` compares the first and the last, for every kind of object. `scripts/kicad_compare.py --open` asks KiCad 5 to 9 whether they read what VIA wrote (Docker).
 - What is connected and what is too close follows KiCad's rules, in `via_pcb/analysis/connectivity.py`, `apps/web/lib/studio/connectivity.ts` and `clearance.ts`. After a change, the tests against KiCad's own numbers must pass; `scripts/kicad_connectivity.py` and `kicad_clearance.py` ask KiCad again (Docker).
-- The browser tests register 10 accounts, which is the API's hourly sign-up limit per address (on in CI). Add checks to an existing test or share its account; don't add an 11th or relax the limit.
+- The browser tests register 10 accounts, which is the API's hourly sign-up limit per address (on in CI). Add checks to an existing test or share its account; don't add an 11th or relax the limit. `studio.spec.ts` runs in Chromium, Firefox and WebKit with one account: Chromium registers it, the others sign in.
+- Firefox stops painting when a `filter: blur()` is on a wrapper that contains glass, and `closePath` on a canvas path with thousands of shapes takes seconds in Chromium. Neither is used.
 - A checkpoint is done only when lint, types and tests pass.
 - New API routes are picked up by `tests/integration/test_security_regression.py`: public routes go in `PUBLIC`, query-scoped ones in `QUERY_SCOPED`, write bodies in `BODIES`, other required query parameters in `QUERY`; new id path parameters go in `ID_PARAMS` (and the `world` fixture).
 - Analysis checks: follow docs/FINDINGS_SYSTEM.md "Adding a check". Honest `source`/`verification`, evidence measured not invented, hand-derived tests including a clean case, bump the check `version` on logic changes.

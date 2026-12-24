@@ -236,7 +236,7 @@ Decisions (owner, 2026-11-26):
 
 ## Later stages
 - **VIA Learn**: delivered as Phase 4 (see [VIA_LEARN.md](VIA_LEARN.md)). Open: semantic retrieval (needs an embeddings provider and pgvector), a separate database role for the collective store, a model-bias review of accumulated feedback.
-- **VIA Studio**: in progress as Stage 5, below.
+- **VIA Studio**: delivered as Stage 5, below.
 - **VIA Connect**: integrations with other EDA tools (more adapters: Altium, Eagle, ODB++, IPC-2581).
 - **Production readiness**: transactional email, deployment (TLS, secrets, backups, monitoring), S3
   validated against the chosen provider.
@@ -268,7 +268,12 @@ Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITE
   place, also from the design's page; VIA's proposals shown on the board, compared, and taken change by change as one step
   that can be undone; an assistant that explains parts, nets, findings and proposals and changes nothing; VIA Learn for what is
   selected. Five endpoints on the draft, no migration. The assistant hasn't been tried with a real model yet (no key here).
-- **5.6 Professionalization**: planned.
+- **5.6 Professionalization ✅** versions with names, any of which can be made current again; two versions compared on the board
+  and in a list; edits that survive a lost connection, an ended session and somebody else's save; every stored file opened by
+  KiCad 9, and a save that KiCad can't open refused; edits on a 47 MB panel in 0.1 s instead of 1.2 s; tested in Chromium, Firefox
+  and WebKit. Migration `0013` and three endpoints. Not tried on a Mac, an iPhone or real graphics hardware.
+
+What Studio leaves out is listed in [Known limits](STUDIO_ARCHITECTURE.md#7-known-limits).
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 

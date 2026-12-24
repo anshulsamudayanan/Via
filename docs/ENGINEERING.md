@@ -126,6 +126,8 @@ whose nets are in thousands of pieces. A real board takes a second at most, also
 - **Stress board.** `scripts/bench_stage2.py --make-stress 47 out.kicad_pcb` builds it by repeating
   the `video` board's tracks and vias 44 times beside the original. It's for timing only; its
   geometry isn't a meaningful design.
+- **Studio on large boards**, with a 47 MB panel that has everything real boards have:
+  [STUDIO_ARCHITECTURE.md](STUDIO_ARCHITECTURE.md#8-measurements).
 - **Export on the 50 MB board.**
   - Before the M8 work: 83 s and 4.7 GB, which failed inside the sandbox's 3 GB limit.
   - The verifier now parses the original once, and the patcher shares that tree with the adapter.

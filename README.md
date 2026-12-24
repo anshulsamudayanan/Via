@@ -4,9 +4,10 @@ VIA is an AI-native collective engineering platform. Stage 1 focuses on **PCB
 design intelligence**: ingesting real PCB files into a normalized, tool-agnostic
 model, then exploring them in a secure, project-based workspace.
 
-> **Status: Stage 2 complete (all 8 milestones; see [docs/STAGE_2_ACCEPTANCE.md](docs/STAGE_2_ACCEPTANCE.md)).** Stage 1 is complete:
+> **Status: Stage 5, VIA Studio, is complete (see [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md)), and so is Stage 2
+> (all 8 milestones; see [docs/STAGE_2_ACCEPTANCE.md](docs/STAGE_2_ACCEPTANCE.md)).** Stage 1 is complete:
 > accounts, projects, sharing, the PCB pipeline and an interactive board viewer, covered by unit,
-> integration, security and browser tests. Stage 2 so far adds KiCad project (`.zip`) import with
+> integration, security and browser tests. Stage 2 adds KiCad project (`.zip`) import with
 > design rules, schema 1.1 (stable object ids, stackup, locks), job recovery after worker crashes, and
 > the analysis/findings framework with KiCad 9's real DRC and VIA's geometry, manufacturing,
 > placement and routing checks, and grounded AI explanations and reviews (disabled until a provider
@@ -37,8 +38,9 @@ model, then exploring them in a secure, project-based workspace.
   layer and read exact properties and constraints. Move, turn, flip, copy, place and delete components, and edit
   their values, fields and nets. Draw tracks, place vias and reshape both, with missing connections, short circuits
   and clearances shown live by KiCad's rules. Draw and reshape the board outline, copper zones, keep-out areas, shapes
-  and texts, change the copper layers, and have KiCad fill the zones. Everything can be undone, and an unsaved draft
-  survives a closed tab. Saving edits your original KiCad file and makes the next revision. Check the board before you save
+  and texts, change the copper layers, and have KiCad fill the zones. Everything can be undone, and unsaved edits
+  survive a closed tab and a lost connection. Saving edits your original KiCad file and makes the next version, which KiCad 9
+  has to be able to open. Name versions, compare any two on the board, and go back to any of them. Check the board before you save
   it, with KiCad's own design rule check, look at VIA's proposals on the board and take what you like of them, and ask the
   assistant about whatever is selected. See [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md).
 - **AI foundation:** provider interfaces, disabled unless configured; project data is
@@ -80,8 +82,8 @@ The first build compiles MinIO from source and takes a few minutes. When it's up
 | MinIO console | http://localhost:9001 (user `MINIO_ROOT_USER`, password `MINIO_ROOT_PASSWORD`) |
 
 Services: `postgres`, `redis`, `minio`, `migrate` (one-shot: applies migrations and
-verifies storage, then exits), `api`, `worker` (parses uploads, runs analyses), `eda` (KiCad 9 for
-DRC; the image is ~2.3 GB on first build), `web`. All host ports
+verifies storage, then exits), `api`, `worker` (parses uploads, runs analyses, saves edits), `eda` (KiCad 9 for
+DRC, filling zones and opening saved boards; the image is ~2.3 GB on first build), `web`. All host ports
 bind to `127.0.0.1`.
 
 Behind a corporate TLS-intercepting proxy, set `VIA_BUILD_CA_CERT=/path/to/ca.pem` in
@@ -166,15 +168,22 @@ Frontend lint, types, tests and production build:
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 ```
 
-End-to-end browser tests (Playwright, Chromium) run against the full Compose stack, so
-start it first (`docker compose up -d --build`):
+End-to-end browser tests (Playwright) run against the full Compose stack, so
+start it first (`docker compose up -d --build`). All of them run in Chromium, and the one for Studio in Firefox and
+WebKit (the engine of Safari) too:
 
 ```bash
-pnpm --filter @via/web exec playwright install chromium
+pnpm --filter @via/web exec playwright install chromium firefox webkit
 ```
 
 ```bash
 pnpm --filter @via/web e2e
+```
+
+Only in Chromium:
+
+```bash
+pnpm --filter @via/web e2e --project=chromium
 ```
 
 Set `E2E_BASE_URL` to test another deployment. Each run registers a few users; the

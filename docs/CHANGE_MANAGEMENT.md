@@ -25,6 +25,7 @@ The exported file is the original upload with only the changed objects' text edi
    - patches the original upload in the credential-free parser sandbox (`python -I -m via_opt.cli`);
    - verifies the patch (below);
    - has KiCad [fill the zones](#filling-zones) again when copper moved;
+   - has KiCad [open the finished file](#opened-by-kicad);
    - stores the result as a new revision with `parent_revision_id = base`;
    - imports it through the normal pipeline.
 
@@ -43,12 +44,14 @@ The exported file is the original upload with only the changed objects' text edi
    The response notes when the two analyses ran different checks.
 7. **Download.** `GET /change-sets/{id}/download` returns the exported file, named
    `<original>-via-r<N>.<ext>`.
-8. **Rollback.** `POST /change-sets/{id}/rollback` makes the base revision current again. Nothing is
-   deleted: the exported revision, its findings and the change set stay in the history. Only the
-   current revision's change set can be rolled back. Re-importing an already parsed revision (for
+8. **Going back.** `POST /change-sets/{id}/rollback` makes the base revision current again. Only the
+   current revision's change set can be rolled back. `POST /revisions/{id}/restore` makes any parsed
+   revision current, whichever way it came about. Neither deletes anything: the revisions, their findings
+   and the change sets stay in the history. Re-importing an already parsed revision (for
    example after a parser upgrade) never changes which revision is current.
 9. **History.** `GET /designs/{id}/change-sets` lists change sets newest first.
-   `GET /designs/{id}/lineage` lists every revision with its parent and the change set that produced it.
+   `GET /designs/{id}/lineage` lists every revision with its parent, the change set that produced it, and
+   how many findings its last analysis has. `PATCH /revisions/{id}` gives a revision a name.
 
 ## What can be exported
 
@@ -104,6 +107,12 @@ while it closes. The board's file is not touched, or copied, until the draft is 
   at the first edit (`base_not_current`), not only when it is saved.
 - Two people can each have a draft. Whoever saves second is told that the design has a newer revision,
   and nothing is merged silently.
+- **Edits to another revision** can be brought over to the current one. `POST /designs/{id}/draft/bring-over` takes the
+  edits, the revision they were made on, and answers which of them can be made on the current one, which can't and
+  why, and where both sides have changed the same value (`via_opt/rebase.py`). It stores nothing: the browser adds what
+  can be made to the draft, as one step. The old draft goes when all of it fits; otherwise it stays until it is discarded.
+- **While VIA can't be reached**, or nobody is signed in any more, what hasn't been sent is kept in the browser and sent
+  later. Signing out removes it, after a question.
 - Limits: 2,000 transactions, 50,000 changes per draft, 10,000 changes per save.
 
 The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](API_SPEC.md#studio-drafts-stage-5).
@@ -222,6 +231,20 @@ zones, keep-out areas, drawings and texts, renames layers and changes their numb
 corner, setting, layer and the stackup as VIA wrote them. The script needs Docker, so it is run by hand when one of the
 `*_edit.py` modules changes, not in CI.
 
+## Opened by KiCad
+
+KiCad 9 opens every file that VIA stores, in the `eda` service (`via_eda/open_board.py`), and counts its parts, pads, tracks,
+vias, zones, nets and copper layers.
+
+- **After a save**, before the result is stored: if KiCad can't open it, but opens the file it was made from, the change set
+  fails with `kicad_cannot_open` and there is no new revision. If KiCad can't open the original either, the edits aren't to
+  blame, and the save goes on.
+- **After an upload:** a file that KiCad can't open is still shown when VIA can read it, with a warning.
+- Different counts never stop anything. They are kept with the revision (`kicad` in its answer) and said where versions are listed.
+- Without the service, or when it is too busy, the revision says nothing about KiCad.
+
+This is about whether a file is valid KiCad. That it says what it should is the next section.
+
 ## Verification
 
 `via_opt.export.export_changes` parses the patched board again and compares it with
@@ -258,6 +281,11 @@ The tests:
   boards of KiCad 5.1, 6, 7, 8 and 9.
 - `apps/web/lib/studio/edit-parity.test.ts` edits every part of every test board in the engine and in the
   browser's code, and compares the two: what is shown has to be what is written.
+- `tests/unit/optimization/test_rebase.py` and `tests/engineering/test_rebase_real.py` bring edits over to a board that
+  somebody else has changed, on real boards of KiCad 5.1 to 9: what is refused is what isn't there any more, and
+  everything else means what it meant.
+- `edit-parity.test.ts` also compares the edited board with the saved one, and expects no difference, and with the one before
+  (KiCad 6 to 9), and expects what was edited and nothing else.
 - `apps/web/e2e/studio.spec.ts` drags, turns, edits, places, reloads and saves in a browser, then downloads
   the file and compares everything it didn't touch with the original, character for character.
 
@@ -272,7 +300,8 @@ Migration `0008` adds:
 - `design_revisions.parent_revision_id`;
 - `pcb_export` as an `analysis_runs.kind`.
 
-Migration `0012` adds `design_drafts` and `draft_transactions` for Studio.
+Migration `0012` adds `design_drafts` and `draft_transactions` for Studio. Migration `0013` adds
+`design_revisions.name` and `design_revisions.kicad` (what KiCad found in the file).
 
 ## Not done
 

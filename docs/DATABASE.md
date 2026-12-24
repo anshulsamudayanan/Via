@@ -29,7 +29,7 @@ Note on `0001`: `designs.current_revision_id` ↔ `design_revisions.design_id` i
 circular reference. The FK on `designs` is added with `ALTER TABLE` after both
 tables exist (hand-edited after autogenerate).
 
-Revisions: `0001` initial schema, `0002` `design_revisions.summary`, `0003` job lifecycle columns on `analysis_runs`, `0004` analysis findings, `0005` manufacturing profiles, `0006` AI outputs, recommendations, component records, `0007` optimization candidates and design changes.
+Revisions: `0001` initial schema, `0002` `design_revisions.summary`, `0003` job lifecycle columns on `analysis_runs`, `0004` analysis findings, `0005` manufacturing profiles, `0006` AI outputs, recommendations, component records, `0007` optimization candidates and design changes, `0008` change sets and lineage, `0009` more about candidates, `0010` consent to supplier lookups, `0011` VIA Learn, `0012` Studio drafts, `0013` names of revisions and what KiCad finds in their files.
 
 ## Tables (revision 0001, with later additions noted)
 
@@ -99,6 +99,8 @@ schema, analysis and check versions. History is never overwritten: re-running cr
 | `design_drafts` (0012) | One user's unsaved Studio edits to one revision | project/design/`base_revision_id`/`user_id` (CASCADE), unique `(user_id, base_revision_id)`, `version` (changes with every write), `cursor` (transactions in effect), `change_set_id` (SET NULL): the last attempt to save. Deleted once saved |
 | `draft_transactions` (0012) | What one action changed | `draft_id` (CASCADE), unique `(draft_id, ordinal)`, `label`, `changes` (JSONB list of `{kind, target, after}`) |
 | `design_revisions.parent_revision_id` (0008) | Lineage | SET NULL; set on revisions produced by a change set |
+| `design_revisions.name` (0013) | What people call a version | up to 120 characters, null when it has none; names may repeat |
+| `design_revisions.kicad` (0013) | What KiCad found when it opened the stored file | JSONB `{version, opens, counts}`; null when it wasn't asked. The differences to `object_counts` are worked out when it is read |
 
 ## Authorization model (enforced in the API service layer, CP3+)
 

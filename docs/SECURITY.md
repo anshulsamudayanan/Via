@@ -37,7 +37,7 @@ The reaper runs in the worker's main loop, not a thread: forking a work-horse wh
 - Starts are rate limited (60/h per user) and deduplicated while one is queued or running ✅.
 
 ## KiCad tool service (Stage 2)
-KiCad's C++ parser is a large attack surface, so it runs only in the `eda` container, both for DRC and for filling zones:
+KiCad's C++ parser is a large attack surface, so it runs only in the `eda` container: for DRC, for filling zones, and to open every uploaded and saved board once (Stage 5):
 - **No secrets, no reach:** no credentials (no database, storage or Redis access), no published ports, only the internal `eda` network.
 - **Hardened container:** read-only root filesystem with a tmpfs `/tmp`, `cap_drop: ALL`, `no-new-privileges`, non-root `kicad` user.
 - **Per run:** a throwaway directory, ulimit CPU (`VIA_EDA_TIMEOUT_SECONDS`), memory (4 GiB) and file-size limits, and an environment containing only `HOME`, `PATH` and `LANG`.
@@ -45,6 +45,7 @@ KiCad's C++ parser is a large attack surface, so it runs only in the `eda` conta
 - **Concurrency:** limited to `VIA_EDA_CONCURRENCY`; when busy, the service answers 503. A DRC check is then skipped with the reason; filling tries again for a minute.
 - **What comes back is not trusted either:** answers are limited to 128 MB. KiCad's copper is checked in the parser sandbox before it is used (number of zones, layers, corners), and the file it goes into has to be otherwise unchanged ✅ (`tests/engineering/test_zone_fill.py`).
 - **Filling a draft** needs the same rights as editing it. The result waits in Redis for ten minutes under an id made of the caller's user id, the revision and the draft's version, so nobody else can ask for it ✅ (`tests/integration/test_zone_filling.py`). Starts are rate limited (120/h per user).
+- **What KiCad says about a file** is only whether it opens it and seven counts, taken as whole numbers and nothing else; a file that crashes KiCad ends that one process ✅ (`tests/unit/eda`, `tests/integration`).
 - **Checking and optimizing a draft** work the same way, and wait for an hour ✅ (`tests/integration/test_draft_jobs.py`). Asking the AI about a draft needs the editor role and, for an external provider, the project owner's consent, checked before anything is put together for the model.
 
 ## Change sets and export (Stage 2)
@@ -57,6 +58,15 @@ KiCad's C++ parser is a large attack surface, so it runs only in the `eda` conta
 - Nothing is overwritten. Every export is a new revision with its own stored file, and rollback only changes which revision is current. Each step is in the activity log (`change_set.*`).
 - Applying shares the per-user analysis rate limit.
 - **Studio drafts (Stage 5):** a draft can be read by the person who made it and by nobody else, not even the project's owner. Writing and saving need the editor role at that moment, so losing it stops both. Every edit is validated when it is stored and again, against the parsed design, when it is saved. Size limits apply per draft and per save (`services/drafts.py`, `tests/integration/test_drafts_api.py`).
+- **Bringing edits over to a newer revision** needs the same rights as editing. The edits come from the person's browser and are checked like any others; both revisions have to belong to the design. Nothing is stored by it.
+- **Naming and restoring versions** need the editor role on an active project, and are in the activity log (`revision.named`, `revision.restored`).
+
+## What the browser keeps (Stage 5)
+VIA keeps two kinds of project data on the person's own computer:
+- **Edits that VIA doesn't have yet** (`localStorage`, `via-unsent:<user>:<design>:*`; nobody else who signs in here is shown them), when the server can't be reached or the session has ended. They hold ids, positions, names and values of the objects that were edited, not the board. They are removed when they have arrived, when they are discarded, and at signing out, which asks first because they would be lost ✅ (`draft-sync.test.ts`, `app.test.tsx`).
+- **Pictures of boards** for the lists of projects and designs (IndexedDB), by revision. They are only shown for revisions that the server lists. Signing out removes them.
+
+A session that ends by itself (after 14 days, or revoked from another device) removes neither: the edits are why they are kept. On a shared computer, sign out.
 
 ## Security tests
 - `tests/integration/test_security_regression.py` walks **every** API route: 401 without a session, CSRF header required on every unsafe route, 404 (and no change) for every project/design/revision/file/organization/session-scoped route to a signed-in user without access, every rate limit enforced on its endpoint, account lockout, client address never read from headers, upload filename sanitization. New routes are covered automatically; write routes with bodies need an entry in its `BODIES` table.

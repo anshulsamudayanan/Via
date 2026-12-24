@@ -6,7 +6,7 @@ is at the end.
 
 ## 1. Assessment of the existing system
 
-As it was before Stage 5. What was added since is in sections 3 to 8.
+As it was before Stage 5. What was added since is in sections 3 to 9.
 
 | Area | What exists | Fit for Studio |
 |---|---|---|
@@ -219,7 +219,61 @@ edits aren't part of the project yet. Nothing runs without being asked for.
 - Learn searches the library for words that say what kind of thing is selected. The words are in the search field, and can be changed.
   Nothing from the board goes into the library.
 
-## 5. Canvas architecture
+## 5. Versions, comparison and recovery (5.6)
+
+Every upload and every save is a revision, with its own file. Studio calls them versions. Nothing is ever overwritten, and
+making an older one current again deletes nothing.
+
+### Versions
+
+- The Versions tab (Shift+V) lists them: number, name, what was changed, by whom, when, and which one it was made from.
+- A version can get a **name**, also right after saving. Names don't have to be different.
+- **Make it current** works for every version that could be read, whichever way it came about. The next save goes on from it,
+  with a new number. The edits that somebody has on the version that was current stay theirs (below).
+- Older versions open in Studio to look at and to compare. Only the current one can be edited.
+- **KiCad 9 opens every file that VIA stores**, uploads and saves alike, and counts what it finds: parts, pads, tracks, vias,
+  zones, nets and copper layers. The version says "KiCad 9.0.6 opens it and counts the same as VIA", or what is different.
+  A save that KiCad can't open, although it opens the board without the edits, isn't made. On the ten real boards and four
+  fixtures both count the same. Without the KiCad service the version says nothing about it.
+
+### Comparing two versions
+
+*Compare* puts another version beside the one that is open, with its unsaved edits if it has some
+(`?compare=<revision id>`). The browser compares the two (`lib/studio/compare.ts`), without a server.
+
+- **What is the same object:** the one with the same id. KiCad 5 names few tracks and drawings, and a board can come back from
+  another tool with new names. What is left over then is the same when everything about it is, and a part also when it is the
+  only one with its reference on both boards.
+- **The list** has one line per part, per net for tracks and vias, per zone, text, layer and layer of drawings, and for the
+  board itself (size, area, outline, copper layers, thickness, stackup, title). Opening one shows each value on both boards.
+- **On the canvas** what is the same steps back. *Both* draws what is different as it is in the newer version, and with a broken
+  line as it was in the older one. O switches between one board and the other.
+- It doesn't compare design rules and net classes, or the copper that KiCad has filled zones with.
+- A test makes many edits of every kind to each of the 14 test boards. The comparison finds nothing between the screen and
+  the saved file. Between the board before and after, it finds what was edited and nothing else (tested on those of KiCad 6
+  to 9, which name everything).
+
+### When something goes wrong
+
+| What happens | What becomes of the edits |
+|---|---|
+| The tab is closed, the browser or the computer crashes | They are in the draft on the server, up to about a second before. The board opens with them |
+| VIA can't be reached, or the session has expired | They are kept **in this browser** (`lib/studio/unsent.ts`), and the status line says so. Studio tries again by itself; if the tab is closed, the board goes on with them the next time it opens in this browser, and sends them |
+| The browser has no room for them | The status line says "only in this tab", and leaving the page asks first |
+| Somebody else has saved a newer revision, or made another one current | The draft stays on the revision it was made on. Studio offers to **bring the edits over** |
+| Another tab has changed the same draft | The tab that comes second is asked which edits count |
+| Saving fails | The draft stays, with the reason |
+
+**Bringing edits over** (`via_opt/rebase.py`, `POST /designs/{id}/draft/bring-over`). Edits are absolute and name their object by
+its id, so most of them mean the same on the newer board. Every value counts by itself: a part that somebody else has moved
+still gets its new value. What can't be made any more is listed with the reason, and stays with the old draft until it is
+discarded. Where both have changed the same value, the person's own edit counts, with a note. All of it is one step that can be
+undone, and nothing is saved by it.
+
+What is kept in the browser is removed when it has arrived, when it is discarded, and at signing out, which asks first
+([SECURITY.md](SECURITY.md#what-the-browser-keeps-stage-5)).
+
+## 6. Canvas architecture
 
 ```
 Web Worker                         main thread
@@ -235,12 +289,14 @@ fetch normalized JSON
 
 | Decision | Why |
 |---|---|
-| **Canvas 2D stays** | It already draws the largest boards VIA accepts, and the renderer is behind the render model, so WebGL stays possible. Section 7 has measurements |
+| **Canvas 2D stays** | It already draws the largest boards VIA accepts, and the renderer is behind the render model, so WebGL stays possible. Section 8 has measurements |
 | **Three stacked canvases** | Board (with a highlighted net and labels), selection, pointer (hover, marquee, crosshair). Moving the pointer repaints only the last one, whatever the size of the board or the selection. With two canvases, hovering with everything selected cost 466 ms a frame on the stress board; with three it is one 16.7 ms frame |
 | **Scene separate from the render model** | The render model merges objects to draw fast; selection needs identity. One structure can't do both well |
 | **Scene is a structure of typed arrays** | Moves out of the worker without copying, and hit tests allocate nothing per object |
 | **Uniform grid index** | Board objects are small and evenly spread. Rebuilding one is a linear pass, which suits edits better than a packed R-tree. Objects that cover many cells (zones, large footprints) go in a separate list so they don't fill the grid |
 | **Exact hit tests** | Distance to the real copper shape (rotated pad, round track end, via ring), not to a bounding box |
+| **Shapes are closed with a line** | Chromium's `closePath` goes through the whole path each time. One path with the 17,000 pads of a large board took 1.1 s to build, after every edit. A line back to the first corner looks the same and costs nothing. The canvas of the tests has no `closePath`, so that it doesn't come back |
+| **The last frame, moved, when a full one takes too long** | For boards above 40,000 tracks and pads, for more than 3,000 selected objects, and as soon as three frames in a row take over 40 ms on this computer. The exact drawing follows 140 ms after the view rests. The copy is made when the view starts to move, not after every edit |
 | **Controller outside React** | Pointer moves and zooming must not re-render panels, and the interaction logic can be tested without a DOM |
 | **No new dependencies** | Panel resizing is a few lines of pointer handling, and the context menu reuses the Radix menu already in `@via/ui` |
 
@@ -270,7 +326,7 @@ check runs after the edit is on screen (`useDeferredValue`).
   their net; pads without a number are each their own.
 - **What is locked** isn't moved, turned, flipped or deleted, and doesn't follow.
 
-## 6. Known limits
+## 7. Known limits
 
 - **Text of footprints is not drawn**, only the board's own. Reference designators can be shown as labels.
 - **Texts are drawn in a plain typeface** at KiCad's size, with variables such as `${REVISION}` as they are in the file, and
@@ -281,7 +337,6 @@ check runs after the edit is on screen (`useDeferredValue`).
 - A revision that an older version of VIA has read is read again from its file when somebody who can edit opens it.
 - **Zones and polygons with rounded edges can only be moved**, turned and copied, not reshaped: VIA knows them as short lines.
 - **Text on copper doesn't count** in clearances while routing. Teardrops are filled, but don't follow a track that moved.
-- Panning a board with large filled zones is slower than without them ("Objects" can hide them).
 - **Routing draws what you click.** It doesn't push other tracks aside, look for a way around, remove loops, or tune
   lengths and differential pairs.
 - New tracks are straight and new vias go through the whole board. Arcs, and blind, buried and micro vias of a board are
@@ -301,12 +356,20 @@ check runs after the edit is on screen (`useDeferredValue`).
   before it is taken. Supplier pricing and stored optimization runs stay on the design's page.
 - Each question to the assistant stands for itself; it doesn't know the ones before. Without a configured AI provider the tab
   says so.
+- **Comparing** leaves out design rules, net classes and the filled copper. Bringing edits over isn't a merge of two boards: it makes
+  one person's edits on the newer one.
+- In KiCad 5 files most tracks and drawings have no name of their own. One that was changed counts as another one there, so an
+  edit to it from an older revision is refused rather than made on something else. KiCad 6 to 9 name everything.
+- **A save takes seconds, or minutes for the largest boards** (section 8). VIA reads the file again after every step to be sure of
+  what is in it, and KiCad fills the zones and opens the result. It happens in the background, and the board can't be edited
+  meanwhile.
+- **Browsers:** Studio is tested in Chromium, Firefox and WebKit, the engine of Safari, on Linux. Not on a Mac, an iPhone or an iPad.
 - iOS Safari sends no long-press menu event, so the object menu doesn't open there. Its editing actions are in the toolbar and
   the properties too. Not tested on a device.
 
 Studio says so where it matters: in the Messages panel, next to the field, or when an action can't be done.
 
-## 7. Measurements
+## 8. Measurements
 
 ### Viewing (5.1)
 
@@ -329,42 +392,43 @@ KiCad 9's demo board. The stress board is that board's tracks and vias copied 44
 | Full redraw when the view settles | not measured | 183 ms, once, whole board in view |
 | Select everything | 150 ms, once | 900 ms, once |
 
-Above 40,000 tracks and pads, or 3,000 selected objects, moving the view shows the last full frame scaled, and
-the exact drawing follows 140 ms after the movement stops.
+### Editing and routing (measured again with 5.6)
 
-### Editing (5.2, measured again with 5.3)
+Next.js production build, otherwise as above. The panel is eight `video` boards side by side, 46.9 MB, with everything
+that real boards have: 1,512 parts, 16,944 pads, 63,456 tracks, 6,464 vias and 4,704 nets. The part is U20 (24 pads), with the
+board around it in view. The track is drawn across the densest place, with "Keep clearance" off. What happens once is the
+longest time until the picture changed; it includes working out the connections again.
 
-The same browser and boards, Next.js production build. The part is U20 (24 pads), with the board around it in
-view. The times include working out the connections again.
+| | `video` (KiCad 9) | Panel, 46.9 MB | Stress, 49.7 MB |
+|---|---|---|---|
+| Open Studio, until the board is drawn | 0.6 s | 2.3 s | 4.4 s |
+| Move the view, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.7 ms | 16.7 / 16.8 ms |
+| Carry a part, or draw a track with the clearance check | 16.7 / 16.8 ms | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
+| Pick up a part | 33 ms | 0.10 s | 0.33 s |
+| Turn it on the way | 33 ms | 0.07 s | 0.38 s |
+| Put it down | 50 ms | 0.17 s | 0.85 s |
+| Undo, redo, a nudge or a deletion | up to 50 ms | up to 0.13 s | 0.4 to 0.8 s |
+| Begin a track | 33 ms | 0.13 s | 0.45 s |
+| Corner, via | 17 ms | 17 ms, 58 ms | 17 ms, 0.22 s |
+| Finish the track | 50 ms | 0.18 s | 0.69 s |
+| Save, until the next revision exists | 15.5 s | 54 s, zones not filled | 85 s (5.2) |
 
-| | `video` (KiCad 9) | Stress, 49.7 MB |
+Before 5.6 an edit took 1.2 s on the panel. Nearly all of that was `closePath` (section 6). On the stress board most of the time goes
+into the connections of nets that are in thousands of pieces there, as no real board has them. Drawing the board in
+tiles, which had been kept for 5.6, wouldn't help with either, so it isn't done.
+
+At two pixels per point, as on most new laptops, a whole frame of `video` takes 83 ms without a graphics card, because
+of its large filled zones. Moving the view shows the last frame there (section 6):
+
+| `video` at 2880 x 1800 | Before | Now |
 |---|---|---|
-| Open Studio, all connections known | 0.8 s | 5.5 s |
-| Carry a part or slide a track, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
-| Pick up a part, once | 70 ms | 375 ms |
-| Turn it on the way, once | under 50 ms | 260 ms |
-| Put it down, once | 83 ms | 1.1 s the first time |
-| Undo, redo, a nudge or a deletion | up to 67 ms | 0.6 to 0.85 s |
-| Pick up a track, put it down | 33 ms, 33 ms | 0.3 s, 0.4 s |
-| Save, until the next revision exists (5.2) | 5.5 s | 85 s |
+| Chromium | 83 ms a frame | 17 ms |
+| Firefox | 87 ms | 17 ms |
+| WebKit | 65 ms | 65 ms: also the copy takes that long without a graphics card |
 
-### Routing (5.3)
-
-A track is drawn across the densest part of the board, with "Keep clearance" off.
-
-| | `video` (KiCad 9) | Stress, 49.7 MB |
-|---|---|---|
-| Draw, with the clearance check on every move, frame time (median / 95th) | 16.7 / 16.8 ms | 16.7 / 16.8 ms |
-| Begin, once | 33 ms | 0.5 s |
-| Corner | 17 ms | 93 ms |
-| Via | 33 ms | 0.4 s |
-| Finish | 67 ms | 1.0 s |
-| Undo, redo | 33 ms | 0.7 s, 0.6 s |
-
-On the stress board an edit's time is split between the browser drawing the 100,000 and more tracks of a layer again,
-and the connections of nets that are in thousands of pieces there. Drawing the board in tiles would help with the
-first; it is left for 5.6, because boards of that size are rare. Saving parses three times (the original, the edited
-file to verify it, and once more to import it), in the background worker.
+**Where a save goes** (`video`, a project archive, in seconds): writing the edits and reading the result 3.1; KiCad filling the zones
+4.1, and putting its copper into the file and reading it again 3.7; KiCad opening the file 1.5; importing it 1.7. The rest is
+the queue. The panel is a board without a project: KiCad 9 keeps its rules there, so VIA doesn't let it fill the zones by others.
 
 ### Checks and proposals (5.5)
 
@@ -382,7 +446,7 @@ Both boards are routed already, so a new placement costs routing there. The bar 
 
 Real graphics hardware wasn't available to measure.
 
-## 8. Milestones
+## 9. Milestones
 
 | M | Scope | Status |
 |---|---|---|
@@ -391,10 +455,10 @@ Real graphics hardware wasn't available to measure.
 | 5.3 | Routing: drawing tracks, vias, editing both, what is connected and what is missing, clearances | done |
 | 5.4 | Advanced editing: board outline, copper zones and their filling, keep-out areas, drawings, texts, copper layers | done |
 | 5.5 | Analysis, Optimize, Learn and AI inside Studio, with approvals | done |
-| 5.6 | Version history, export validation in KiCad, performance, shortcuts, documentation | planned |
+| 5.6 | Professionalization: versions, comparison, recovery, every file opened by KiCad, speed on large boards, three browsers, shortcuts | done |
 
 Undo, redo and drafts were moved from 5.6 to 5.2: an editor that can't undo isn't usable, and adding history later
-would mean rewriting every operation. 5.6 keeps version history, recovery tests and polish.
+would mean rewriting every operation.
 
 ### What 5.1 consists of
 
@@ -407,7 +471,7 @@ would mean rewriting every operation. 5.6 keeps version history, recovery tests 
 7. Route `/projects/{p}/designs/{d}/studio` with its own full-width layout and the same session guard.
 8. Tests: geometry and picking derived by hand from the reference board; `real-boards.test.ts` on ten KiCad 5.1 to
    9.0 boards (Studio's object counts and per-net lengths must equal the engine's, and every object must be found
-   at its own position); one browser test. Section 7 is measured by hand, not in CI.
+   at its own position); one browser test. Section 8 is measured by hand, not in CI.
 
 No API, database, authorization or parser change.
 
@@ -487,3 +551,26 @@ No API, database, authorization or parser change.
    `checks.test.ts`, `proposals.test.ts`, `preview.test.ts`, `assistant.test.ts` and `studio.test.tsx` cover the browser;
    `e2e/studio.spec.ts` checks an edited board with KiCad and takes a proposal, `e2e/analysis.spec.ts` follows a finding into Studio.
    The assistant is tested with a scripted provider. No real model has answered in Studio yet: there was no key to try one.
+
+### What 5.6 consists of
+
+1. Engine: `via_opt/rebase.py` (edits made on one revision, for another one). `via_eda/open_board.py` has KiCad open a board and count
+   what is in it.
+2. API: migration `0013` (a name and KiCad's reading on every revision), `PATCH /revisions/{id}`, `POST /revisions/{id}/restore`,
+   `POST /designs/{id}/draft/bring-over` ([API_SPEC.md](API_SPEC.md)). A save that KiCad can't open fails with
+   `kicad_cannot_open`. Naming, restoring and bringing over need the editor role; the rules of access are unchanged.
+3. Browser, no React: `compare.ts` (what is different between two boards) and `comparison.ts` (the other board beside the one
+   that is open), `unsent.ts` (edits kept in the browser until VIA has them), `leftovers.ts` (edits to another revision),
+   `lib/revisions.ts` (what is said about a version).
+4. Interface: the Versions tab (`versions-panel.tsx`, `differences-panel.tsx`), the bar over the board while two versions are
+   compared (`comparison-bar.tsx`), the lines for edits that aren't on this board (`notices.tsx`), a question before signing out
+   while edits are only in this browser.
+5. Speed: section 6 says what was changed, section 8 what it gave.
+6. Shortcuts: Shift+V for the versions, O for the other board, Ctrl+F for a component, Enter in a filter for its first match.
+   The list behind "?" has all of them.
+7. Tests: `test_rebase.py` by hand, `test_rebase_real.py` on real boards that KiCad 5.1 to 9 wrote and somebody else has saved;
+   `compare.test.ts` by hand, and `edit-parity.test.ts` on all 14 boards; `leftovers.test.ts` and `draft-sync.test.ts` with a server that is away, signs people out or
+   has a newer revision; `tests/unit/eda` and `tests/integration` for a file that KiCad can't open, for names, restoring and who may
+   do it. `e2e/studio.spec.ts` names and compares versions too, and runs in **Chromium, Firefox and WebKit**.
+8. Found by running in Firefox: the pages outside Studio painted nothing there while they faded in (a blur over glass panels), and
+   text typed or filled in before a page's code ran was lost. Both are fixed.
