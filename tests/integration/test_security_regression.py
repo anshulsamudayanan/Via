@@ -89,6 +89,10 @@ BODIES = {
         **{"keep": 0, "append": [], "cursor": 0},
     },
     ("POST", "/api/v1/designs/{design_id}/draft/save"): {"revision_id": "{revision_id}", "version": None},
+    ("POST", "/api/v1/designs/{design_id}/draft/bring-over"): {
+        **{"revision_id": "{revision_id}", "version": None, "made_on": "{revision_id}"},
+        "changes": [{"kind": "fill_zones", "target": {"kind": "zones", "id": "zones"}, "after": {}}],
+    },
     ("POST", "/api/v1/designs/{design_id}/draft/fill"): {"revision_id": "{revision_id}", "version": None},
     ("POST", "/api/v1/designs/{design_id}/draft/check"): {"revision_id": "{revision_id}", "version": None},
     ("POST", "/api/v1/designs/{design_id}/draft/optimize"): {

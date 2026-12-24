@@ -34,7 +34,7 @@ MEMBER_LOOKUP_PER_USER = Limit("member-lookup-user", 30, 3600)
 UPLOADS_PER_USER = Limit("upload-user", 60, 3600)
 ANALYSES_PER_USER = Limit("analysis-user", 60, 3600)
 FILLS_PER_USER = Limit("fill-user", 120, 3600)
-#: Checks and optimizations of a board that is being edited.
+#: Checks and optimizations of a board that is being edited, and bringing edits over from another revision.
 DRAFT_CHECKS_PER_USER = Limit("draft-check-user", 120, 3600)
 AI_REQUESTS_PER_USER = Limit("ai-user", 30, 3600)
 FEEDBACK_PER_USER = Limit("feedback-user", 120, 3600)

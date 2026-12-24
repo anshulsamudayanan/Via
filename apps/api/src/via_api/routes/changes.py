@@ -15,14 +15,14 @@ from fastapi import APIRouter, Query, Response, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from via_opt import EXPORTABLE, ChangeKind, Target
-from via_opt.changes import STORABLE
+from via_opt.changes import STORABLE, Remark
 
 from via_api.deps import DB, AppSettings, Client, CurrentAuth, Limiter, Queue, Storage
 from via_api.errors import APIError, error_responses, not_found
 from via_api.models import ChangeSet, DesignRevision
 from via_api.models.enums import ProjectRole
 from via_api.parsing.importer import source_file
-from via_api.ratelimit import ANALYSES_PER_USER
+from via_api.ratelimit import ANALYSES_PER_USER, DRAFT_CHECKS_PER_USER
 from via_api.schemas.pcb import RevisionOut
 from via_api.services import changes as svc
 from via_api.services import designs as design_svc
@@ -325,6 +325,19 @@ class DraftVersion(BaseModel):
     version: uuid.UUID
 
 
+class EditsElsewhere(DraftRef):
+    made_on: uuid.UUID = Field(description="The revision that ``changes`` were made on")
+    changes: list[EditIn] = Field(min_length=1, max_length=svc.MAX_CHANGES)
+
+
+class EditsHere(BaseModel):
+    changes: list[dict[str, Any]] = Field(
+        description="What can be made here, as ``PATCH /designs/{id}/draft`` takes it"
+    )
+    refused: list[RefusedChange] = Field(description="What can't, and why")
+    notes: list[RefusedChange] = Field(description="Those of ``changes`` that are worth a second look, and why")
+
+
 @router.get("/designs/{design_id}/draft", response_model=DraftOut, responses=error_responses(401, 404, 409))
 def get_draft(
     design_id: uuid.UUID, revision_id: uuid.UUID, db: DB, ctx: CurrentAuth, settings: AppSettings
@@ -359,6 +372,26 @@ def discard_draft(design_id: uuid.UUID, revision_id: uuid.UUID, db: DB, ctx: Cur
     drafts_svc.discard(db, ctx, design_id, revision_id)
     db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/designs/{design_id}/draft/bring-over", response_model=EditsHere,
+             responses=error_responses(401, 403, 404, 409, 422, 429))  # fmt: skip
+def bring_edits_over(
+    design_id: uuid.UUID, body: EditsElsewhere, db: DB, storage: Storage, ctx: CurrentAuth, limiter: Limiter
+) -> EditsHere:
+    """What becomes of unsaved edits to another revision on the current one, as it is with your draft in ``version``.
+
+    Nothing is changed or stored: add ``changes`` to the draft to have them. Where the revisions differ in the same
+    value, yours is in ``changes`` and ``notes`` says so."""
+    limiter.hit(DRAFT_CHECKS_PER_USER, str(ctx.user.id))
+    edits = [drafts_svc.as_change(c.model_dump()) for c in body.changes]
+    made = drafts_svc.bring_over(db, storage, ctx, design_id, body.revision_id, body.version, body.made_on, edits)
+
+    def remarks(about: list[Remark]) -> list[RefusedChange]:
+        return [RefusedChange(target=c.target.model_dump(), reason=f"{why[:1].upper()}{why[1:]}.") for c, why in about]
+
+    fit = [c.model_dump(mode="json", include={"kind", "target", "after"}) for c in made.changes]
+    return EditsHere(changes=fit, refused=remarks(made.refused), notes=remarks(made.notes))
 
 
 @router.post("/designs/{design_id}/draft/save", response_model=ChangeSetOut, status_code=status.HTTP_202_ACCEPTED,

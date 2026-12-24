@@ -359,6 +359,81 @@ def test_edits_to_an_older_revision_are_kept_but_not_saved_over_a_newer_one(clie
     assert studio.save().status_code == 202
 
 
+def test_unsaved_edits_can_go_on_on_a_newer_revision(client, make_client, setup):
+    project, design, studio, parts = setup
+    r1, r2, r3 = parts["R1"], parts["R2"], parts["R3"]
+
+    def new(ident: str, ref: str, **after) -> dict:
+        placed = {"copy_of": r1["id"], "x": 5, "y": 20, "rotation": 0, "side": "top", "reference": ref, **after}
+        return {"kind": "add_component", "target": {"kind": "component", "id": ident, "label": ref}, "after": placed}
+
+    mine = [
+        edit(r1, x=6),
+        edit(r2, locked=True, y=9),
+        {**edit(r3), "kind": "remove_component"},
+        new(str(uuid.uuid4()), "R4"),
+    ]
+    # Meanwhile somebody saves the board with R2 turned and moved, and with another new part called R4.
+    theirs = [edit(r2, y=7, rotation=90), new(str(uuid.uuid4()), "R4", y=25)]
+    cs = client.post(f"/api/v1/designs/{design['id']}/change-sets", json={"changes": theirs}).json()
+    client.post(f"/api/v1/change-sets/{cs['id']}/apply")
+    current = client.get(f"/api/v1/designs/{design['id']}").json()["current_revision"]["id"]
+    here = Studio(client, design["id"], current)
+    here.send(0, ("Move R3", [edit(r3, x=30)]))  # there are unsaved edits to that one as well
+
+    def bring(**other):
+        body = {
+            "revision_id": current,
+            "version": here.version,
+            "made_on": studio.revision_id,
+            "changes": mine,
+            **other,
+        }
+        return client.post(f"{here.url}/bring-over", json=body)
+
+    got = bring().json()
+    assert [(c["kind"], c["target"]["label"], c["after"]) for c in got["changes"]] == [
+        ("edit_component", "R1", {"x": 6}),
+        ("edit_component", "R2", {"locked": True, "y": 9}),
+        ("remove_component", "R3", {}),
+        ("add_component", "R5", {**mine[3]["after"], "reference": "R5"}),
+    ]
+    assert got["refused"] == []
+    assert [(n["target"]["label"], n["reason"]) for n in got["notes"]] == [
+        ("R5", "It was called R4, which another part is by now."),
+        ("R2", "Position changed there too, and your edit replaces that."),
+        ("R3", "Position changed there too, and your edit removes it."),
+    ]
+    assert len(here.get()["transactions"]) == 1  # nothing was stored
+    # They are edits like any other then, and are saved with those that were there.
+    assert here.send(1, ("Edits to r1", got["changes"])).status_code == 200
+    assert here.save().status_code == 202
+    saved = client.get(f"/api/v1/designs/{design['id']}/change-sets").json()[0]
+    now = parts_of(client.get(f"/api/v1/change-sets/{saved['id']}/download").content)
+    assert set(now) == {"R1", "R2", "R4", "R5"}
+    assert (now["R2"].locked, now["R2"].position.y, now["R2"].rotation) == (True, 9, 90)
+
+    # On that revision there is nothing left to do, and only what is wrong is refused.
+    latest = client.get(f"/api/v1/designs/{design['id']}").json()["current_revision"]["id"]
+    again = {"revision_id": latest, "version": None}
+    assert bring(**again, changes=mine[:3]).json() == {"changes": [], "refused": [], "notes": []}
+    (no,) = bring(**again, changes=[edit(r3, x=1)]).json()["refused"]
+    assert (no["target"]["label"], no["reason"]) == ("R3", "Component R3 isn't in this revision.")
+    # It needs the current revision, the draft as it is, a revision of this design, and somebody who may edit.
+    assert bring().json()["error"]["code"] == "base_not_current"
+    assert bring(**{**again, "version": str(uuid.uuid4())}).json()["error"]["code"] == "draft_conflict"
+    assert bring(**again, made_on=str(uuid.uuid4())).status_code == 404
+    twice = [{**edit(r1), "kind": "remove_component"}, edit(r1, x=1)]
+    assert bring(**again, changes=twice).json()["error"]["message"] == "R1 was deleted earlier and can't be changed."
+    viewer = make_client()
+    register(viewer, "bring-viewer@example.com")
+    client.post(
+        f"/api/v1/projects/{project['id']}/members", json={"email": "bring-viewer@example.com", "role": "viewer"}
+    )
+    body = {**again, "made_on": studio.revision_id, "changes": mine}
+    assert viewer.post(f"{here.url}/bring-over", json=body).status_code == 403
+
+
 def test_drafts_are_private_and_need_the_editor_role(client, make_client, setup):
     project, design, studio, parts = setup
     studio.send(0, ("Move R1", [edit(parts["R1"], x=6)]))

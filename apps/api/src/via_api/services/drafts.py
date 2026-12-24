@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from via_opt import Change, ChangeKind, collapse, without_noops
+from via_opt import Change, ChangeKind, Rebased, apply, collapse, rebase, without_noops
 
 from via_api.errors import APIError
 from via_api.models import ChangeSet, Design, DesignChange, DesignDraft, DesignRevision, DraftTransaction
@@ -177,12 +177,33 @@ def net_changes(
         raise _conflict()
     if draft is None:
         return design, revision, None, []
-    made = [as_change(c) for t in transactions(db, draft)[: draft.cursor] for c in t.changes]
+    net = _merged([as_change(c) for t in transactions(db, draft)[: draft.cursor] for c in t.changes])
+    return design, revision, draft, without_noops(changes_svc.check(_load_design(db, storage, revision), net))
+
+
+def _merged(made: list[Change]) -> list[Change]:
     try:
-        net = collapse(made)
+        return collapse(made)
     except ValueError as exc:
         raise APIError(422, "invalid_change", f"{exc}.") from None
-    return design, revision, draft, without_noops(changes_svc.check(_load_design(db, storage, revision), net))
+
+
+def bring_over(
+    db: Session,
+    storage: StorageBackend,
+    ctx: AuthContext,
+    design_id: uuid.UUID,
+    revision_id: uuid.UUID,
+    version: uuid.UUID | None,
+    made_on: uuid.UUID,
+    edits: list[Change],
+) -> Rebased:
+    """What becomes of ``edits`` to the revision ``made_on`` on the current one, as the draft in this version has it.
+    Nothing is stored."""
+    design, revision, _, net = net_changes(db, storage, ctx, design_id, revision_id, version)
+    origin = design_svc.resolve_parsed_revision(db, design, made_on)
+    board = apply(_load_design(db, storage, revision), net, copy=False)
+    return rebase(_load_design(db, storage, origin), board, _merged(edits))
 
 
 def save(

@@ -12,6 +12,7 @@ from via_opt.engine import OPTIMIZER_VERSION, OptimizationResult, optimize
 from via_opt.lifecycle import lifecycle
 from via_opt.modules import MODULES, ModuleSpec
 from via_opt.objectives import METRIC_FOR, Objective, metrics
+from via_opt.rebase import Rebased, rebase
 from via_opt.rules import ConstraintResult, ConstraintStatus
 
 __all__ = [
@@ -29,6 +30,7 @@ __all__ = [
     "ModuleSpec",
     "Objective",
     "OptimizationResult",
+    "Rebased",
     "Requirement",
     "Score",
     "Target",
@@ -42,6 +44,7 @@ __all__ = [
     "metrics",
     "optimize",
     "pareto_front",
+    "rebase",
     "resolve",
     "without_noops",
 ]

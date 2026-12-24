@@ -75,8 +75,8 @@ STATE_KINDS = {
     ChangeKind.EDIT_VIA: ChangeKind.EDIT_VIA,
     **{k: k for k in (ChangeKind.EDIT_ZONE, ChangeKind.EDIT_GRAPHIC, ChangeKind.EDIT_TEXT, ChangeKind.EDIT_LAYER)},
 }  # fmt: skip
-_ADDS = {k for k in ChangeKind if k.value.startswith("add_")}
-_REMOVES = {k for k in ChangeKind if k.value.startswith("remove_")}
+ADDS = {k for k in ChangeKind if k.value.startswith("add_")}
+REMOVES = {k for k in ChangeKind if k.value.startswith("remove_")}
 _MAPS = {"properties", "flags", "pad_nets"}
 
 
@@ -90,7 +90,7 @@ _AFTER: dict[ChangeKind, type[BaseModel]] = {
     ChangeKind.EDIT_GRAPHIC: states.GraphicState, ChangeKind.ADD_GRAPHIC: states.NewGraphic,
     ChangeKind.EDIT_TEXT: states.TextState, ChangeKind.ADD_TEXT: states.NewText,
     ChangeKind.EDIT_LAYER: states.LayerState, ChangeKind.SET_COPPER_LAYER_COUNT: states.CopperCount,
-    **dict.fromkeys((*_REMOVES, ChangeKind.FILL_ZONES), states.After),
+    **dict.fromkeys((*REMOVES, ChangeKind.FILL_ZONES), states.After),
 }  # fmt: skip
 
 
@@ -134,7 +134,7 @@ class Change(BaseModel):
         except ValidationError as exc:
             errors = (f"{'.'.join(map(str, e['loc'])) or self.kind.value}: {e['msg']}" for e in exc.errors())
             raise ValueError("; ".join(errors)) from None
-        if self.kind in _ADDS:
+        if self.kind in ADDS:
             try:
                 self.target.id = str(uuid.UUID(self.target.id))
             except ValueError:
@@ -174,27 +174,28 @@ def collapse(changes: list[Change]) -> list[Change]:
         old = net.get(key)
         if old is None:
             net[key] = ch.model_copy(update={"kind": STATE_KINDS.get(ch.kind, ch.kind)})
-        elif old.kind in _REMOVES:
+        elif old.kind in REMOVES:
             raise ValueError(f"{ch.target.name} was deleted earlier and can't be changed")
-        elif ch.kind in _REMOVES:
-            if old.kind in _ADDS:
+        elif ch.kind in REMOVES:
+            if old.kind in ADDS:
                 del net[key]
             else:
                 net[key] = ch
-        elif ch.kind in STATE_KINDS or (ch.kind == old.kind and ch.kind not in _ADDS):
+        elif ch.kind in STATE_KINDS or (ch.kind == old.kind and ch.kind not in ADDS):
             net[key] = old.model_copy(update={"after": _merge(old.after, ch.after)})
         else:
             raise ValueError(f"{ch.target.name} is changed in two ways that can't be combined")
     return list(net.values())
 
 
-def _same(name: str, a: Any, b: Any) -> bool:
+def same(name: str, a: Any, b: Any) -> bool:
+    """Whether ``a`` is what ``b`` sets the value called ``name`` to."""
     if name in _MAPS:
-        return all(_same("", (a or {}).get(k) or None, v or None) for k, v in b.items())
+        return all(same("", (a or {}).get(k) or None, v or None) for k, v in b.items())
     if isinstance(b, dict):
-        return all(_same(k, (a or {}).get(k), v) for k, v in b.items())
+        return all(same(k, (a or {}).get(k), v) for k, v in b.items())
     if isinstance(b, (list, tuple)):  # corners, layers
-        return isinstance(a, (list, tuple)) and len(a) == len(b) and all(map(_same, [""] * len(b), a, b))
+        return isinstance(a, (list, tuple)) and len(a) == len(b) and all(map(same, [""] * len(b), a, b))
     if isinstance(b, float) and isinstance(a, (int, float)):
         d = abs(a - b)
         return min(d, 360 - d) < 1e-6 if name == "rotation" else d < 1e-6
@@ -205,7 +206,7 @@ def without_noops(changes: list[Change]) -> list[Change]:
     """Drop what a change sets to the value it already has (``before`` has to be filled in)."""
     out = []
     for ch in changes:
-        if ch.kind in _ADDS or ch.kind in _REMOVES or (ch.kind == ChangeKind.FILL_ZONES and ch.before["zones"]):
+        if ch.kind in ADDS or ch.kind in REMOVES or (ch.kind == ChangeKind.FILL_ZONES and ch.before["zones"]):
             out.append(ch)
             continue
         before: dict[str, Any] = {}
@@ -213,11 +214,11 @@ def without_noops(changes: list[Change]) -> list[Change]:
         for k, v in ch.after.items():
             was = ch.before.get(k)
             if k in _MAPS:
-                v = {n: x for n, x in v.items() if not _same(k, was, {n: x})}
+                v = {n: x for n, x in v.items() if not same(k, was, {n: x})}
                 was = {n: (was or {}).get(n) for n in v}
                 if not v:
                     continue
-            if not _same(k, was, v):
+            if not same(k, was, v):
                 before[k], after[k] = was, v
         if after:
             out.append(ch.model_copy(update={"after": after, "before": before}))
@@ -265,10 +266,21 @@ _SHOWN = {"graphic": "drawing"}
 _INNER = re.compile(r"In\d{1,2}\.Cu")
 
 
-def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
+#: A change, and what there is to say about it.
+Remark = tuple[Change, str]
+
+
+def ids_on(design: PCBDesign) -> set[str | None]:
+    """Of the parts, the copper and all that is drawn."""
+    found = (design.components, design.tracks, design.vias, design.zones, design.texts, design.graphics)
+    return {o.id for objects in (*found, own_edges(design)) for o in objects}
+
+
+def resolve(design: PCBDesign, changes: list[Change], refused: list[Remark] | None = None) -> list[Change]:
     """``changes`` with ``before`` read from the design they apply to (never trusted from the caller).
 
-    Raises ``LookupError`` or ``ValueError`` with a readable reason when one can't be applied to it."""
+    Raises ``LookupError`` or ``ValueError`` with a readable reason when one can't be applied to it. With a list for
+    what is ``refused``, that change goes there with the reason, and the others are made without it."""
     comps = {c.id: c for c in design.components}
     count = next((ch.after["count"] for ch in changes if ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT), None)
     layers = design.layers if count is None else with_copper_layers(design, count).layers
@@ -282,54 +294,69 @@ def resolve(design: PCBDesign, changes: list[Change]) -> list[Change]:
     }  # fmt: skip
     version = int(design.source.format_version or 0) if (design.source.format_version or "").isdigit() else 0
     nets = {n.name for n in design.nets}
-    taken = {*comps, *(i for noun, found in objects.items() if noun != "layer" for i in found)}
-    out = []
-    for ch in changes:
+    taken = ids_on(design)
+
+    def before(ch: Change) -> dict[str, Any]:
         a, tid, name = ch.after, ch.target.id, ch.target.name
-        before: dict[str, Any]
-        if ch.kind in _ADDS:
-            if tid in taken:
-                raise ValueError(f"{name} is already on the board")
-            taken.add(tid)
+        if ch.kind in ADDS and tid in taken:
+            raise ValueError(f"{name} is already on the board")
         if ch.kind in _COMPONENT_KINDS:
             c = comps.get(a["copy_of"] if ch.kind == ChangeKind.ADD_COMPONENT else tid)
             if c is None:
-                raise LookupError(f"component {name} isn't in this revision")
+                missing = "the part it is a copy of" if ch.kind == ChangeKind.ADD_COMPONENT else f"component {name}"
+                raise LookupError(f"{missing} isn't in this revision")
             if ch.kind == ChangeKind.REMOVE_COMPONENT:
-                before = {**_state(c, {"x", "y", "rotation", "side", "reference", "value"}), "footprint": c.footprint}
-            else:
-                _check_state(design, c, a, version, nets, name)
-                before = {} if ch.kind == ChangeKind.ADD_COMPONENT else _state(c, set(a), a)
-        elif ch.kind == ChangeKind.SET_OUTLINE_RECT:
-            before = design.outline.bbox.model_dump() if design.outline.bbox else {}
-        elif ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT:
-            before = {"count": sum(la.kind == LayerKind.COPPER for la in design.layers)}
-        elif ch.kind == ChangeKind.FILL_ZONES:
-            before = {"zones": len(poured(design, changes))}
-        elif ch.kind == ChangeKind.EDIT_LAYER and (tid in gone or (tid not in known and _INNER.fullmatch(tid))):
-            before = dict(a)  # it goes, or it came and went while editing: nothing is left to change
-        else:
-            noun = _noun(ch.kind)
-            obj = objects[noun].get(tid)
-            if obj is None and ch.kind not in _ADDS:
-                raise LookupError(f"{_SHOWN.get(noun, noun)} {ch.target.label or tid} isn't in this revision")
-            now = _STATES[noun](obj) if obj is not None else {}
-            if ch.kind in _REMOVES:
-                before = now
-            else:
-                if noun == "track" and obj is not None and obj.kind != "segment" and not {"start", "end"}.isdisjoint(a):
-                    raise ValueError("only straight tracks can have their ends moved")
-                if noun in {"zone", "graphic"} and obj is not None:
-                    board.check_rounded(obj, a)
-                _check_object(noun, a, now, layers, nets, version)
-                before = {k: now[k] for k in a if k in now}
-        out.append(ch.model_copy(update={"before": before}))
-    _check_references(design, out)
-    _check_layer_names(layers, out)
+                return {**_state(c, {"x", "y", "rotation", "side", "reference", "value"}), "footprint": c.footprint}
+            _check_state(design, c, a, version, nets, name)
+            return {} if ch.kind == ChangeKind.ADD_COMPONENT else _state(c, set(a), a)
+        if ch.kind == ChangeKind.SET_OUTLINE_RECT:
+            return design.outline.bbox.model_dump() if design.outline.bbox else {}
+        if ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT:
+            return {"count": sum(la.kind == LayerKind.COPPER for la in design.layers)}
+        if ch.kind == ChangeKind.FILL_ZONES:
+            return {"zones": len(poured(design, changes))}
+        if ch.kind == ChangeKind.EDIT_LAYER and (tid in gone or (tid not in known and _INNER.fullmatch(tid))):
+            return dict(a)  # it goes, or it came and went while editing: nothing is left to change
+        noun = _noun(ch.kind)
+        obj = objects[noun].get(tid)
+        if obj is None and ch.kind not in ADDS:
+            raise LookupError(f"{_SHOWN.get(noun, noun)} {ch.target.label or tid} isn't in this revision")
+        now: dict[str, Any] = _STATES[noun](obj) if obj is not None else {}
+        if ch.kind in REMOVES:
+            return now
+        if noun == "track" and obj is not None and obj.kind != "segment" and not {"start", "end"}.isdisjoint(a):
+            raise ValueError("only straight tracks can have their ends moved")
+        if noun in {"zone", "graphic"} and obj is not None:
+            board.check_rounded(obj, a)
+        _check_object(noun, a, now, layers, nets, version)
+        return {k: now[k] for k in a if k in now}
+
+    out = []
+    for ch in changes:
+        try:
+            out.append(ch.model_copy(update={"before": before(ch)}))
+        except (LookupError, ValueError) as exc:
+            if refused is None:
+                raise
+            refused.append((ch, str(exc)))
+            continue
+        if ch.kind in ADDS:
+            taken.add(ch.target.id)
+    while clash := [*taken_references(design, out), *_taken_layer_names(layers, out)]:
+        if refused is None:
+            raise ValueError(clash[0][1])
+        refused += clash
+        left_out = {id(ch) for ch, _ in clash}
+        out = [ch for ch in out if id(ch) not in left_out]
     if gone:  # after everything else that happens to the board
         rest = apply(design, [ch for ch in out if ch.kind != ChangeKind.SET_COPPER_LAYER_COUNT])
         if users := users_of(rest, gone):
-            raise ValueError(f"{' and '.join(sorted(gone))} can't go while something is on it: {', '.join(users)}")
+            reason = f"{' and '.join(sorted(gone))} can't go while something is on it: {', '.join(users)}"
+            if refused is None:
+                raise ValueError(reason)
+            fewer = [ch for ch in changes if ch.kind == ChangeKind.SET_COPPER_LAYER_COUNT]
+            refused[:] = [(ch, reason) for ch in fewer]  # the layers stay, so the others are looked at once more
+            return resolve(design, [ch for ch in changes if ch not in fewer], refused)
     return out
 
 
@@ -428,34 +455,28 @@ def _check_state(design: PCBDesign, c: Component, a: dict[str, Any], version: in
         raise ValueError("the board has no copper layer on the other side")
 
 
-def _check_references(design: PCBDesign, changes: list[Change]) -> None:
-    """A new reference must be free once all changes are made (so two parts can swap theirs)."""
+def taken_references(design: PCBDesign, changes: list[Change]) -> list[Remark]:
+    """A new reference must be free once all changes are made (so two parts can swap theirs). Those that aren't."""
     refs = {c.id: c.reference for c in design.components}
-    new: list[str] = []
+    new: list[Change] = []
     for ch in changes:
         if ch.kind == ChangeKind.REMOVE_COMPONENT:
             refs.pop(ch.target.id, None)
         elif "reference" in ch.after and ch.after["reference"] != refs.get(ch.target.id):
             refs[ch.target.id] = ch.after["reference"]
-            new.append(ch.after["reference"])
+            new.append(ch)
     used = Counter(refs.values())
-    taken = next((r for r in new if used[r] > 1), None)
-    if taken is not None:
-        raise ValueError(f"{taken} is already used by another component")
+    named = [(ch, ch.after["reference"]) for ch in new]
+    return [(ch, f"{ref} is already used by another component") for ch, ref in named if used[ref] > 1]
 
 
-def _check_layer_names(layers: list[Layer], changes: list[Change]) -> None:
-    """KiCad takes a layer by its name, so no two may be called the same."""
+def _taken_layer_names(layers: list[Layer], changes: list[Change]) -> list[Remark]:
+    """KiCad takes a layer by its name, so no two may be called the same. The changes that would do that."""
     names = {la.name: la.user_name or la.name for la in layers}
-    new = {
-        ch.target.id: ch.after["user_name"] or ch.target.id
-        for ch in changes
-        if ch.kind == ChangeKind.EDIT_LAYER and "user_name" in ch.after and ch.target.id in names
-    }
-    used = Counter({**names, **new}.values())
-    taken = next((n for n in new.values() if used[n] > 1), None)
-    if taken is not None:
-        raise ValueError(f"{taken} is already the name of another layer")
+    renames = [ch for ch in changes if ch.kind == ChangeKind.EDIT_LAYER and "user_name" in ch.after]
+    new = [(ch, ch.after["user_name"] or ch.target.id) for ch in renames if ch.target.id in names]
+    used = Counter({**names, **{ch.target.id: name for ch, name in new}}.values())
+    return [(ch, f"{name} is already the name of another layer") for ch, name in new if used[name] > 1]
 
 
 # ------------------------------------------------------------------- apply to the model
@@ -584,7 +605,7 @@ def apply(design: PCBDesign, changes: list[Change], *, copy: bool = True) -> PCB
             set_state(comps[tid], a, flip)
         elif ch.kind == ChangeKind.ADD_COMPONENT:
             out.components.append(_new_component(bases[a["copy_of"]], ch, flip))
-        elif ch.kind in _REMOVES:
+        elif ch.kind in REMOVES:
             gone.add(tid)
         elif ch.kind == ChangeKind.ADD_TRACK:
             out.tracks.append(_new_track(ch))
