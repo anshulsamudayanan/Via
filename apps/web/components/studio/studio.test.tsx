@@ -193,6 +193,26 @@ describe("Studio", () => {
     expect(await screen.findByRole("dialog", { name: "Keyboard and mouse" })).toBeTruthy();
   });
 
+  it("finds a component from the keyboard, also when the list is closed", async () => {
+    await open();
+    const listed = () => within(screen.getByRole("list", { name: "Components" })).getAllByRole("listitem").map((l) => l.textContent.slice(0, 2));
+    await userEvent.click(screen.getByRole("tab", { name: "Nets" }));
+    await userEvent.click(screen.getByRole("button", { name: "Browser panel" }));
+    const find = () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "f", ctrlKey: true });
+    find();
+    expect(document.activeElement).toBe(screen.getByLabelText("Filter components"));
+    await userEvent.keyboard("c1{Enter}");
+    expect(properties().getByLabelText<HTMLInputElement>("Reference").value).toBe("C1");
+    expect(document.activeElement).toBe(document.body); // the next key is for the board
+    find();
+    await userEvent.keyboard("j"); // it was selected, so this replaces it
+    expect(listed()).toEqual(["J1"]);
+    await userEvent.keyboard("{Escape}");
+    expect(listed()).toEqual(["C1", "H1", "J1", "R1"]);
+    await userEvent.keyboard("{Escape}");
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("lists what is wrong with the board's connections, and what can't be told", async () => {
     const d = structuredClone(normalized);
     d.tracks.splice(1, 1); // the VCC track from (109.175, 105) to (140, 105)

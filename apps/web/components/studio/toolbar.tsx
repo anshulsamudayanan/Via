@@ -36,7 +36,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Place a corner", "Click or Enter"], ["Rectangle or circle in one go", "Drag"], ["Close the shape", "Click its first corner, or twice"], ["Stop, and keep the shape", "Esc or right click"], ["Take back the last corner", "Backspace"],
   ]],
   ["Select", [
-    ["Select tool", "S"], ["Add or remove from selection", "Shift or Ctrl + click"], ["Next object under the pointer", "Click again"], ["Select what is inside", "Drag left to right"],
+    ["Select tool", "S"], ["Find a component", "Ctrl + F, then Enter"], ["Add or remove from selection", "Shift or Ctrl + click"], ["Next object under the pointer", "Click again"], ["Select what is inside", "Drag left to right"],
     ["Select what is touched", "Drag right to left"], ["The whole track, up to its pads", "T"], ["Everything", "Ctrl + A"], ["Highlight the selected net", "N"], ["Object menu", "Right click"], ["Clear selection, then highlight", "Esc"],
   ]],
   ["View", [
@@ -174,6 +174,7 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
       <Dialog open={help} onOpenChange={setHelp}>
         <DialogContent title="Keyboard and mouse">
           <div className="max-h-[60vh] space-y-4 overflow-y-auto text-[13px]">
+            <p className="text-xs text-muted">On a Mac, Command does what Ctrl does here.</p>
             {SHORTCUTS.map(([group, list]) => (
               <section key={group} aria-label={group}>
                 <h3 className="mb-1.5 text-xs font-medium">{group}</h3>

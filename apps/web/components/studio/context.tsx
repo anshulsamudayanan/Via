@@ -31,6 +31,8 @@ export interface StudioValue {
   openCurrent: (now?: Revision) => void;
   /** A revision of the design has another name. */
   onRevision: (now: Revision) => void;
+  /** Opens the list of components, and puts the cursor into its filter. */
+  find: () => void;
   /** Opens a tab of the panel under the board. */
   showResults: (tab: PanelPrefs["results"]) => void;
   /** Opens a tab of the panel on the right. */

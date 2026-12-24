@@ -7,6 +7,7 @@ import { FolderX } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { useApi } from "@/components/api-context";
 import { useSession } from "@/components/session";
@@ -37,7 +38,7 @@ import { RouteOptions } from "./route-options";
 import { SidePanel } from "./side-panel";
 import { StatusBar } from "./status-bar";
 import { Toolbar } from "./toolbar";
-import { useShortcuts } from "./use-shortcuts";
+import { enter, useShortcuts } from "./use-shortcuts";
 
 /** Loads the design and its parsed board, then opens the workspace. */
 export function Studio() {
@@ -242,7 +243,11 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   }, [setPanels]);
   const showResults = useCallback((tab: PanelPrefs["results"]) => update((was) => results(tab, was)), [update]);
   const showAside = useCallback((aside: PanelPrefs["aside"]) => update({ right: true, aside }), [update]);
-  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, leftovers, project, design, revision, openCurrent, onRevision, showResults, showAside };
+  const find = useCallback(() => {
+    flushSync(() => update({ left: true, browse: "parts" }));
+    enter('[aria-label="Filter components"]');
+  }, [update]);
+  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, leftovers, project, design, revision, openCurrent, onRevision, find, showResults, showAside };
 
   useEffect(() => onShow({ controller, showResults }), [onShow, controller, showResults]);
   const notice = useRef<number | null>(null);

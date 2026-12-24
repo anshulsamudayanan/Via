@@ -1,7 +1,9 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
+import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { Badge, Button, CountUp, EmptyState, ErrorState, Spinner } from "../index";
+import { Badge, Button, CountUp, EmptyState, ErrorState, Input, Spinner } from "../index";
 
 afterEach(cleanup);
 
@@ -45,6 +47,21 @@ describe("design system", () => {
 });
 
 describe("forms and overlays", () => {
+  it("Input keeps what was typed before the page's code ran", () => {
+    function Form() {
+      const [form, setForm] = useState({ email: "", password: "" });
+      const box = (key: keyof typeof form) => <Input aria-label={key} value={form[key]} onChange={(e) => setForm((f) => ({ ...f, [key]: e.target.value }))} />;
+      return <form>{box("email")}{box("password")}<output>{form.email} {form.password}</output></form>;
+    }
+    const container = document.body.appendChild(document.createElement("div"));
+    container.innerHTML = renderToString(<Form />);
+    const boxes = [...container.querySelectorAll("input")];
+    boxes.forEach((el, i) => (el.value = ["ada@example.com", "secret"][i]!));
+    render(<Form />, { container, hydrate: true });
+    expect(container.querySelector("output")!.textContent).toBe("ada@example.com secret");
+    expect(boxes.map((el) => el.value)).toEqual(["ada@example.com", "secret"]);
+  });
+
   it("Field wires label, error and aria attributes to the control", async () => {
     const { Field, Input } = await import("../index");
     render(<Field label="Email" error="Enter a valid email address.">{(p) => <Input {...p} />}</Field>);

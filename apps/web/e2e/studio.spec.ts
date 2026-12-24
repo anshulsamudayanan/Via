@@ -2,16 +2,25 @@ import fs from "node:fs";
 
 import { expect, test } from "@playwright/test";
 
-import { chooseFile, createProject, REFERENCE_BOARD, register, uniqueEmail } from "./helpers";
+import { chooseFile, createProject, REFERENCE_BOARD, register, signIn } from "./helpers";
 
 /**
  * VIA Studio on a real parsed board, in a real browser: the canvas, picking, box selection, nets and the object
  * menu, then editing, from dragging a part and routing a net to the KiCad file of the next revision. Positions come from the board
  * file (R1 at 110, 110; the board is 50 x 30 mm). isolation.spec.ts checks that other people can't open it.
+ *
+ * It runs in Chromium first, then in Firefox and WebKit, all with the account that the first one makes.
  */
-test("studio opens a parsed board, selects and edits objects, and saves the next revision", async ({ page }) => {
-  await register(page, "Studio Engineer", uniqueEmail("studio"));
-  const projectUrl = await createProject(page, "Studio e2e");
+test("studio opens a parsed board, selects and edits objects, and saves the next revision", async ({ page, browserName }) => {
+  const email = `studio-${process.env.E2E_RUN}@example.com`;
+  if (browserName === "chromium") await register(page, "Studio Engineer", email);
+  else await signIn(page, email);
+  const name = `Studio in ${browserName}`;
+  const projectUrl = await createProject(page, name);
+  // Through the list of projects: a click waits for the page to come to rest, which its glass once kept Firefox from.
+  await page.goto("/projects");
+  await page.getByRole("link", { name }).click();
+  await page.waitForURL(projectUrl);
   await chooseFile(page, projectUrl, REFERENCE_BOARD);
   await page.getByRole("link", { name: "Open design" }).click();
   await page.getByRole("link", { name: "Open in Studio" }).click();
@@ -32,8 +41,10 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   });
   expect(colours).toBeGreaterThan(20);
 
-  // Find R1 from the list, then point at it: the readout and the object under the pointer agree with the file.
-  await page.getByRole("list", { name: "Components" }).getByRole("button", { name: /R1/ }).click();
+  // Find R1 from the keyboard, then point at it: the readout and the object under the pointer agree with the file.
+  await page.keyboard.press("Control+f");
+  await page.keyboard.type("r1");
+  await page.keyboard.press("Enter");
   await expect(field("X")).toHaveValue("110");
   const box = (await canvas.boundingBox())!;
   const centre = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
@@ -107,6 +118,9 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   await expect(status).toContainText("J1.1");
   await page.keyboard.press("x");
   await expect(status).toContainText("Net VCC");
+  await page.keyboard.press("w");
+  await page.keyboard.type("0.3");
+  await page.keyboard.press("Enter");
   await pointAt(60, 0);
   await page.mouse.click(centre.x + 60, centre.y);
   await page.keyboard.press("v");
@@ -202,10 +216,10 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   const written = after.replace(/\s+/g, " ").replace(/ \)/g, ")");
   const turn = viaX - (viaY - 115);
   for (const piece of [
-    `(segment (start 140 115) (end ${turn} 115) (width 0.25) (layer "F.Cu")`,
-    `(segment (start ${turn} 115) (end ${viaX} ${viaY}) (width 0.25) (layer "F.Cu")`,
+    `(segment (start 140 115) (end ${turn} 115) (width 0.3) (layer "F.Cu")`,
+    `(segment (start ${turn} 115) (end ${viaX} ${viaY}) (width 0.3) (layer "F.Cu")`,
     `(via (at ${viaX} ${viaY}) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu")`,
-    `(segment (start ${viaX} ${viaY}) (end ${endX} ${endY}) (width 0.25) (layer "B.Cu")`,
+    `(segment (start ${viaX} ${viaY}) (end ${endX} ${endY}) (width 0.3) (layer "B.Cu")`,
     `(polygon (pts ${zone.map(([x, y]) => `(xy ${x} ${y})`).join(" ")}))`,
     `(gr_rect (start ${frame[0]!.join(" ")}) (end ${frame[1]!.join(" ")})`,
     `(gr_text "Rev B" (at ${text.join(" ")}`,

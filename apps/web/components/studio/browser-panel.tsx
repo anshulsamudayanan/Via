@@ -39,7 +39,8 @@ export function BrowserPanel({ tab, onTab }: { tab: PanelPrefs["browse"]; onTab:
   );
 }
 
-function Filter({ label, value, onChange, count, total }: { label: string; value: string; onChange: (v: string) => void; count: number; total: number }) {
+/** `onEnter`: goes to the first match. Then the keys are for the board again. */
+function Filter({ label, value, onChange, onEnter, count, total }: { label: string; value: string; onChange: (v: string) => void; onEnter: () => void; count: number; total: number }) {
   return (
     <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border px-3">
       <Search className="size-3.5 shrink-0 text-subtle" aria-hidden="true" />
@@ -49,6 +50,13 @@ function Filter({ label, value, onChange, count, total }: { label: string; value
         placeholder="Filter"
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && value) onChange("");
+          else if (e.key === "Enter" && count) onEnter();
+          else if (e.key !== "Escape") return;
+          e.preventDefault();
+          if (e.key === "Enter" || !value) e.currentTarget.blur();
+        }}
         className="h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-subtle"
       />
       <span className="text-[11px] text-subtle tabular-nums">{count === total ? total : `${count} of ${total}`}</span>
@@ -67,23 +75,21 @@ function Parts() {
     const matches = (c: RenderComponent) => [c.reference, c.value ?? "", c.footprint].some((v) => v.toLowerCase().includes(term));
     return (term ? all.filter(matches) : [...all]).sort((a, b) => byName(a.reference, b.reference));
   }, [all, q]);
+  const show = (c: RenderComponent) => controller.reveal([controller.live.partAt[c.index]!]);
   return (
     <>
-      <Filter label="Filter components" value={q} onChange={setQ} count={list.length} total={all.length} />
+      <Filter label="Filter components" value={q} onChange={setQ} onEnter={() => show(list[0]!)} count={list.length} total={all.length} />
       <VirtualList
         items={list}
         label="Components"
         empty={all.length ? "No component matches." : "This board has no components."}
-        render={(c) => {
-          const i = controller.live.partAt[c.index]!;
-          return (
-            <Row selected={state.selection.includes(i)} onClick={() => controller.reveal([i])}>
-              <span className="w-14 shrink-0 truncate font-mono">{c.reference || "(none)"}</span>
-              <span className="min-w-0 flex-1 truncate text-muted">{c.value ?? ""}</span>
-              <span className="text-[11px] text-subtle">{c.side === "bottom" ? "Back" : "Front"}</span>
-            </Row>
-          );
-        }}
+        render={(c) => (
+          <Row selected={state.selection.includes(controller.live.partAt[c.index]!)} onClick={() => show(c)}>
+            <span className="w-14 shrink-0 truncate font-mono">{c.reference || "(none)"}</span>
+            <span className="min-w-0 flex-1 truncate text-muted">{c.value ?? ""}</span>
+            <span className="text-[11px] text-subtle">{c.side === "bottom" ? "Back" : "Front"}</span>
+          </Row>
+        )}
       />
     </>
   );
@@ -105,7 +111,7 @@ function Footprints() {
   const selected = new Set(state.selection);
   return (
     <>
-      <Filter label="Filter footprints" value={q} onChange={setQ} count={list.length} total={groups.length} />
+      <Filter label="Filter footprints" value={q} onChange={setQ} onEnter={() => controller.reveal(list[0]!.items)} count={list.length} total={groups.length} />
       <VirtualList
         items={list}
         label="Footprints"
@@ -146,7 +152,7 @@ function Nets() {
   const list = term ? all.filter((n) => n.name.toLowerCase().includes(term)) : all;
   return (
     <>
-      <Filter label="Filter nets" value={q} onChange={setQ} count={list.length} total={all.length} />
+      <Filter label="Filter nets" value={q} onChange={setQ} onEnter={() => controller.highlightNet(list[0]!.index, true)} count={list.length} total={all.length} />
       <VirtualList
         items={list}
         label="Nets"

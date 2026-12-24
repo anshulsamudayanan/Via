@@ -12,6 +12,13 @@ export const DRAW_KEYS: Record<DrawTool, string> = { zone: "P", keepout: "K", li
 
 const TYPING = "input:not([type=checkbox]), select, textarea, [contenteditable=true], [role=menu], [role=dialog]";
 
+/** Puts the cursor into a text box, with its text selected. */
+export function enter(selector: string) {
+  const box = document.querySelector<HTMLInputElement>(selector);
+  box?.focus(); // not every browser does that with `select`
+  box?.select();
+}
+
 /** A key as it is written below: "r", "Shift+R", "Ctrl+Z". Ctrl also stands for Command. */
 function keyName(e: KeyboardEvent): string {
   const letter = /^[a-z]$/i.test(e.key);
@@ -20,7 +27,7 @@ function keyName(e: KeyboardEvent): string {
 }
 
 /** Keyboard shortcuts for the whole workspace, except while typing or inside a menu or dialog. */
-export function useShortcuts({ controller: c, sync, checks, comparison, showResults, showAside }: StudioValue, setHelp: (open: boolean) => void) {
+export function useShortcuts({ controller: c, sync, checks, comparison, find, showResults, showAside }: StudioValue, setHelp: (open: boolean) => void) {
   useEffect(() => {
     const { editor, routing, drawing } = c;
     /** Moves the end of what is drawn or what is selected by a grid step, or the view when there is neither. */
@@ -61,6 +68,7 @@ export function useShortcuts({ controller: c, sync, checks, comparison, showResu
     const once: Record<string, () => void> = {
       ...Object.fromEntries(Object.entries(DRAW_KEYS).map(([tool, key]) => [key.toLowerCase(), () => c.setTool(tool as DrawTool)])),
       b: () => void sync?.fill(),
+      "Ctrl+F": find,
       "Shift+C": () => {
         showResults("checks");
         void checks.run();
@@ -82,7 +90,7 @@ export function useShortcuts({ controller: c, sync, checks, comparison, showResu
         const [from] = editor.selected();
         if (from !== undefined && editor.selected().length === 1) c.selectChain(from);
       },
-      w: () => document.querySelector<HTMLInputElement>("[data-track-width]")?.select(),
+      w: () => enter("[data-track-width]"),
       Enter: () => (routing.route ? routing.fix() : drawing.tool ? drawing.fix() : editor.drop()),
       Delete: () => editor.remove(),
       Backspace: () => {
@@ -96,8 +104,8 @@ export function useShortcuts({ controller: c, sync, checks, comparison, showResu
       const key = keyName(e);
       if (e.defaultPrevented || e.altKey) return;
       if (el?.closest(TYPING)) {
-        // Saving works from anywhere, and takes over what is being typed.
-        if (key !== "Ctrl+S") return;
+        // Saving works from anywhere, and takes over what is being typed. Finding works from any text box of the workspace.
+        if (key !== "Ctrl+S" && (key !== "Ctrl+F" || el.closest("[role=menu], [role=dialog]"))) return;
         el.blur();
       }
       // On a button or checkbox, Space and Enter press it.
@@ -125,5 +133,5 @@ export function useShortcuts({ controller: c, sync, checks, comparison, showResu
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [c, sync, checks, comparison, showResults, showAside, setHelp]);
+  }, [c, sync, checks, comparison, find, showResults, showAside, setHelp]);
 }

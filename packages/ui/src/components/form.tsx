@@ -1,5 +1,7 @@
-import type { InputHTMLAttributes, LabelHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
-import { useId } from "react";
+"use client";
+
+import type { ChangeEvent, InputHTMLAttributes, LabelHTMLAttributes, ReactNode, Ref, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+import { useEffect, useEffectEvent, useId, useImperativeHandle, useRef } from "react";
 
 import { cn } from "../cn";
 
@@ -10,7 +12,15 @@ const control =
   "disabled:cursor-not-allowed disabled:opacity-60 aria-[invalid=true]:border-danger";
 
 export function Input({ className, ref, ...props }: InputHTMLAttributes<HTMLInputElement> & { ref?: Ref<HTMLInputElement> }) {
-  return <input ref={ref} className={cn(control, "h-9", className)} {...props} />;
+  const box = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => box.current!, []);
+  // What was typed, or filled in by a password manager, before the page's code ran: React doesn't report it, and would
+  // empty the box with the next change in the form.
+  const takeOver = useEffectEvent((el: HTMLInputElement) => {
+    if (typeof props.value === "string" && el.value !== props.value) props.onChange?.({ target: el, currentTarget: el } as ChangeEvent<HTMLInputElement>);
+  });
+  useEffect(() => takeOver(box.current!), []);
+  return <input ref={box} className={cn(control, "h-9", className)} {...props} />;
 }
 
 export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
