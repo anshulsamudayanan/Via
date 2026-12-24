@@ -241,7 +241,8 @@ vias, zones, nets and copper layers.
   blame, and the save goes on.
 - **After an upload:** a file that KiCad can't open is still shown when VIA can read it, with a warning.
 - Different counts never stop anything. They are kept with the revision (`kicad` in its answer) and said where versions are listed.
-- Without the service, or when it is too busy, the revision says nothing about KiCad.
+- Without the service, when it is too busy, or when a board takes longer than its limits, nothing is claimed: `kicad` is null,
+  and the version says that KiCad hasn't opened the file.
 
 This is about whether a file is valid KiCad. That it says what it should is the next section.
 

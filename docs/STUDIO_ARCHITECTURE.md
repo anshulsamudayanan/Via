@@ -235,7 +235,8 @@ making an older one current again deletes nothing.
   zones, nets and copper layers. Studio says after a save, and with every version, whether it counts the same as VIA, or
   what is different.
   A save that KiCad can't open, although it opens the board without the edits, isn't made. On the ten real boards and four
-  fixtures both count the same. Without the KiCad service the version says nothing about it.
+  fixtures both count the same. Without the KiCad service, or when KiCad runs into its limits, the version says that KiCad
+  hasn't opened it.
 
 ### Comparing two versions
 
@@ -413,7 +414,7 @@ longest time until the picture changed; it includes working out the connections 
 | Begin a track | 33 ms | 0.13 s | 0.45 s |
 | Corner, via | 17 ms | 17 ms, 58 ms | 17 ms, 0.22 s |
 | Finish the track | 50 ms | 0.18 s | 0.69 s |
-| Save, until the next revision exists | 15.5 s | 54 s, zones not filled | 85 s (5.2) |
+| Save, until the next revision exists | 15.5 s | 54 s, zones not filled | 136 s, not opened by KiCad |
 
 Before 5.6 an edit took 1.2 s on the panel. Nearly all of that was `closePath` (section 6). On the stress board most of the time goes
 into the connections of nets that are in thousands of pieces there, as no real board has them. Drawing the board in
@@ -431,6 +432,10 @@ of its large filled zones. Moving the view shows the last frame there (section 6
 **Where a save goes** (`video`, a project archive, in seconds): writing the edits and reading the result 3.1; KiCad filling the zones
 4.1, and putting its copper into the file and reading it again 3.7; KiCad opening the file 1.5; importing it 1.7. The rest is
 the queue. The panel is a board without a project: KiCad 9 keeps its rules there, so VIA doesn't let it fill the zones by others.
+
+**What KiCad 9 itself needs for the panel:** 5 s to open it (13 s of processor time) and 65 s for its design rule check (85 s, 1.4 GB). The
+limit of the `eda` service is two minutes of processor time and 4 GB, for each. The stress board takes longer than that
+to open, so its versions say that KiCad hasn't opened them, and it can be saved all the same.
 
 ### Checks and proposals (5.5)
 

@@ -191,7 +191,7 @@ Since Studio 5.4 the service also fills copper zones (`/fill`), with the same bu
 
 Since 5.6 it also opens boards (`/open`): every uploaded and every saved file once, to say whether KiCad can read it and what it counts ([CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#opened-by-kicad)). `open_board.py` is a program of its own for the same reason as `fill_zones.py`, under the same licence.
 
-The service is optional: without it, KiCad DRC is skipped with the reason, zones aren't filled and revisions say nothing about KiCad. Milestone 6 reuses it through the follow-up analysis on an exported revision. That analysis repeats the base revision's configuration, including KiCad DRC when it ran, so DRC results can be compared before and after.
+The service is optional: without it, KiCad DRC is skipped with the reason, zones aren't filled and revisions say that KiCad hasn't opened them. Milestone 6 reuses it through the follow-up analysis on an exported revision. That analysis repeats the base revision's configuration, including KiCad DRC when it ran, so DRC results can be compared before and after.
 
 ## 5d. Request flow: applying a change set (Stage 2, Milestone 6)
 
