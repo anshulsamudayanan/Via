@@ -5,6 +5,7 @@ import { GRID_SIZES } from "./grid";
 import { CORNERS } from "./route";
 
 export const BROWSE_TABS = ["project", "parts", "footprints", "nets"] as const;
+export const ASIDE_TABS = ["properties", "assistant", "learn"] as const;
 export const RESULT_TABS = ["messages", "checks", "optimize", "connectivity", "history"] as const;
 
 export interface PanelPrefs {
@@ -14,15 +15,16 @@ export interface PanelPrefs {
   leftSize: number;
   rightSize: number;
   bottomSize: number;
-  /** The open tab of the browser panel, and of the bottom one. */
+  /** The open tab of the browser panel, of the one on the right, and of the bottom one. */
   browse: (typeof BROWSE_TABS)[number];
+  aside: (typeof ASIDE_TABS)[number];
   results: (typeof RESULT_TABS)[number];
 }
 
 export const DEFAULT_PREFS: StudioPrefs = {
   units: "mm", grid: 0.5, gridVisible: true, snapToGrid: true, labels: true, dimInactive: false, follow: true, missing: true, corners: 45, keepClear: true,
 };
-export const DEFAULT_PANELS: PanelPrefs = { left: true, right: true, bottom: true, leftSize: 272, rightSize: 288, bottomSize: 176, browse: "parts", results: "messages" };
+export const DEFAULT_PANELS: PanelPrefs = { left: true, right: true, bottom: true, leftSize: 272, rightSize: 288, bottomSize: 176, browse: "parts", aside: "properties", results: "messages" };
 export const PANEL_LIMITS = { leftSize: [200, 480], rightSize: [220, 520], bottomSize: [96, 480] } as const;
 
 const PREFS_KEY = "via-studio-prefs";
@@ -84,6 +86,7 @@ export function loadPanels(narrow: boolean): PanelPrefs {
     rightSize: size("rightSize"),
     bottomSize: size("bottomSize"),
     browse: BROWSE_TABS.find((t) => t === p.browse) ?? d.browse,
+    aside: ASIDE_TABS.find((t) => t === p.aside) ?? d.aside,
     results: RESULT_TABS.find((t) => t === p.results) ?? d.results,
   };
 }

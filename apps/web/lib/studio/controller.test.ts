@@ -899,8 +899,8 @@ describe("preferences", () => {
   });
 
   it("keeps panel sizes within limits and starts closed on small screens", () => {
-    savePanels({ ...DEFAULT_PANELS, right: false, leftSize: 9999, rightSize: 300, bottomSize: 10, results: "history" });
-    expect(loadPanels(false)).toEqual({ left: true, right: false, bottom: true, leftSize: 480, rightSize: 300, bottomSize: 96, browse: "parts", results: "history" });
+    savePanels({ ...DEFAULT_PANELS, right: false, leftSize: 9999, rightSize: 300, bottomSize: 10, aside: "learn", results: "history" });
+    expect(loadPanels(false)).toEqual({ left: true, right: false, bottom: true, leftSize: 480, rightSize: 300, bottomSize: 96, browse: "parts", aside: "learn", results: "history" });
     localStorage.setItem("via-studio-panels", '{"browse":"gossip"}');
     expect(loadPanels(false)).toEqual(DEFAULT_PANELS);
     expect(loadPanels(true)).toMatchObject({ left: false, right: false, bottom: false });

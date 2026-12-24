@@ -245,6 +245,31 @@ def test_the_model_is_told_about_the_board_as_it_is_on_the_screen(client, setup,
     assert "old_findings" in json.dumps(ctx_of(provider.requests[3])["warnings"])
 
 
+def test_the_model_is_told_what_the_analysis_of_the_revision_found(client, setup, use_provider, settings):  # noqa: F811
+    studio, parts, _, _, _ = setup
+    settings.eda_url = None
+    provider = use_provider(says(), says(), says(), says(), says())
+    warnings = lambda k: [w.split(":")[0] for w in ctx_of(provider.requests[k])["warnings"]]  # noqa: E731
+    explain(studio)
+    assert "not_checked" in warnings(0)  # which isn't the same as that nothing was found
+    client.post(f"/api/v1/designs/{studio.url.split('/')[4]}/analysis-runs", json={})
+    own = client.get(f"{studio.url}/check", params={"revision_id": studio.revision_id}).json()
+    assert own["run_id"] and own["findings"]
+    explain(studio)
+    assert "not_checked" not in warnings(1) and ctx_of(provider.requests[1])["findings"]
+    # With edits by now, that is still what they see.
+    send(studio, 0, ("Move R1", [edit(parts["R1"], y=8)]))
+    focus = {"kind": "finding", "id": own["findings"][0]["id"]}
+    assert explain(studio, focus=focus, checked_version="revision").status_code == 200
+    assert warnings(2)[-2:] == ["unsaved_edits", "old_findings"]
+    explain(studio)
+    assert "not_checked" in warnings(3)
+    send(studio, 1, cursor=0)  # undone: it is about the board as it is
+    assert explain(studio, focus=focus, checked_version="revision").status_code == 200
+    assert not {"unsaved_edits", "old_findings"} & set(warnings(4))
+    assert explain(studio, checked_version="none").status_code == 422
+
+
 def test_a_proposal_is_explained_from_what_the_optimizer_computed(client, setup, use_provider):  # noqa: F811
     studio, _, _, _, _ = setup
     started, answer = ask(studio, "optimize", objectives=["placement"])

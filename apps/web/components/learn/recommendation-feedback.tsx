@@ -12,8 +12,8 @@ import { FEEDBACK_LABEL, LEARN_VERIFICATION_LABEL, NEEDS_EXPLANATION } from "@/l
 const QUICK: FeedbackType[] = ["helpful", "unhelpful"];
 const WRITTEN: FeedbackType[] = ["correction", "incorrect_assumption", "comment"];
 
-/** Library notes the model was shown for this recommendation. Only a cited note influenced the answer. */
-function Knowledge({ items }: { items: KnowledgeUsed[] }) {
+/** Library notes the model was shown for this answer. Only a cited note influenced it. `newTab`: where leaving the page would lose something. */
+export function Knowledge({ items, newTab }: { items: KnowledgeUsed[]; newTab?: boolean }) {
   if (!items.length) return null;
   return (
     <div className="text-xs text-muted">
@@ -21,7 +21,7 @@ function Knowledge({ items }: { items: KnowledgeUsed[] }) {
       <ul className="mt-0.5 space-y-0.5">
         {items.map((k) => (
           <li key={k.entry_id} className="flex flex-wrap items-center gap-1.5">
-            <Link href={`/learn?entry=${k.entry_id}`} className="text-foreground hover:underline">
+            <Link href={`/learn?entry=${k.entry_id}`} target={newTab ? "_blank" : undefined} className="text-foreground hover:underline">
               {k.title || "Withdrawn entry"}
             </Link>
             <Badge>{LEARN_VERIFICATION_LABEL[k.verification_status]}</Badge>

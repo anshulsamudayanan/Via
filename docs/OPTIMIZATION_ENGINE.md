@@ -94,7 +94,7 @@ Stored in the run summary under `analysis`:
 - **Reference board:** the outline already fits, so no area candidate.
 
 ## Limitations
-- No autorouter: placement candidates can't be validated electrically until re-routed in KiCad.
+- No autorouter: a placement candidate can only be validated electrically once its tracks are right again. In Studio they follow the parts, and can be routed there; or route them in KiCad.
 - Only rectangular outlines are resized.
 - Placement optimises connection length, not routability or congestion; bottom-side parts aren't rotated; a part is moved or rotated, not both.
 - Thermal optimization covers track width for given currents only.

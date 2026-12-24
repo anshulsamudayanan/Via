@@ -4,7 +4,7 @@
 
 import type { CandidateValidation, Proposal, ProposedChange } from "@via/types";
 import { cn, Spinner } from "@via/ui";
-import { AlertTriangle, CircleCheck, CircleX, Eye, Lightbulb, SlidersHorizontal, X } from "lucide-react";
+import { AlertTriangle, Bot, CircleCheck, CircleX, Eye, Lightbulb, SlidersHorizontal, X } from "lucide-react";
 import { useState } from "react";
 
 import { Check, GoalsForm } from "@/components/analysis/optimize-options";
@@ -154,8 +154,12 @@ function About() {
 
 /** The open proposal: what it would do, what it would cost, and what VIA's checks say about it. */
 function Details({ p }: { p: Proposal }) {
-  const { proposals, controller: { editor } } = useStudio();
+  const { proposals, controller: { editor }, assistant, showAside } = useStudio();
   const { rejected, result } = useStore(proposals);
+  const ask = () => {
+    assistant.pick("proposal");
+    showAside("assistant");
+  };
   const { validation: v, score } = p;
   const no = rejected.has(p.candidate_hash);
   const taken = proposals.isTaken(p);
@@ -178,6 +182,7 @@ function Details({ p }: { p: Proposal }) {
         <div className="-mx-1.5 flex flex-wrap items-center gap-1">
           {editor.preview ? <TakeButton /> : <Act label="Show on the board" icon={<Eye />} disabled={!proposals.current || !chosen.length} onClick={proposals.look} />}
           {no ? <Act label="Consider again" onClick={() => proposals.reject(p, false)} /> : <Act label="Reject" onClick={() => proposals.reject(p, true)} />}
+          <Act label="Ask about it" icon={<Bot />} onClick={ask} />
           {possible.length > 1 ? (
             <span className="ml-auto flex items-center text-muted tabular-nums">
               {chosen.length} of {possible.length}

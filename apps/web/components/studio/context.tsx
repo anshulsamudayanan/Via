@@ -3,6 +3,7 @@
 import type { DesignDetail, DesignDraft, Project, Revision } from "@via/types";
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 
+import type { Assistant } from "@/lib/studio/assistant";
 import type { Checks } from "@/lib/studio/checks";
 import type { StudioController, StudioState } from "@/lib/studio/controller";
 import { type DraftSync, NOTHING_TO_STORE, type SyncState } from "@/lib/studio/draft-sync";
@@ -18,6 +19,7 @@ export interface StudioValue {
   sync: DraftSync | null;
   checks: Checks;
   proposals: Proposals;
+  assistant: Assistant;
   /** Why the board can't be edited here, or null when it can. */
   readOnly: string | null;
   /** The person's unsaved edits to other revisions of this design. */
@@ -26,6 +28,8 @@ export interface StudioValue {
   openCurrent: () => void;
   /** Opens a tab of the panel under the board. */
   showResults: (tab: PanelPrefs["results"]) => void;
+  /** Opens a tab of the panel on the right. */
+  showAside: (tab: PanelPrefs["aside"]) => void;
   project: Project;
   design: DesignDetail;
   revision: Revision;

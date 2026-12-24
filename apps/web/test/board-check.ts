@@ -10,6 +10,6 @@ export function boardFinding(overrides: Partial<BoardFinding> = {}): BoardFindin
 }
 
 export const boardCheck = (findings: BoardFinding[] = [], overrides: Partial<BoardCheck> = {}): BoardCheck => ({
-  status: "done", message: null, findings, zones: null, compared_with: null, resolved: [],
+  status: "done", message: null, run_id: null, findings, zones: null, compared_with: null, resolved: [],
   checks: [{ check_id: "kicad_drc", version: "1.1.0", status: "ok", finding_count: findings.length, duration_ms: 900, message: null }], ...overrides,
 });

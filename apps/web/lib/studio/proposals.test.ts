@@ -61,6 +61,7 @@ describe("proposals", () => {
     expect(await get([proposal([r1])])).toBe(true);
     expect(server.asked).toEqual([expect.objectContaining({ revision_id: "r1", version: server.version, objectives: ["area", "manufacturability"], constraints: expect.objectContaining({ fixed_components: ["U7", "C1", "J1", "H1"] }) })]);
     expect([proposals.current, proposals.state.running, proposals.state.problem]).toEqual([true, false, null]);
+    expect([proposals.request, proposals.about.version]).toEqual(["1", server.version]);
     c.editor.undo();
     expect(proposals.current).toBe(false);
   });

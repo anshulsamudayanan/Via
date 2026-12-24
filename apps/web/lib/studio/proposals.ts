@@ -12,8 +12,8 @@ import { errorMessage } from "@/lib/errors";
 import { type GoalsInput, goalsBody, NEW_GOALS } from "@/lib/optimize-goals";
 
 import type { StudioController } from "./controller";
-import type { DraftSync } from "./draft-sync";
-import { type Edits, mergeEdits, NO_EDITS, sameBoard, storedEdit, type Transaction } from "./edits";
+import { type DraftSync, NOTHING_STORED } from "./draft-sync";
+import { mergeEdits, sameBoard, storedEdit, type Transaction } from "./edits";
 import { exists, KIND } from "./scene";
 import { Store } from "./store";
 
@@ -36,7 +36,9 @@ export interface ProposalsState {
 
 export class Proposals extends Store<ProposalsState> {
   /** The edits that were on the board that `result` is for. */
-  about: Edits = NO_EDITS;
+  about = NOTHING_STORED;
+  /** What the server calls the question that `result` answers. */
+  request = "";
   private readonly steps = new WeakMap<Proposal, Transaction>();
 
   constructor(
@@ -81,6 +83,7 @@ export class Proposals extends Store<ProposalsState> {
       if (got?.made.status === "done") {
         done = true;
         this.about = got.about;
+        this.request = asked;
         this.set({ result: got.made, without: new Set() });
         this.show(null);
       } else if (got) problem = got.made.status === "failed" ? got.made.message : "The optimizer stopped unexpectedly. Please try again.";

@@ -3,7 +3,8 @@
 import { ApiError } from "@via/api-client";
 import type { AIOutput, AIStatus, AnalysisRun, Finding, FindingFilters, Recommendation } from "@via/types";
 import { Badge, Button, Card, CardHeader, CardTitle, cn, EmptyState, ErrorState, Input, Select, Skeleton, Spinner, useToast } from "@via/ui";
-import { Bot, CheckCircle2, X } from "lucide-react";
+import { Bot, CheckCircle2, PencilRuler, X } from "lucide-react";
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
@@ -270,7 +271,10 @@ function FindingPanel({ findingId, projectId, canEdit, ai, onClose, onReviewed }
             <Badge>confidence {Math.round(f.confidence * 100)}%</Badge>
           </div>
         </div>
-        <Button size="icon" variant="ghost" aria-label="Close finding" onClick={onClose}><X /></Button>
+        <div className="flex shrink-0 items-center gap-1">
+          <Button asChild size="sm" variant="ghost"><Link href={`/projects/${f.project_id}/designs/${f.design_id}/studio?revision=${f.revision_id}&finding=${f.fingerprint}`}><PencilRuler /> Show in Studio</Link></Button>
+          <Button size="icon" variant="ghost" aria-label="Close finding" onClick={onClose}><X /></Button>
+        </div>
       </CardHeader>
       <div className="space-y-3 px-4 pb-4 text-sm">
         <p>{f.description}</p>

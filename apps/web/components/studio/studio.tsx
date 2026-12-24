@@ -11,6 +11,7 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { loadStudioBoard, type StudioBoard } from "@/lib/pcb/board-loader";
+import { Assistant } from "@/lib/studio/assistant";
 import { Checks } from "@/lib/studio/checks";
 import { StudioController, type View } from "@/lib/studio/controller";
 import { DraftSync } from "@/lib/studio/draft-sync";
@@ -23,11 +24,11 @@ import { BrowserPanel } from "./browser-panel";
 import { StudioCanvas } from "./canvas";
 import { StudioContext } from "./context";
 import { DrawOptions } from "./draw-options";
-import { Inspector } from "./inspector";
 import { Notices } from "./notices";
 import { Resizer } from "./parts";
 import { PreviewBar } from "./preview-bar";
 import { RouteOptions } from "./route-options";
+import { SidePanel } from "./side-panel";
 import { StatusBar } from "./status-bar";
 import { Toolbar } from "./toolbar";
 import { useShortcuts } from "./use-shortcuts";
@@ -189,6 +190,9 @@ function whyReadOnly({ project, design, revision }: OpenProps, board: StudioBoar
   return null;
 }
 
+/** The panel under the board with a tab open, and with room for a list and what is open of it. */
+const results = (tab: PanelPrefs["results"], was: PanelPrefs) => ({ bottom: true, results: tab, bottomSize: Math.max(was.bottomSize, RESULTS_PX) });
+
 interface WorkspaceProps extends OpenProps, Opened {
   /** The revision that was asked for. Another one than `revision` while that is still loading. */
   next: Revision;
@@ -200,13 +204,20 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const { project, design, revision, back, board, draft, from, openCurrent } = props;
   const client = useApi();
   const { push, dismiss } = useToast();
-  const [{ controller, sync, checks, proposals }] = useState(() => {
+  /** The fingerprint of a finding somebody comes for, from the design's page. */
+  const finding = useSearchParams().get("finding");
+  const [{ controller, sync, checks, proposals, assistant }] = useState(() => {
     const controller = new StudioController(board, loadPrefs(), savePrefs, from);
     const sync = draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved);
     const about = [client, design.id, revision.id, controller, sync] as const;
-    return { controller, sync, checks: new Checks(...about), proposals: new Proposals(...about) };
+    const checks = new Checks(...about, finding);
+    const proposals = new Proposals(...about);
+    return { controller, sync, checks, proposals, assistant: new Assistant(...about, checks, proposals) };
   });
-  const [panels, setPanels] = useState(() => loadPanels(window.matchMedia("(max-width: 1023px)").matches));
+  const [panels, setPanels] = useState<PanelPrefs>(() => {
+    const last = loadPanels(window.matchMedia("(max-width: 1023px)").matches);
+    return finding ? { ...last, ...results("checks", last) } : last;
+  });
   const [help, setHelp] = useState(false);
   const leaving = next.id !== revision.id;
   const readOnly = whyReadOnly({ ...props, revision: next }, board);
@@ -217,9 +228,9 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
       return now;
     });
   }, [setPanels]);
-  /** With room for a list and what is open of it. */
-  const showResults = useCallback((results: PanelPrefs["results"]) => update((was) => ({ bottom: true, results, bottomSize: Math.max(was.bottomSize, RESULTS_PX) })), [update]);
-  const value = { controller, sync, checks, proposals, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, showResults };
+  const showResults = useCallback((tab: PanelPrefs["results"]) => update((was) => results(tab, was)), [update]);
+  const showAside = useCallback((aside: PanelPrefs["aside"]) => update({ right: true, aside }), [update]);
+  const value = { controller, sync, checks, proposals, assistant, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, showResults, showAside };
 
   useEffect(() => onShow(controller), [onShow, controller]);
   const notice = useRef<number | null>(null);
@@ -272,7 +283,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
           {panels.right ? (
             <>
               {resizer("rightSize", "x", "Resize the properties panel", true)}
-              <aside aria-label="Properties panel" className={cn(side, "max-md:right-0 max-md:border-l max-md:border-border")} style={{ width: panels.rightSize }}><Inspector /></aside>
+              <aside aria-label="Properties panel" className={cn(side, "max-md:right-0 max-md:border-l max-md:border-border")} style={{ width: panels.rightSize }}><SidePanel tab={panels.aside} onTab={(aside) => update({ aside })} /></aside>
             </>
           ) : null}
         </div>

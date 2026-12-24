@@ -11,8 +11,8 @@ import type { BoardCheck, BoardFinding } from "@via/types";
 import { errorMessage } from "@/lib/errors";
 
 import type { StudioController } from "./controller";
-import type { DraftSync } from "./draft-sync";
-import { type Edits, NO_EDITS, sameBoard } from "./edits";
+import { type DraftSync, NOTHING_STORED, type Stored } from "./draft-sync";
+import { sameBoard } from "./edits";
 import { untilDone } from "./jobs";
 import { exists } from "./scene";
 import { Store } from "./store";
@@ -33,7 +33,7 @@ const STOPPED = "The check stopped unexpectedly. Please try again.";
 
 export class Checks extends Store<ChecksState> {
   /** The edits that were on the board that `result` is about. */
-  about: Edits = NO_EDITS;
+  about = NOTHING_STORED;
   private live = false;
   private loaded = false;
 
@@ -43,6 +43,8 @@ export class Checks extends Store<ChecksState> {
     private readonly revisionId: string,
     private readonly c: StudioController,
     private readonly sync: DraftSync | null,
+    /** The fingerprint of the finding to open first. */
+    private wanted: string | null = null,
   ) {
     super({ running: false, problem: null, result: null, open: null });
   }
@@ -58,32 +60,38 @@ export class Checks extends Store<ChecksState> {
     return sameBoard(this.about, this.c.editor.history);
   }
 
-  /** Shows what is known already: about the board with its edits, or else about the revision. `open`: the finding to go to. */
-  async load(open?: string): Promise<void> {
+  /** What the server calls the check that the result is from. Null: there is no result. */
+  get checked(): string | null {
+    const { result } = this.state;
+    return result && (result.run_id ? "revision" : this.about.version);
+  }
+
+  /** Shows what is known already: about the board with its edits, or else about the revision. */
+  async load(): Promise<void> {
     if (this.loaded || this.state.running) return;
     this.loaded = true;
     const draft = this.sync?.stored;
     try {
       if (draft?.cursor) {
-        const made = await this.checked(draft.version);
+        const made = await this.answer(draft.version);
         if (made.status === "running") return await this.run();
-        if (made.status === "done") return this.take(made, draft, open);
+        if (made.status === "done") return this.take(made, draft);
       }
-      const made = await this.checked();
-      if (made.status === "running") await this.follow(this.ofRevision(), open);
-      else if (made.status === "done") this.take(made, NO_EDITS, open);
+      const made = await this.answer();
+      if (made.status === "running") await this.follow(this.ofRevision());
+      else if (made.status === "done") this.take(made, NOTHING_STORED);
     } catch (err) {
       this.loaded = false;
       this.set({ problem: errorMessage(err, "What was found before couldn't be loaded.") });
     }
   }
 
-  private checked = (version?: string | null) => this.api.drafts.checked(this.designId, this.revisionId, version);
+  private answer = (version?: string | null) => this.api.drafts.checked(this.designId, this.revisionId, version);
 
   /** Waits for the revision's own analysis. */
-  private async ofRevision(): Promise<{ made: BoardCheck; about: Edits } | null> {
-    const made = await untilDone(() => this.checked(), (a) => a.status !== "running", () => this.live);
-    return made && { made, about: NO_EDITS };
+  private async ofRevision(): Promise<{ made: BoardCheck; about: Stored } | null> {
+    const made = await untilDone(() => this.answer(), (a) => a.status !== "running", () => this.live);
+    return made && { made, about: NOTHING_STORED };
   }
 
   /** Checks the board as it is on the screen. */
@@ -95,17 +103,17 @@ export class Checks extends Store<ChecksState> {
     c.finishDrawing();
     await this.follow(
       c.editor.history.cursor
-        ? sync.ask((version) => api.drafts.check(designId, { revision_id, version }), this.checked)
+        ? sync.ask((version) => api.drafts.check(designId, { revision_id, version }), this.answer)
         : api.analysis.start(designId, { revision_id }).then(() => this.ofRevision()),
     );
   }
 
-  private async follow(answer: Promise<{ made: BoardCheck; about: Edits } | null>, open?: string): Promise<void> {
+  private async follow(answer: Promise<{ made: BoardCheck; about: Stored } | null>): Promise<void> {
     this.set({ running: true, problem: null });
     let problem: string | null = null;
     try {
       const got = await answer;
-      if (got?.made.status === "done") this.take(got.made, got.about, open);
+      if (got?.made.status === "done") this.take(got.made, got.about);
       else if (got) problem = got.made.message ?? STOPPED;
     } catch (err) {
       problem = errorMessage(err, "The board couldn't be checked. Please try again.");
@@ -114,12 +122,15 @@ export class Checks extends Store<ChecksState> {
   }
 
   /** What is open stays open, if it is still found. */
-  private take(result: BoardCheck, about: Edits, open?: string): void {
-    const was = this.state.open?.fingerprint;
-    const now = result.findings.find((f) => (open ? f.id === open || f.stored_id === open : f.fingerprint === was)) ?? null;
+  private take(result: BoardCheck, about: Stored): void {
+    const { wanted } = this;
+    this.wanted = null;
+    const was = wanted ?? this.state.open?.fingerprint;
+    const now = result.findings.find((f) => f.fingerprint === was) ?? null;
     this.about = about;
     this.set({ result, open: now });
-    if (open && now) this.show(now);
+    if (wanted && !now) this.c.editor.notify("The last analysis of this revision doesn't have that finding.");
+    if (wanted && now) this.show(now);
     else if (this.c.state.mark) this.c.setMark(now && markOf(now)); // it can be somewhere else by now
   }
 

@@ -4,10 +4,12 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { aiOutput } from "@/test/ai-output";
 import { boardCheck, boardFinding } from "@/test/board-check";
 import { DraftServer } from "@/test/draft-server";
 import board from "@/test/fixtures/reference-board.json";
-import { design, mockClient, navigation, project, renderWith, revision, router } from "@/test/helpers";
+import { design, mockClient, navigation, page, project, renderWith, revision, router } from "@/test/helpers";
+import { entry } from "@/test/learn-entry";
 import { moving, proposal, proposed } from "@/test/proposals";
 
 import { Studio } from "./studio";
@@ -998,6 +1000,92 @@ describe("editing in Studio", () => {
     expect([names("Proposals")[0]!.includes("Taken"), value("X")]).toEqual([false, "110"]);
     expect(panel().getByRole("button", { name: "Show on the board" })).toBeTruthy();
   }, 15_000);
+
+  it("asks the assistant about what is selected, and leaves what it suggests to the person", async () => {
+    const knowledge = [{ entry_id: "e1", version: 1, title: "Decoupling", category: "component_selection" as const, verification_status: "verified" as const, source: "Datasheet", status: "approved" as const, cited: true }];
+    const suggestion = { objective: "placement" as const, components: ["R1"], why: "R1 is far from C1." };
+    const explain = vi.fn()
+      .mockRejectedValueOnce(new ApiError(403, "consent_required", "The project owner hasn't allowed it."))
+      .mockResolvedValue(aiOutput({ references: [{ kind: "component", id: "R1" }, { kind: "component", id: "R1" }, { kind: "net", id: "GND" }, { kind: "component", id: "U9" }], optimizations: [suggestion] }, { knowledge }));
+    const grantConsent = vi.fn().mockResolvedValue({});
+    const status = vi.fn().mockResolvedValue({ enabled: true, provider: "someone", text: true, structured_output: true, embeddings: false, external: true, default_model: null });
+    server.proposed = [proposed([], ["Nothing is shorter."])];
+    await open(editing({ drafts: { ...server.drafts, explain }, ai: { status, grantConsent } }));
+    await userEvent.click(row("Components", /R1/));
+    fireEvent.keyDown(document.body, { key: "A", shiftKey: true });
+    const panel = () => within(screen.getByRole("tabpanel", { name: "Assistant" }));
+    await panel().findByText(/What VIA measures of the board is sent to someone, never the file/);
+    expect(panel().getByRole("button", { name: "R1" }).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(panel().getByRole("button", { name: "What does this part do on this board?" }));
+    await userEvent.click(await panel().findByRole("button", { name: "Allow AI processing for this project" }));
+    const answer = within(await panel().findByRole("article", { name: "What does this part do on this board?" }));
+    expect([grantConsent.mock.calls, explain.mock.calls.length, explain.mock.lastCall![1].focus]).toEqual([[["p1"]], 2, { kind: "component", id: "R1" }]);
+    expect(answer.getByText("AI suggestion · unverified")).toBeTruthy();
+    expect(answer.getByRole("link", { name: "Decoupling" }).getAttribute("target")).toBe("_blank");
+    // What it refers to is on the board, once each; what isn't there is no link.
+    expect([answer.getAllByRole("button", { name: "R1" }).length, answer.queryByRole("button", { name: "U9" })]).toEqual([1, null]);
+    await userEvent.click(answer.getByRole("button", { name: "Net GND" }));
+    expect(button("Highlight the selected net").getAttribute("aria-pressed")).toBe("true");
+
+    // Another question is asked with the keyboard.
+    await userEvent.type(panel().getByRole("textbox", { name: "Question" }), "And the board?{Enter}");
+    await panel().findByRole("article", { name: "And the board?" });
+    expect((panel().getByRole("textbox", { name: "Question" }) as HTMLTextAreaElement).value).toBe("");
+
+    await userEvent.click(answer.getByRole("button", { name: "Work it out" }));
+    expect(await screen.findByText("Nothing is shorter.", undefined, { timeout: 5000 })).toBeTruthy();
+    expect(server.asked).toEqual([expect.objectContaining({ objectives: ["placement"], constraints: expect.objectContaining({ fixed_components: ["C1", "J1", "H1"] }) })]);
+    expect(server.requests).toEqual([]);
+  }, 15_000);
+
+  it("takes a finding or a proposal to the assistant, and says when there is none", async () => {
+    server.analysis = boardCheck([boardFinding()], { run_id: "run1" });
+    server.proposed = [proposed([proposal([moving(R1, "R1", { x: 110, y: 110 }, { x: 112, y: 109 })])])];
+    const status = vi.fn().mockResolvedValue({ enabled: true, provider: "own", text: true, structured_output: true, embeddings: false, external: false, default_model: null });
+    const c = await open(editing({ ai: { status } }));
+    await userEvent.click(screen.getByRole("tab", { name: "Checks" }));
+    await userEvent.click(within(await screen.findByRole("list", { name: "Findings" })).getByRole("button"));
+    await userEvent.click(screen.getByRole("button", { name: "Ask about it" }));
+    expect((await screen.findByRole("textbox", { name: "Question" })).getAttribute("placeholder")).toBe("Ask about Clearance violation");
+    expect(screen.queryByText(/is sent to/)).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: /^Optimize/ }));
+    await userEvent.click(screen.getByRole("checkbox", { name: "Placement" }));
+    await userEvent.click(within(screen.getByRole("tabpanel", { name: /^Optimize/ })).getByRole("button", { name: "Propose improvements" }));
+    await userEvent.click(within(await screen.findByRole("list", { name: "Proposals" }, { timeout: 5000 })).getByRole("button"));
+    await userEvent.click(screen.getByRole("button", { name: "Ask about it" }));
+    expect(screen.getByRole("textbox", { name: "Question" }).getAttribute("placeholder")).toBe("Ask about Move parts closer to what they connect to");
+    expect(c.drafts.explain).not.toHaveBeenCalled();
+
+    status.mockResolvedValue({ enabled: false, provider: "disabled", text: false, structured_output: false, embeddings: false, external: false, default_model: null });
+    await userEvent.click(screen.getByRole("tab", { name: "Properties" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Assistant" }));
+    expect(await screen.findByText(/no AI provider is configured on this VIA server/)).toBeTruthy();
+  }, 15_000);
+
+  it("shows what VIA Learn knows about what is selected", async () => {
+    const search = vi.fn().mockResolvedValue(page([entry()], 12));
+    await open(editing({ learn: { search } }));
+    await userEvent.click(screen.getByRole("tab", { name: "Learn" }));
+    expect(await screen.findByText("Copper pour under a regulator")).toBeTruthy();
+    expect(search).toHaveBeenLastCalledWith({ q: undefined, limit: 10 }, expect.anything());
+    await userEvent.click(row("Components", /C1/));
+    await waitFor(() => expect(search).toHaveBeenLastCalledWith({ q: "capacitor decoupling 100nF", limit: 10 }, expect.anything()));
+    expect((await screen.findByText(/The best 1 of 12 entries/)).textContent).toContain("Open VIA Learn");
+    search.mockResolvedValue(page([]));
+    const field = screen.getByRole("searchbox", { name: "Search VIA Learn" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "stackup{Enter}");
+    expect(await screen.findByText(/Try other words, or fewer/)).toBeTruthy();
+    expect(search).toHaveBeenLastCalledWith({ q: "stackup", limit: 10 }, expect.anything());
+  });
+
+  it("opens the finding that somebody comes for", async () => {
+    navigation.search = new URLSearchParams("revision=r1&finding=f1");
+    server.analysis = boardCheck([boardFinding({ objects: [{ kind: "component", id: R1, label: "R1" }] })]);
+    await open(editing());
+    expect((await screen.findByRole("article", { name: "Finding" })).textContent).toContain("Clearance violation");
+    expect(value("Reference")).toBe("R1");
+  });
 
   it("proposes nothing to people who can't edit the board", async () => {
     await open(editing({ projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) } }));

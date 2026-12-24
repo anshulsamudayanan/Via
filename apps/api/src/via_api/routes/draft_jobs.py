@@ -194,7 +194,8 @@ def _of_revision(db: DB, revision_id: uuid.UUID) -> BoardCheckOut:
         return BoardCheckOut(status="failed", message=run.error_message)
     if run.status != AnalysisStatus.SUCCEEDED:
         return BoardCheckOut(status="running")
-    return BoardCheckOut(status="done", findings=_stored(db, run), checks=[CheckRunOut(**c) for c in run.checks])
+    return BoardCheckOut(status="done", run_id=run.id, findings=_stored(db, run),
+                         checks=[CheckRunOut(**c) for c in run.checks])  # fmt: skip
 
 
 def _stored(db: DB, run: AnalysisRun) -> list[BoardFinding]:
@@ -280,8 +281,10 @@ class BoardFocus(BaseModel):
 class ExplainDraft(DraftRef):
     question: str = Field(min_length=1, max_length=2000)
     focus: BoardFocus | None = None
-    checked_version: uuid.UUID | None = Field(
-        default=None, description="The version whose check you see: its findings are part of what the model is told"
+    checked_version: uuid.UUID | Literal["revision"] | None = Field(
+        default=None,
+        description="The version whose check you see, or `revision` for the revision's own analysis (also without any "
+        "edits): its findings are part of what the model is told",
     )
     proposals: str | None = Field(
         default=None, pattern="^[0-9a-f]{16}$", description="The ``request`` a proposal is from"
@@ -309,17 +312,22 @@ def explain_draft(
     consent (``403 consent_required``)."""
     _, revision, _, net = drafts_svc.net_changes(db, storage, ctx, design_id, body.revision_id, body.version)
     checked = proposal = None
-    if body.checked_version is not None:
-        checked = _answer(queue, jobs.job_id("check", ctx.user.id, revision.id, body.checked_version)).get("findings")
-    elif body.version is None:
-        checked = [f.model_dump(mode="json") for f in _of_revision(db, revision.id).findings]
+    # Of which version the findings are. Null: of the revision.
+    of = None if body.checked_version == "revision" else body.checked_version
+    if of is not None:
+        checked = _answer(queue, jobs.job_id("check", ctx.user.id, revision.id, of)).get("findings")
+    elif body.checked_version is not None or body.version is None:
+        own = _of_revision(db, revision.id)
+        checked = [f.model_dump(mode="json") for f in own.findings] if own.status == "done" else None
     if body.focus is not None and body.focus.kind == "proposal":
         made = _answer(queue, jobs.job_id("optimize", ctx.user.id, revision.id, body.proposals_version, body.proposals))
         proposal = next((c for c in made.get("candidates", []) if c["key"] == body.focus.id), None)
         if proposal is None:
             raise APIError(404, "not_found", "That proposal isn't kept any more. Run the optimization again.")
     limiter.hit(AI_REQUESTS_PER_USER, str(ctx.user.id))
-    context = BoardContextProvider(db, storage, net, checked, proposal, stale=body.checked_version != body.version)
+    context = BoardContextProvider(
+        db, storage, net, checked, proposal, stale=bool(net) if of is None else of != body.version
+    )
     focus = (body.focus.kind, body.focus.id) if body.focus else None
     row = ai_svc.explain_design(db, ctx, provider, design_id, body.question, focus, None, client, context)
     db.commit()

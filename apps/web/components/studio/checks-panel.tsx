@@ -4,7 +4,7 @@
 
 import type { BoardCheck, BoardFinding, FindingDetail, Severity } from "@via/types";
 import { cn, Spinner } from "@via/ui";
-import { AlertTriangle, ChevronDown, ChevronRight, Info, ScanSearch, X } from "lucide-react";
+import { AlertTriangle, Bot, ChevronDown, ChevronRight, Info, ScanSearch, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Review } from "@/components/analysis/finding-parts";
@@ -158,7 +158,11 @@ function About({ result }: { result: BoardCheck }) {
 
 /** One finding with its evidence. */
 function Finding({ f, solved }: { f: BoardFinding; solved: boolean }) {
-  const { checks, sync } = useStudio();
+  const { checks, sync, assistant, showAside } = useStudio();
+  const ask = () => {
+    assistant.pick("finding");
+    showAside("assistant");
+  };
   const decided = (d: FindingDetail) => checks.decided(f.id, d);
   const facts = [ruleLabel(f.severity), SOURCE_LABEL[f.source], VERIFICATION_LABEL[f.verification], f.new ? "New" : null, solved ? "Solved by your edits" : null, f.status === "open" ? null : ruleLabel(f.status)].filter(Boolean);
   return (
@@ -171,6 +175,7 @@ function Finding({ f, solved }: { f: BoardFinding; solved: boolean }) {
         <button type="button" aria-label="Close the finding" onClick={() => checks.show(null)} className="rounded-[4px] p-0.5 text-muted hover:bg-surface-hover hover:text-foreground"><X className="size-3.5" /></button>
       </div>
       <p>{f.description}</p>
+      {solved ? null : <div className="-mx-1.5 flex"><Act label="Ask about it" icon={<Bot />} onClick={ask} /></div>}
       {f.explanation ? <p className="text-muted">{f.explanation}</p> : null}
       {f.evidence.length ? (
         <Part title="Measured">

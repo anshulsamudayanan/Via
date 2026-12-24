@@ -110,7 +110,7 @@ MODULES: list[ModuleSpec] = [
         preserves=PRESERVED,
         limitations=[
             "Shortens the unrouted connection length (ratsnest), which is not the same as routability or congestion.",
-            "Moved parts that carry routed nets must be re-routed in KiCad before connectivity can be verified.",
+            "Moves parts, not their tracks: those follow in Studio or are routed again, in Studio or KiCad. Connectivity can only be verified after that.",
             "A part is moved or rotated in one candidate, not both; bottom-side parts are not rotated.",
             "Nets with more than 40 pads (power, ground) are ignored while searching; the reported ratsnest includes them.",
             "No grouping, thermal spacing or signal-aware placement.",

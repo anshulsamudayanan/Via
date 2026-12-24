@@ -718,6 +718,8 @@ export interface BoardCheck {
   /** `none`: there is no such analysis. */
   status: "none" | "running" | "failed" | "done";
   message: string | null;
+  /** The stored analysis that this is, if it is one. */
+  run_id: string | null;
   findings: BoardFinding[];
   checks: CheckRun[];
   /** What became of the zones' copper before the check. Null: the zones count as they are in the file. */
@@ -779,7 +781,7 @@ export interface ConsentStatus {
 }
 
 export interface AIFocus {
-  kind: "finding" | "component" | "net" | "region";
+  kind: "finding" | "component" | "net" | "region" | "proposal";
   id: string;
 }
 
@@ -794,6 +796,8 @@ export interface AIExplanationOutput {
   references?: AIReference[];
   numbers_used?: { value: number; unit?: string | null; source: string }[];
   uncertainties?: string[];
+  /** What VIA could compute, for a board in Studio. The model names it; it doesn't make up changes. */
+  optimizations?: { objective: Objective; components: string[]; why: string }[];
 }
 
 /** A VIA Learn entry the model was shown. Only `cited` ones influenced the answer. */

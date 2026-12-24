@@ -3,7 +3,7 @@
 /** What the design's page and Studio both show of a finding. */
 
 import type { AIOutput, FindingDetail, FindingStatus } from "@via/types";
-import { Badge, Button, Textarea } from "@via/ui";
+import { Badge, Button, cn, Textarea } from "@via/ui";
 import { Bot, ShieldCheck } from "lucide-react";
 import { useState } from "react";
 
@@ -42,10 +42,10 @@ export function Review({ finding, onDone }: { finding: Pick<FindingDetail, "id" 
 }
 
 /** AI output, always labelled as an unverified suggestion with VIA's grounding check next to it. */
-export function AIAnswer({ output }: { output: AIOutput }) {
+export function AIAnswer({ output, className }: { output: AIOutput; className?: string }) {
   const o = output.output;
   return (
-    <div className="space-y-2 rounded-md border border-border bg-surface-raised p-3 text-sm" aria-label="AI suggestion">
+    <div className={cn("space-y-2 rounded-md border border-border bg-surface-raised p-3 text-sm", className)} aria-label="AI suggestion">
       <div className="flex flex-wrap items-center gap-1.5 text-xs">
         <Badge tone="warning"><Bot className="size-3" /> AI suggestion · unverified</Badge>
         <Badge tone={output.grounding.ok ? "success" : "danger"}>{output.grounding.ok ? "Grounded in the design data" : "Grounding problems"}</Badge>

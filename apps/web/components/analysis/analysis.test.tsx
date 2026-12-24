@@ -1,5 +1,5 @@
 import type { AnalysisRun, ChangeSet, Finding, FindingDetail, FindingPage } from "@via/types";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -49,6 +49,7 @@ describe("AnalysisPanel", () => {
     expect(panel.textContent).toContain("Smallest gap");
     expect(panel.textContent).toContain("(expected ≥ 0.2 mm)");
     expect(panel.textContent).toContain("AI explanations are off");
+    expect(within(panel).getByRole("link", { name: "Show in Studio" }).getAttribute("href")).toBe("/projects/p1/designs/d1/studio?revision=r1&finding=x");
     expect(client.analysis.findings).toHaveBeenCalledWith("run1", expect.objectContaining({ status: "open" }), expect.anything());
   });
 

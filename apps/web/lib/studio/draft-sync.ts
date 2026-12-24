@@ -13,7 +13,7 @@ import { errorMessage } from "@/lib/errors";
 import { uuid } from "@/lib/uuid";
 
 import type { StudioController } from "./controller";
-import { type Edit, type Edits, sameBoard, storedEdit, type Transaction, ZONES } from "./edits";
+import { type Edit, type Edits, NO_EDITS, sameBoard, storedEdit, type Transaction, ZONES } from "./edits";
 import { temporary, untilDone } from "./jobs";
 import { Store } from "./store";
 
@@ -46,6 +46,9 @@ const OUTDATED = "base_not_current";
 export interface Stored extends Edits {
   readonly version: string | null;
 }
+
+/** The board as it is in the file. */
+export const NOTHING_STORED: Stored = { ...NO_EDITS, version: null };
 
 export const NOTHING_TO_STORE: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
 
@@ -229,15 +232,15 @@ export class DraftSync extends Store<SyncState> {
     }
   }
 
-  /** Hurries, and waits for the first answer. True when the server has everything. */
-  private async settled(): Promise<boolean> {
+  /** Hurries, and waits for the first answer. What the server has then, when that is everything; else null. */
+  async settled(): Promise<Stored | null> {
     void this.push();
     while (this.state.store === "sending") {
       await new Promise<void>((resolve) => {
         const off = this.subscribe(() => (off(), resolve()));
       });
     }
-    return this.state.store === "stored";
+    return this.state.store === "stored" ? this.stored : null;
   }
 
   /**
@@ -246,8 +249,8 @@ export class DraftSync extends Store<SyncState> {
    * version: the board can be another one when the answer is there. Null: the edits couldn't be stored, or nobody waits.
    */
   async ask<A extends { status: string }>(start: (version: string | null) => Promise<unknown>, answer: (version: string | null) => Promise<A>): Promise<{ made: Exclude<A, { status: "running" }>; about: Stored } | null> {
-    if (!(await this.settled())) return null;
-    const about = this.stored;
+    const about = await this.settled();
+    if (!about) return null;
     await start(about.version);
     const made = await untilDone(() => answer(about.version), (a) => a.status !== "running", () => this.live);
     return made && { made: made as Exclude<A, { status: "running" }>, about };

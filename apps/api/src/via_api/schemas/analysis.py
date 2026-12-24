@@ -155,6 +155,7 @@ class BoardCheckOut(BaseModel):
 
     status: str = Field(description="none | running | failed | done")
     message: str | None = None
+    run_id: uuid.UUID | None = Field(default=None, description="The stored analysis that this is, if it is one")
     findings: list[BoardFinding] = Field(default_factory=list)
     checks: list[CheckRunOut] = Field(default_factory=list)
     zones: dict[str, Any] | None = Field(

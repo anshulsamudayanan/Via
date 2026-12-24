@@ -19,17 +19,19 @@ let c: StudioController;
 let checks: Checks;
 let stops: (() => void)[] = [];
 const start = vi.fn();
+const notify = vi.fn();
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const to = (x: number) => c.editor.moveTo(c.live.find(R1)!, { x });
 const found = () => checks.state.result?.findings.map((f) => f.fingerprint);
 
-async function open({ viewer = false } = {}) {
+async function open({ viewer = false, wanted = null as string | null } = {}) {
   stops.forEach((stop) => stop());
   c = new StudioController(openBoard(structuredClone(fixture) as unknown as PCBDesign), { ...DEFAULT_PREFS });
   c.setEditable(!viewer);
   const client = { drafts: server.drafts, analysis: { start } } as unknown as ViaClient;
   const sync = viewer ? null : new DraftSync(client, "d1", "r1", c, await server.drafts.get(), vi.fn());
-  checks = new Checks(client, "d1", "r1", c, sync);
+  c.editor.onNotice(notify.mockReset());
+  checks = new Checks(client, "d1", "r1", c, sync, wanted);
   stops = [checks.start(), ...(sync ? [sync.start()] : [])];
 }
 
@@ -86,9 +88,10 @@ describe("checking the board", () => {
   });
 
   it("shows what is known when it is opened: about the edits, or else about the revision", async () => {
-    server.analysis = boardCheck([boardFinding({ fingerprint: "a", id: "s1", stored_id: "s1" })]);
-    await checks.load("s1");
-    expect([found(), checks.state.open?.id, checks.current]).toEqual([["a"], "s1", true]);
+    expect(checks.checked).toBeNull();
+    server.analysis = boardCheck([boardFinding({ fingerprint: "a", id: "s1", stored_id: "s1" })], { run_id: "run1" });
+    await checks.load();
+    expect([found(), checks.state.open, checks.current, checks.checked]).toEqual([["a"], null, true, "revision"]);
     to(111);
     await pass(1000);
     await open();
@@ -98,13 +101,23 @@ describe("checking the board", () => {
     server.checks = [boardCheck([boardFinding({ fingerprint: "b" })])];
     await open();
     await checks.load();
-    expect([found(), checks.current]).toEqual([["b"], true]);
+    expect([found(), checks.current, checks.checked]).toEqual([["b"], true, server.version]);
     // One that was running when the page was left goes on.
     server.checks = [boardCheck([], { status: "running" }), boardCheck([boardFinding({ fingerprint: "c" })])];
     await open();
     void checks.load();
     await pass(1000);
     expect([found(), checks.state.running]).toEqual([["c"], false]);
+  });
+
+  it("goes to the finding that somebody comes for", async () => {
+    server.analysis = boardCheck([boardFinding({ fingerprint: "a", objects: [{ kind: "component", id: R1, label: "R1" }] })]);
+    await open({ wanted: "a" });
+    await checks.load();
+    expect([checks.state.open?.fingerprint, c.state.selection.map((i) => c.scene.ids[i])]).toEqual(["a", [R1]]);
+    await open({ wanted: "gone" });
+    await checks.load();
+    expect([checks.state.open, notify.mock.calls]).toEqual([null, [["The last analysis of this revision doesn't have that finding."]]]);
   });
 
   it("shows viewers the revision's own analysis, and waits for one that somebody else has started", async () => {

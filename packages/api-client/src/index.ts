@@ -485,6 +485,14 @@ export function createViaClient(options: ClientOptions = {}) {
       /** Has improvements proposed for the draft in this version; follow it with `proposals`, passing on the `request`. */
       optimize: (designId: string, body: OptimizationGoals & { revision_id: string; version: string | null }) =>
         request<{ request: string }>(`/api/v1/designs/${enc(designId)}/draft/optimize`, { method: "POST", body }),
+      /**
+       * Asks the AI about the board as it is with the draft's edits. `checked_version`: which check the person sees
+       * (`revision`: the stored analysis). `proposals`: the `request` that the proposal in `focus` is from.
+       */
+      explain: (
+        designId: string,
+        body: { revision_id: string; version: string | null; question: string; focus: AIFocus | null; checked_version: string | null; proposals?: string; proposals_version?: string | null },
+      ) => request<AIOutput>(`/api/v1/designs/${enc(designId)}/draft/explain`, { method: "POST", body }),
       proposals: (designId: string, revisionId: string, version: string | null, asked: string) =>
         request<DraftProposals>(`/api/v1/designs/${enc(designId)}/draft/optimize${q({ revision_id: revisionId, version: version ?? undefined, request: asked })}`),
     },
