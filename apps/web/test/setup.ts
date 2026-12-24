@@ -26,13 +26,12 @@ class ResizeObserverStub {
 }
 globalThis.ResizeObserver ??= ResizeObserverStub as unknown as typeof ResizeObserver;
 
-/** Records path operations so renderer tests can inspect what would be drawn. */
+/** Records path operations so renderer tests can inspect what would be drawn. It has no `closePath`: see `PathSink` in lib/pcb/renderer.ts. */
 class Path2DStub {
   ops: unknown[][] = [];
   moveTo(...a: number[]) { this.ops.push(["M", ...a]); }
   lineTo(...a: number[]) { this.ops.push(["L", ...a]); }
   arc(...a: number[]) { this.ops.push(["A", ...a]); }
-  closePath() { this.ops.push(["Z"]); }
 }
 globalThis.Path2D ??= Path2DStub as unknown as typeof Path2D;
 

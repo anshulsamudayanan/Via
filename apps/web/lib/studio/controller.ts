@@ -114,10 +114,12 @@ export type View = Pick<StudioState, "tool" | "filter" | "visibleLayers" | "show
 
 export type LayerPreset = "all" | "front" | "back" | "copper" | "default";
 
-/** Boards with more primitives than this show a scaled snapshot while zooming and panning. */
+/** Boards with more primitives than this show the last full frame, moved and scaled, while the view moves. */
 const HEAVY_PRIMITIVES = 40_000;
 /** So do boards with more selected than this; the selection itself comes back when the view settles. */
 const HEAVY_SELECTION = 3_000;
+/** And those that this computer is too slow for: so many full frames in a row took so long while the view moved. */
+const [SLOW_FRAMES, SLOW_MS] = [3, 40];
 const CLICK_SLOP_PX = 3;
 const PICK_TOLERANCE_PX = 4;
 const HANDLE_REACH_PX = 7;
@@ -180,10 +182,14 @@ export class StudioController {
   /** The whole board is in view and nobody has moved it, so it should stay fitted when the window changes. */
   private fitted = false;
   private frame: number | null = null;
-  private dirty = { base: false, selection: false, overlay: false, preview: false };
+  private dirty = { base: false, selection: false, overlay: false, preview: false, moved: false };
+  /** Where the view was in the last full frame. Every frame has an object of its own. */
+  private painted: Viewport | null = null;
+  /** A copy of that frame, made when the view moves away from it. */
   private snapshot: { canvas: HTMLCanvasElement; vp: Viewport } | null = null;
   private idle: ReturnType<typeof setTimeout> | null = null;
   private readonly heavyBoard: boolean;
+  private slowFrames = 0;
 
   private gesture: Gesture | null = null;
   private readonly touches = new Map<number, { x: number; y: number }>();
@@ -302,7 +308,7 @@ export class StudioController {
       this.frame = null;
       this.idle = null;
       this.base = this.picked = this.over = null;
-      this.snapshot = null;
+      this.painted = this.snapshot = null;
     };
   }
 
@@ -319,8 +325,9 @@ export class StudioController {
    * again, but not while something is being drawn on it.
    */
   resize(width: number, height: number, dpr: number, left = 0, top = 0): void {
-    // A snapshot from a screen with another pixel density would be drawn at the wrong scale.
-    if (dpr !== this.dpr) this.snapshot = null;
+    if (this.heavy) this.keepFrame(); // setting its size clears a canvas
+    // A frame from a screen with another pixel density would be drawn at the wrong scale.
+    if (dpr !== this.dpr) this.painted = this.snapshot = null;
     this.size = { width, height };
     this.dpr = dpr;
     for (const c of [this.base, this.picked, this.over]) {
@@ -337,8 +344,7 @@ export class StudioController {
       this.fitted = fitted;
     }
     if (opening && this.vp && this.from?.viewport && !this.from.fitted) this.setViewport(this.from.viewport);
-    // Setting its size clears a canvas. Paint now rather than in the next frame, or the board would blink
-    // for as long as a panel is being dragged.
+    // Paint now rather than in the next frame, or the board would blink for as long as a panel is being dragged.
     if (this.frame !== null) {
       cancelAnimationFrame(this.frame);
       this.paint();
@@ -346,7 +352,7 @@ export class StudioController {
   }
 
   private get heavy(): boolean {
-    return this.heavyBoard || this.state.selection.length > HEAVY_SELECTION;
+    return this.heavyBoard || this.slowFrames >= SLOW_FRAMES || this.state.selection.length > HEAVY_SELECTION;
   }
 
   private invalidate(what: "base" | "selection" | "overlay" | "preview"): void {
@@ -358,12 +364,17 @@ export class StudioController {
 
   private paint = (): void => {
     this.frame = null;
-    const { base, preview, selection, overlay } = this.dirty;
-    this.dirty = { base: false, selection: false, overlay: false, preview: false };
+    const { base, preview, selection, overlay, moved } = this.dirty;
+    this.dirty = { base: false, selection: false, overlay: false, preview: false, moved: false };
     if (base) this.paintBase();
     else if (preview) this.paintPreview();
     if (selection) this.paintSelection(preview && !base);
     if (overlay) this.paintOverlay();
+    if (moved) {
+      // The browser asks for the next frame once it is done with this one.
+      const from = performance.now();
+      requestAnimationFrame(() => (this.slowFrames = performance.now() - from > SLOW_MS ? this.slowFrames + 1 : 0));
+    }
   };
 
   private layerOptions(viewport: Viewport): LayerOptions {
@@ -392,17 +403,23 @@ export class StudioController {
     if (s.missing && !this.beside) drawMissing(ctx, this.editor.connectivity.missing.filter((m) => !live.isHidden(m.from.piece) && !live.isHidden(m.to.piece)), s.net, { viewport: vp, dpr, theme: this.theme });
     if (s.visibleLayers.has(EDGE)) drawGaps(ctx, outline.gaps, { viewport: vp, dpr, theme: this.theme });
     if (s.labels) drawLabels(ctx, { scene, index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: other ? this.seenOn(scene) : this.inPlace });
-    if (this.heavy) {
-      const snap = this.snapshot?.canvas ?? document.createElement("canvas");
-      snap.width = canvas.width;
-      snap.height = canvas.height;
-      snap.getContext("2d")?.drawImage(canvas, 0, 0);
-      this.snapshot = { canvas: snap, vp };
-    } else this.snapshot = null;
+    this.painted = { ...vp };
+  }
+
+  /** Copies the last full frame while it is still on the canvas. */
+  private keepFrame(): void {
+    const { base, painted, snapshot } = this;
+    if (!base || !painted || snapshot?.vp === painted) return;
+    const canvas = snapshot?.canvas ?? document.createElement("canvas");
+    canvas.width = base.width;
+    canvas.height = base.height;
+    canvas.getContext("2d")?.drawImage(base, 0, 0);
+    this.snapshot = { canvas, vp: painted };
   }
 
   /** The last full frame, moved and scaled to the current viewport. */
   private paintPreview(): void {
+    this.keepFrame();
     const canvas = this.base;
     const ctx = canvas?.getContext("2d");
     const vp = this.vp;
@@ -496,14 +513,17 @@ export class StudioController {
   private setViewport(vp: Viewport): void {
     this.vp = vp;
     this.fitted = false;
-    if (this.heavy && this.snapshot) {
+    if (this.heavy && this.painted) {
       this.invalidate("preview");
       if (this.idle !== null) clearTimeout(this.idle);
       this.idle = setTimeout(() => {
         this.idle = null;
         this.invalidate("base");
       }, 140);
-    } else this.invalidate("base");
+    } else {
+      this.dirty.moved = true;
+      this.invalidate("base");
+    }
     this.zoomPct = Math.round((vp.scale / this.fitScale) * 100);
     this.viewListeners.forEach((l) => l());
   }

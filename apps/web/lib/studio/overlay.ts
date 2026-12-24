@@ -85,12 +85,12 @@ export function traceObjects(s: Scene, items: readonly number[]): GroupPaths {
         boxes.lineTo(g[a + 2]!, g[a + 1]!);
         boxes.lineTo(g[a + 2]!, g[a + 3]!);
         boxes.lineTo(g[a]!, g[a + 3]!);
-        boxes.closePath();
+        boxes.lineTo(g[a]!, g[a + 1]!);
         break;
       default:
         fills.moveTo(g[a]!, g[a + 1]!);
         for (let k = a + 2; k < z; k += 2) fills.lineTo(g[k]!, g[k + 1]!);
-        fills.closePath();
+        fills.lineTo(g[a]!, g[a + 1]!);
     }
   }
   return { fills, strokes, boxes, narrowest };

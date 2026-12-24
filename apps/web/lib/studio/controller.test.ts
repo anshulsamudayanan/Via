@@ -764,6 +764,39 @@ describe("editing", () => {
   });
 });
 
+describe("moving the view", () => {
+  it("shows the last full frame, moved, once full ones have been too slow for this computer", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const drawn = new Set<string>();
+    const ctx = new Proxy({ canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
+      get: (t, k: string) => (k in t ? t[k] : () => (drawn.add(k), { width: 1, actualBoundingBoxAscent: 1 })),
+      set: (t, k: string, v) => ((t[k] = v), true),
+    });
+    const canvas = () => ({ width: 0, height: 0, getContext: () => ctx }) as unknown as HTMLCanvasElement;
+    let [now, took] = [0, 16];
+    const frames: (() => void)[] = [];
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((fn) => frames.push(() => fn(0)));
+    const shown = () => {
+      drawn.clear();
+      now += took;
+      for (const f of frames.splice(0)) f();
+      return drawn.has("drawImage") ? "copy" : "board";
+    };
+    const pan = () => (c.pan(5, 0), shown());
+    const detach = c.attach(canvas(), canvas(), canvas());
+    c.resize(1000, 600, 1);
+    expect(Array.from({ length: 6 }, pan)).toEqual(Array(6).fill("board"));
+    took = 60;
+    expect(Array.from({ length: 7 }, pan)).toEqual(["board", "board", "board", "copy", "copy", "copy", "copy"]);
+    vi.advanceTimersByTime(140);
+    expect([shown(), pan()]).toEqual(["board", "copy"]); // exact again at rest, and it knows for the next time
+    detach();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+});
+
 describe("drawing options", () => {
   it("draws the active layer last and dims the others, but never the outline", () => {
     const strokes: { color: string; alpha: number }[] = [];

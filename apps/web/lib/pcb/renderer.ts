@@ -43,11 +43,14 @@ export interface DrawOptions {
   dimActive?: boolean;
 }
 
+/**
+ * Shapes are closed with a line back to their start, which looks the same with round corners and line ends. `closePath`
+ * takes Chromium longer with every shape that is in the path already: over a second for the 17,000 pads of a large board.
+ */
 interface PathSink {
   moveTo(x: number, y: number): void;
   lineTo(x: number, y: number): void;
   arc(x: number, y: number, r: number, a0: number, a1: number): void;
-  closePath(): void;
 }
 
 function traceSegments(sink: PathSink, flat: readonly number[]): void {
@@ -61,7 +64,7 @@ function tracePolyline(sink: PathSink, flat: readonly number[], close: boolean):
   if (flat.length < 4) return;
   sink.moveTo(flat[0]!, flat[1]!);
   for (let i = 2; i < flat.length; i += 2) sink.lineTo(flat[i]!, flat[i + 1]!);
-  if (close) sink.closePath();
+  if (close) sink.lineTo(flat[0]!, flat[1]!);
 }
 
 function traceCircle(sink: PathSink, c: Circle): void {
@@ -134,7 +137,7 @@ const pourPaths = (detail: number) =>
           [x, y] = [c[k]!, c[k + 1]!];
           path.lineTo(x, y);
         }
-        path.closePath();
+        path.lineTo(c[0]!, c[1]!);
       }
     }
     return { islands, pens };
