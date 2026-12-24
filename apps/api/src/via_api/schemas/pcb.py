@@ -36,11 +36,29 @@ class WarningOut(BaseModel):
     message: str
 
 
+class CountDifference(BaseModel):
+    what: str = Field(description="components, pads, tracks, vias, zones, nets or copper_layers")
+    kicad: int
+    via: int | None
+
+
+class KiCadReading(BaseModel):
+    """What KiCad found when it opened a revision's file."""
+
+    version: str | None
+    opens: bool
+    differences: list[CountDifference] = Field(description="Where KiCad counts something else than VIA read")
+
+
 class RevisionOut(APIModel):
     id: uuid.UUID
     design_id: uuid.UUID
     project_id: uuid.UUID
     revision_number: int
+    #: What somebody calls this version.
+    name: str | None
+    #: The revision it was made from, by a change set. Null for an upload.
+    parent_revision_id: uuid.UUID | None
     status: RevisionStatus
     source_format: str
     source_sha256: str
@@ -53,9 +71,15 @@ class RevisionOut(APIModel):
     error_message: str | None
     warnings: list[WarningOut]
     object_counts: dict[str, Any]
+    #: Null when KiCad hasn't opened the file.
+    kicad: KiCadReading | None
     created_by: UserRef | None
     created_at: datetime
     source_file: FileOut | None
+
+
+class RevisionUpdate(BaseModel):
+    name: Name | None = Field(description="Null takes the name away")
 
 
 class DesignOut(APIModel):

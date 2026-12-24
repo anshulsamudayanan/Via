@@ -8,6 +8,8 @@ internal-only network.
   isn't configured or fails, the check is skipped with the reason.
 * Filling zones: KiCad's copper comes back and is put into the file, or shown on a board that isn't
   saved yet (``fill_zones``). If that isn't possible, the zones stay as they are and the reason is told.
+* Opening: KiCad opens every file that is uploaded or saved and says how many objects it finds, which
+  is compared with VIA's own reading (``open_board``, ``differences``).
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from via_api.config import Settings
 from via_api.models import DesignRevision
+from via_api.models.enums import RevisionStatus
 from via_api.parsing.importer import source_file
 from via_api.parsing.sandbox import SandboxLimits, run_bundler, run_filler
 from via_api.storage import ObjectNotFoundError, StorageBackend, StorageError
@@ -52,6 +55,9 @@ class EdaClient:
 
     def fill(self, bundle: bytes) -> dict[str, Any]:
         return self._post("fill", bundle)
+
+    def open(self, bundle: bytes) -> dict[str, Any]:
+        return self._post("open", bundle)
 
     def _post(self, path: str, bundle: bytes, until: float | None = None) -> dict[str, Any]:
         """When KiCad is busy with other boards, this waits for it: an answer without KiCad's would be incomplete."""
@@ -125,22 +131,85 @@ def fill_zones(
     return FillOutcome(done.data, str(payload.get("kicad_version") or "") or None)
 
 
-def kicad_drc_input(
-    db: Session, storage: StorageBackend, revision: DesignRevision, settings: Settings, limits: SandboxLimits
-) -> dict[str, Any]:
-    """What the ``kicad_drc`` check needs: ``{report, rules, kicad_version, duration_seconds}`` or ``{error}``."""
+#: What ``open_board.py`` counts, and where VIA keeps its own number of the same (``DesignStats``).
+COUNTED = {
+    "components": "component_count", "pads": "pad_count", "tracks": "track_count", "vias": "via_count",
+    "zones": "zone_count", "nets": "net_count", "copper_layers": "copper_layer_count",
+}  # fmt: skip
+
+
+def open_board(data: bytes, filename: str | None, settings: Settings, limits: SandboxLimits) -> dict[str, Any] | None:
+    """Whether KiCad opens a board or project archive, and what it finds: ``{version, opens, counts}``.
+    None when it couldn't be asked, which says nothing about the file."""
     if not settings.eda_url:
-        return NO_DRC
+        return None
+    bundled = run_bundler(data, filename, limits)
+    if bundled.bundle is None:
+        return None
+    try:
+        payload = EdaClient(settings.eda_url, settings.eda_timeout_seconds).open(bundled.bundle)
+    except EdaUnavailable as exc:
+        logger.warning("Opening a board in KiCad: %s", exc)
+        return None
+    error, board = payload.get("error"), payload.get("board")
+    if isinstance(error, dict) and error.get("code") == "open_failed":  # KiCad itself gave up on it
+        board = {"opens": False}
+    if not isinstance(board, dict) or not isinstance(board.get("opens"), bool):
+        logger.warning("Opening a board in KiCad: %s", error)
+        return None
+    counts = board.get("counts")
+    if not isinstance(counts, dict):
+        counts = {}
+    return {
+        "version": str(payload.get("kicad_version") or "") or None,
+        "opens": board["opens"],
+        "counts": {k: counts[k] for k in COUNTED if isinstance(counts.get(k), int)},
+    }
+
+
+def differences(kicad: dict[str, Any], object_counts: dict[str, Any]) -> list[dict[str, Any]]:
+    """Where KiCad counts something else than VIA did when it read the same file."""
+    return [{"what": what, "kicad": n, "via": object_counts.get(COUNTED[what])}
+            for what, n in kicad["counts"].items() if n != object_counts.get(COUNTED[what])]  # fmt: skip
+
+
+def open_revision(
+    db: Session, storage: StorageBackend, revision: DesignRevision, settings: Settings, limits: SandboxLimits
+) -> None:
+    """Have KiCad open the file of an uploaded revision, and keep the answer. Commits."""
+    if revision.status != RevisionStatus.READY or revision.kicad is not None:
+        return
+    try:
+        revision.kicad = open_board(*_file_of(db, storage, revision), settings, limits)
+    except LookupError as exc:
+        logger.warning("Revision %s wasn't opened in KiCad: %s", revision.id, exc)
+    db.commit()
+
+
+def _file_of(db: Session, storage: StorageBackend, revision: DesignRevision) -> tuple[bytes, str | None]:
+    """The file of a revision and its name. Raises ``LookupError`` with the reason when it can't be had."""
     source = source_file(db, revision)
     try:
         if source is None:
             raise ObjectNotFoundError("source row missing")
         data = storage.get(source.storage_key)
     except (ObjectNotFoundError, StorageError):
-        return {"error": "The uploaded file couldn't be read from storage."}
+        raise LookupError("The uploaded file couldn't be read from storage.") from None
     if hashlib.sha256(data).hexdigest() != revision.source_sha256:
-        return {"error": "The stored file doesn't match the upload."}
-    return run_drc(data, source.original_filename, settings, limits)
+        raise LookupError("The stored file doesn't match the upload.")
+    return data, source.original_filename
+
+
+def kicad_drc_input(
+    db: Session, storage: StorageBackend, revision: DesignRevision, settings: Settings, limits: SandboxLimits
+) -> dict[str, Any]:
+    """What the ``kicad_drc`` check needs: ``{report, rules, kicad_version, duration_seconds}`` or ``{error}``."""
+    if not settings.eda_url:
+        return NO_DRC
+    try:
+        return run_drc(*_file_of(db, storage, revision), settings, limits)
+    except LookupError as exc:
+        return {"error": str(exc)}
 
 
 def run_drc(data: bytes, filename: str | None, settings: Settings, limits: SandboxLimits) -> dict[str, Any]:

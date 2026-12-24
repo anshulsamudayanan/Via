@@ -43,7 +43,7 @@ from sqlalchemy import create_engine, func, select, update
 from sqlalchemy.orm import Session
 
 from via_api.config import Settings, get_settings
-from via_api.eda import BUSY_WAIT_SECONDS, fill_zones, kicad_drc_input
+from via_api.eda import BUSY_WAIT_SECONDS, fill_zones, kicad_drc_input, open_board, open_revision
 from via_api.models import AnalysisRun, DesignRevision
 from via_api.models.base import utcnow
 from via_api.models.enums import AnalysisKind, AnalysisStatus, RevisionStatus
@@ -93,14 +93,15 @@ class RQJobQueue:
     def __init__(self, redis: Redis, settings: Settings) -> None:
         self.redis = redis
         self.queue = Queue(settings.import_queue_name, connection=redis)
-        # The job outlives the parser's own timeout (download + persist time).
-        self.job_timeout = settings.parser_timeout_seconds + 120
+        # What KiCad takes to answer, when it is busy with something else at first.
+        kicad = settings.eda_timeout_seconds + BUSY_WAIT_SECONDS
+        # Parse, bundle and open in KiCad, with time for the download and the database.
+        self.job_timeout = 2 * settings.parser_timeout_seconds + kicad + 120
         # An analysis may first re-import an outdated revision, then run the checks.
         self.analysis_timeout = settings.parser_timeout_seconds + settings.analysis_timeout_seconds + 120
-        # Export (twice the parser's time), bundle, fill, put the copper in (twice), import.
-        self.export_timeout = (
-            6 * settings.parser_timeout_seconds + settings.eda_timeout_seconds + BUSY_WAIT_SECONDS + 120
-        )
+        # Export (twice the parser's time), bundle, fill, put the copper in (twice), import; and twice, when KiCad
+        # can't open the result: bundle and open.
+        self.export_timeout = 8 * settings.parser_timeout_seconds + 3 * kicad + 120
 
     def enqueue_import(self, revision_id: uuid.UUID, attempt: int = 1) -> None:
         self.queue.enqueue(
@@ -252,17 +253,21 @@ def import_revision(revision_id: str, attempt: int = 1) -> str:
     settings = get_settings()
     current = get_current_job()
     db, engine = _session(settings)
+    storage, limits = get_storage(), sandbox_limits(settings)
     try:
         with Heartbeat(settings, uuid.UUID(revision_id)):
             revision = process_revision(
                 db,
-                get_storage(),
+                storage,
                 uuid.UUID(revision_id),
-                sandbox_limits(settings),
+                limits,
                 attempt=attempt,
                 job_id=current.id if current else import_job_id(revision_id, attempt),
             )
-        return revision.status.value if revision else "missing"
+        if revision is None:
+            return "missing"
+        open_revision(db, storage, revision, settings, limits)  # the board can be used meanwhile
+        return revision.status.value
     finally:
         db.close()
         engine.dispose()
@@ -362,6 +367,7 @@ def export_run(run_id: str, attempt: int = 1) -> str:
                 db, storage, uuid.UUID(run_id), limits,
                 import_revision=lambda rid: process_revision(db, storage, rid, limits),
                 fill=lambda data, filename: fill_zones(data, filename, settings, limits),
+                open_board=lambda data, filename: open_board(data, filename, settings, limits),
                 attempt=attempt, job_id=current.id if current else changes.export_job_id(run_id, attempt),
             )  # fmt: skip
         follow_up = (run.result_summary or {}).get("follow_up_analysis_run_id") if run else None

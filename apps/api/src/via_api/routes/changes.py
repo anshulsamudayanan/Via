@@ -23,6 +23,7 @@ from via_api.models import ChangeSet, DesignRevision
 from via_api.models.enums import ProjectRole
 from via_api.parsing.importer import source_file
 from via_api.ratelimit import ANALYSES_PER_USER
+from via_api.schemas.pcb import RevisionOut
 from via_api.services import changes as svc
 from via_api.services import designs as design_svc
 from via_api.services import drafts as drafts_svc
@@ -113,9 +114,19 @@ def list_change_sets(design_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> list[Cha
 
 @router.get("/designs/{design_id}/lineage", response_model=list[dict[str, Any]], responses=error_responses(401, 404))
 def design_lineage(design_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> list[dict[str, Any]]:
-    """Every revision with its parent and the change set that produced it."""
+    """Every revision with its parent, the change set that produced it, and how many findings its last analysis had."""
     design, _, _ = design_svc.get_design(db, ctx.user.id, design_id)
     return svc.lineage(db, design.id)
+
+
+@router.post(
+    "/revisions/{revision_id}/restore", response_model=RevisionOut, responses=error_responses(401, 403, 404, 409)
+)
+def restore_revision(revision_id: uuid.UUID, db: DB, ctx: CurrentAuth, client: Client) -> RevisionOut:
+    """Make an earlier (or later) revision the current one. Nothing is deleted: every revision stays in the history."""
+    revision = svc.restore(db, ctx, revision_id, client)
+    db.commit()
+    return design_svc.revision_out(db, revision)
 
 
 @router.get("/change-sets/{change_set_id}", response_model=ChangeSetOut, responses=error_responses(401, 404))

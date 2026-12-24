@@ -24,6 +24,7 @@ from via_api.schemas.pcb import (
     DesignStatusFilter,
     DesignUpdate,
     RevisionOut,
+    RevisionUpdate,
 )
 from via_api.services import access, activity
 from via_api.services import designs as svc
@@ -108,6 +109,16 @@ def delete_design(design_id: uuid.UUID, db: DB, storage: Storage, client: Client
 def get_revision(revision_id: uuid.UUID, db: DB, ctx: CurrentAuth) -> RevisionOut:
     """One revision: processing status, parse warnings, object counts, or the failure reason."""
     revision, _ = svc.get_revision(db, ctx.user.id, revision_id)
+    return svc.revision_out(db, revision)
+
+
+@router.patch("/revisions/{revision_id}", response_model=RevisionOut, responses=error_responses(401, 403, 404, 409))
+def name_revision(
+    revision_id: uuid.UUID, body: RevisionUpdate, db: DB, ctx: CurrentAuth, client: Client
+) -> RevisionOut:
+    """Give a revision a name ("Sent to the factory"). Its board and number never change."""
+    revision = svc.name_revision(db, ctx, revision_id, body.name, client)
+    db.commit()
     return svc.revision_out(db, revision)
 
 

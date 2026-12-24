@@ -19,6 +19,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
+from via_api.eda import differences
 from via_api.errors import APIError, not_found
 from via_api.models import AnalysisRun, Design, DesignFile, DesignRevision, Project, UploadRecord, User
 from via_api.models.base import utcnow
@@ -39,6 +40,7 @@ from via_api.schemas.pcb import (
     DesignSort,
     DesignStatusFilter,
     FileOut,
+    KiCadReading,
     RevisionBrief,
     RevisionOut,
     WarningOut,
@@ -66,6 +68,7 @@ DESIGN_UPLOADED = "design.uploaded"
 DESIGN_UPLOAD_REJECTED = "design.upload_rejected"
 DESIGN_UPDATED = "design.updated"
 DESIGN_DELETED = "design.deleted"
+REVISION_NAMED = "revision.named"
 
 SNIFF_BYTES = 4096
 CHUNK = 1024 * 1024
@@ -141,6 +144,8 @@ def revision_out(db: Session, revision: DesignRevision) -> RevisionOut:
         design_id=revision.design_id,
         project_id=revision.project_id,
         revision_number=revision.revision_number,
+        name=revision.name,
+        parent_revision_id=revision.parent_revision_id,
         status=revision.status,
         source_format=revision.source_format,
         source_sha256=revision.source_sha256,
@@ -152,10 +157,40 @@ def revision_out(db: Session, revision: DesignRevision) -> RevisionOut:
         error_message=revision.error_message,
         warnings=[WarningOut(**w) for w in revision.warnings],
         object_counts=revision.object_counts,
+        kicad=_kicad(revision),
         created_by=_user_ref(db, revision.created_by_id),
         created_at=revision.created_at,
         source_file=FileOut.model_validate(source) if source else None,
     )
+
+
+def _kicad(revision: DesignRevision) -> KiCadReading | None:
+    if revision.kicad is None or revision.status != RevisionStatus.READY:
+        return None  # there is no reading of VIA's yet to compare with
+    found = differences(revision.kicad, revision.object_counts)
+    return KiCadReading.model_validate({**revision.kicad, "differences": found})
+
+
+def name_revision(
+    db: Session, ctx: AuthContext, revision_id: uuid.UUID, name: str | None, client: ClientInfo
+) -> DesignRevision:
+    """Give a version a name to find it by, or take it away."""
+    revision, design = get_revision(db, ctx.user.id, revision_id)
+    _, project, _ = get_design(db, ctx.user.id, design.id, ProjectRole.EDITOR, action="name versions")
+    access.ensure_active(project)
+    if name != revision.name:
+        revision.name = name
+        activity.record(
+            db,
+            REVISION_NAMED,
+            actor_id=ctx.user.id,
+            client=client,
+            project_id=design.project_id,
+            target_type="revision",
+            target_id=revision.id,
+            details={"revision": revision.revision_number, "name": name, "design": design.name},
+        )
+    return revision
 
 
 def _design_fields(db: Session, design: Design) -> tuple[dict[str, Any], list[RevisionOut]]:

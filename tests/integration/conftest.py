@@ -19,7 +19,7 @@ from tests.conftest import require_env
 from via_api.config import Settings, StorageBackendName, get_settings
 from via_api.db import alembic_config, get_db
 from via_api.deps import get_email_sender, get_job_queue
-from via_api.eda import fill_zones, kicad_drc_input
+from via_api.eda import COUNTED, fill_zones, kicad_drc_input, open_board, open_revision
 from via_api.emails import MemoryEmailSender
 from via_api.main import create_app
 from via_api.parsing.importer import process_revision
@@ -119,13 +119,10 @@ class InlineQueue:
         self.enqueued.append(revision_id)
         self.attempts.append(attempt)
         if self.run:
-            process_revision(
-                self.db,
-                LocalStorage(self.storage_root),
-                revision_id,
-                SandboxLimits(timeout_seconds=30, memory_bytes=1024**3),
-                attempt=attempt,
-            )
+            storage, limits = LocalStorage(self.storage_root), SandboxLimits(timeout_seconds=30, memory_bytes=1024**3)
+            revision = process_revision(self.db, storage, revision_id, limits, attempt=attempt)
+            if revision is not None and self.settings is not None:
+                open_revision(self.db, storage, revision, self.settings, limits)
 
     def enqueue_analysis(self, run_id: uuid.UUID, attempt: int = 1) -> None:
         if self.fail:
@@ -190,6 +187,7 @@ class InlineQueue:
                 limits,
                 import_revision=lambda rid: process_revision(self.db, storage, rid, limits),
                 fill=lambda data, filename: fill_zones(data, filename, self.settings, limits),
+                open_board=lambda data, filename: open_board(data, filename, self.settings, limits),
                 attempt=attempt,
             )
             follow_up = (run.result_summary or {}).get("follow_up_analysis_run_id") if run else None
@@ -215,10 +213,11 @@ class InlineQueue:
 
 @pytest.fixture
 def fake_eda(settings):
-    """Stands in for the KiCad service: a real KiCad report for the reference board, and "copper" that goes right up to
-    the outline of each zone. The list gets every bundle it was sent."""
+    """Stands in for the KiCad service: a real KiCad report for the reference board, "copper" that goes right up to
+    the outline of each zone, and of a board that it opens the counts that VIA has too. The list gets every bundle it
+    was sent, except those it only opened: ``behaviour["open"]`` is called with them, and can answer something else."""
     received: list[dict[str, bytes]] = []
-    behaviour = {"mode": "ok"}
+    behaviour = {"mode": "ok", "open": lambda files, counts: {"opens": True, "counts": counts}}
 
     def path(zone):
         return [round(v * 1_000_000) for p in zone.outline for v in (p.x, p.y)]
@@ -230,7 +229,9 @@ def fake_eda(settings):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             with zipfile.ZipFile(io.BytesIO(body)) as zf:
-                received.append({n: zf.read(n) for n in zf.namelist()})
+                files = {n: zf.read(n) for n in zf.namelist()}
+            if self.path != "/open":
+                received.append(files)
             if behaviour["mode"] == "fail":
                 payload = {
                     "ok": False,
@@ -242,12 +243,15 @@ def fake_eda(settings):
                 self.wfile.write(b'{"ok": false, "error": {"code": "busy", "message": "KiCad is busy; retry later."}}')
                 return
             else:
-                rules = "project_file" if "board.kicad_pro" in received[-1] else "defaults"
+                rules = "project_file" if "board.kicad_pro" in files else "defaults"
+                design = KiCadAdapter().parse(files["board.kicad_pcb"], filename="b.kicad_pcb")
                 made = {"report": REPORT}
                 if self.path == "/fill":
-                    zones = KiCadAdapter().parse(received[-1]["board.kicad_pcb"], filename="b.kicad_pcb").zones
                     made = {"copper": {"zones": [[] if z.keepout else [[la, False, path(z)] for la in z.layers]
-                                                 for z in zones]}}  # fmt: skip
+                                                 for z in design.zones]}}  # fmt: skip
+                elif self.path == "/open":
+                    stats = design.stats.model_dump()
+                    made = {"board": behaviour["open"](files, {k: stats[v] for k, v in COUNTED.items()})}
                 payload = {"ok": True, **made, "rules": rules, "kicad_version": "9.0.6", "duration_seconds": 1.0}
             data = json.dumps(payload).encode()
             self.send_response(200)

@@ -1,5 +1,5 @@
-"""Run KiCad's own programs on a bundle (its design rule check, its zone filler), under resource limits, in a
-throwaway directory."""
+"""Run KiCad's own programs on a bundle (its design rule check, its zone filler, its file reader), under resource
+limits, in a throwaway directory."""
 
 from __future__ import annotations
 
@@ -104,9 +104,22 @@ def run_drc(files: dict[str, bytes], limits: Limits, kicad_cli: str = "kicad-cli
 
 def run_fill(files: dict[str, bytes], limits: Limits, python: str = "python3") -> Result:
     """The copper of every zone, as ``fill_zones.py`` writes it down."""
-    program = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fill_zones.py")
     failed = ("fill_failed", "KiCad couldn't load or fill this board.")
-    return _run([python, "-B", program, BOARD, OUTPUT], files, limits, "Filling the zones", failed)
+    return _run([python, "-B", _program("fill_zones.py"), BOARD, OUTPUT], files, limits, "Filling the zones", failed)
+
+
+def run_open(files: dict[str, bytes], limits: Limits, python: str = "python3") -> Result:
+    """Whether KiCad opens the board and what it finds, as ``open_board.py`` writes it down."""
+    failed = ("open_failed", "KiCad stopped while it was opening this board.")
+    return _run([python, "-B", _program("open_board.py"), BOARD, OUTPUT], files, limits, "Opening the board", failed)
+
+
+def _program(name: str) -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), name)
+
+
+#: How the limit on processor time ends a program.
+_OUT_OF_TIME = {-signal.SIGXCPU, -signal.SIGKILL}
 
 
 def _run(cmd: list[str], files: dict[str, bytes], limits: Limits, what: str, failed: tuple[str, str]) -> Result:
@@ -138,8 +151,9 @@ def _run(cmd: list[str], files: dict[str, bytes], limits: Limits, what: str, fai
         if proc.returncode != 0 or not os.path.exists(output):
             logger.warning("%s exited %s: %s", cmd[0], proc.returncode, err.decode(errors="replace")[-2000:])
             killed = proc.returncode is not None and proc.returncode < 0
+            code = "timeout" if proc.returncode in _OUT_OF_TIME else failed[0]
             message = f"{what} ran out of time or memory." if killed else failed[1]
-            return Result(False, error_code=failed[0], error_message=message, duration_seconds=duration)
+            return Result(False, error_code=code, error_message=message, duration_seconds=duration)
         with open(output, "rb") as fh:
             made = json.loads(fh.read())
         rules = "project_file" if PROJECT in files else "defaults"

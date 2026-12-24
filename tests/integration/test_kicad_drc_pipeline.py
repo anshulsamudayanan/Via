@@ -87,7 +87,8 @@ def test_service_errors_skip_the_check_with_the_reason(client, fake_eda, monkeyp
 
 def test_a_busy_kicad_is_asked_again(client, fake_eda, monkeypatch):
     received, behaviour = fake_eda
-    behaviour["mode"] = "busy"
+    # It opens the upload, and is busy when the check comes.
+    behaviour["open"] = lambda files, counts: behaviour.update(mode="busy") or {"opens": True, "counts": counts}
     # Only this client's clock: others sleep as well, while they wait for the sandbox.
     clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: behaviour.update(mode="ok"))
     monkeypatch.setattr(eda, "time", clock)

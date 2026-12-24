@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from via_eda import drc
-from via_eda.drc import BundleError, Limits, read_bundle, run_drc, run_fill
+from via_eda.drc import BundleError, Limits, read_bundle, run_drc, run_fill, run_open
 from via_eda.server import Config, make_handler
 
 FAKE_CLI = """#!{python}
@@ -38,12 +38,19 @@ json.dump({{"violations": [], "unconnected_items": [], "seen": seen}}, open(out,
 
 #: Stands in for KiCad's Python: the program and its arguments are what the service really starts.
 FAKE_PYTHON = """#!{python}
-import json, os, sys
+import json, os, signal, sys
 program, board, out = sys.argv[-3:]
-if "FAIL" in open(board).read():
+text = open(board).read()
+if "FAIL" in text:
     sys.exit(3)
-assert os.path.basename(program) == "fill_zones.py" and "pcbnew" in open(program).read()
-json.dump({{"zones": [[["F.Cu", False, [0, 0, 1000000, 0, 0, 1000000]]]]}}, open(out, "w"))
+if "SPIN" in text:
+    os.kill(os.getpid(), signal.SIGXCPU)  # as when the limit on processor time is reached
+assert "pcbnew" in open(program).read()
+answers = {{
+    "fill_zones.py": {{"zones": [[["F.Cu", False, [0, 0, 1000000, 0, 0, 1000000]]]]}},
+    "open_board.py": {{"opens": True, "counts": {{"components": 4}}}},
+}}
+json.dump(answers[os.path.basename(program)], open(out, "w"))
 """
 
 
@@ -117,12 +124,21 @@ def test_zones_are_filled_the_same_way(fake_python):
     assert (failed.ok, failed.error_code) == (False, "fill_failed") and "couldn't load or fill" in failed.error_message
 
 
-def test_the_filler_is_the_only_program_that_uses_kicad_as_a_library():
-    """KiCad is under the GPL. The service starts it as a program, and this one says that it is under it too."""
+def test_a_board_is_opened_the_same_way(fake_python):
+    done = run_open({"board.kicad_pcb": BOARD}, Limits(), python=fake_python)
+    assert done.to_json("board")["board"] == {"opens": True, "counts": {"components": 4}}
+    # That KiCad gives up on a file says something about the file. That it ran out of time doesn't.
+    failed = run_open({"board.kicad_pcb": b"FAIL"}, Limits(), python=fake_python)
+    slow = run_open({"board.kicad_pcb": b"SPIN"}, Limits(), python=fake_python)
+    assert [(r.ok, r.error_code) for r in (failed, slow)] == [(False, "open_failed"), (False, "timeout")]
+
+
+def test_only_programs_under_the_gpl_use_kicad_as_a_library():
+    """KiCad is under the GPL. The service starts these as programs of their own, and they say they are under it."""
     folder = Path(drc.__file__).parent
-    users = [p.name for p in folder.glob("*.py") if "import pcbnew" in p.read_text()]
-    assert users == ["fill_zones.py"]
-    assert (folder / "fill_zones.py").read_text().startswith("# SPDX-License-Identifier: GPL-3.0-or-later")
+    users = sorted(p for p in folder.glob("*.py") if "import pcbnew" in p.read_text())
+    assert [p.name for p in users] == ["fill_zones.py", "open_board.py"]
+    assert all(p.read_text().startswith("# SPDX-License-Identifier: GPL-3.0-or-later") for p in users)
 
 
 def test_temp_files_are_removed(fake_cli, tmp_path, monkeypatch):
@@ -164,6 +180,8 @@ def test_server_health_and_drc(server):
     assert status == 200 and body["ok"] and body["rules"] == "defaults" and body["kicad_version"] == "9.0.6"
     status, body = post(server, bundle(**{"board.kicad_pcb": BOARD}), "fill")
     assert status == 200 and body["ok"] and body["kicad_version"] == "9.0.6" and len(body["copper"]["zones"]) == 1
+    status, body = post(server, bundle(**{"board.kicad_pcb": BOARD}), "open")
+    assert status == 200 and body["ok"] and body["kicad_version"] == "9.0.6" and body["board"]["opens"] is True
 
 
 def test_server_rejects_bad_input(server):

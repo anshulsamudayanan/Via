@@ -6,6 +6,8 @@
                   -> {"ok": false, "error": {"code", "message"}}
     POST /fill    the same body
                   -> {"ok": true, "copper": {"zones": [...]}, "rules": ..., ...}, see fill_zones.py
+    POST /open    the same body
+                  -> {"ok": true, "board": {"opens": true, "counts": {...}}, ...}, see open_board.py
 
 Only reachable on Compose's internal ``eda`` network. Settings (environment):
 VIA_EDA_PORT (8100), VIA_EDA_CONCURRENCY (2), VIA_EDA_TIMEOUT_SECONDS (120),
@@ -19,11 +21,12 @@ import json
 import logging
 import os
 import threading
+from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from via_eda import __version__
-from via_eda.drc import BundleError, Limits, kicad_version, read_bundle, run_drc, run_fill
+from via_eda.drc import BundleError, Limits, kicad_version, read_bundle, run_drc, run_fill, run_open
 
 logger = logging.getLogger("via_eda")
 
@@ -45,6 +48,11 @@ class Config:
 
 def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
     slots = threading.BoundedSemaphore(config.concurrency)
+    jobs: dict[str, Callable[[dict[str, bytes]], dict[str, Any]]] = {
+        "/drc": lambda files: run_drc(files, config.limits, config.kicad_cli).to_json("report"),
+        "/fill": lambda files: run_fill(files, config.limits, config.python).to_json("copper"),
+        "/open": lambda files: run_open(files, config.limits, config.python).to_json("board"),
+    }
     version: dict[str, str | None] = {}
 
     class Handler(BaseHTTPRequestHandler):
@@ -71,7 +79,7 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
             self._send(200 if ok else 503, {"status": "ok" if ok else "error", "kicad_version": version["kicad"]})
 
         def do_POST(self) -> None:
-            if self.path not in {"/drc", "/fill"}:
+            if self.path not in jobs:
                 self._send(404, {"error": "not_found"})
                 return
             try:
@@ -90,11 +98,7 @@ def make_handler(config: Config) -> type[BaseHTTPRequestHandler]:
                 return
             status = 200
             try:
-                files = read_bundle(data, config.limits)
-                if self.path == "/drc":
-                    payload = run_drc(files, config.limits, config.kicad_cli).to_json("report")
-                else:
-                    payload = run_fill(files, config.limits, config.python).to_json("copper")
+                payload = jobs[self.path](read_bundle(data, config.limits))
                 if "kicad" not in version:
                     version["kicad"] = kicad_version(config.kicad_cli)
                 payload["kicad_version"] = version["kicad"]

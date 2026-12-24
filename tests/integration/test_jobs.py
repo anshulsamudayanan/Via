@@ -71,8 +71,18 @@ def test_rq_queue_enqueues_with_timeout_and_callback(settings, test_redis):
     job = queue.queue.fetch_job(f"import-{rid}-a1")
     assert job.func_name == "via_api.jobs.import_revision"
     assert list(job.args) == [str(rid), 1]
-    assert job.timeout == settings.parser_timeout_seconds + 120
+    assert job.timeout == 60 + 60 + 180 + 60 + 120  # parse, bundle, KiCad, waiting for KiCad, the rest
     assert job.failure_callback is jobs.on_import_failure  # resolved from the stored dotted path
+
+
+def test_an_upload_is_opened_in_kicad_once(client, pending_revision, job_env, fake_eda):
+    _, behaviour = fake_eda
+    opened = []
+    behaviour["open"] = lambda files, counts: opened.append(files) or {"opens": True, "counts": counts}
+    for _ in range(2):  # the second time as after an update of VIA, which reads the same file again
+        assert jobs.import_revision(pending_revision) == "ready"
+    kicad = client.get(f"/api/v1/revisions/{pending_revision}").json()["kicad"]
+    assert (kicad, len(opened)) == ({"version": "9.0.6", "opens": True, "differences": []}, 1)
 
 
 def test_a_fill_waits_in_redis_for_the_browser_that_asked(pending_revision, job_env, fake_eda, settings, test_redis):

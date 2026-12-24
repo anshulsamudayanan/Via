@@ -66,6 +66,7 @@ BODIES = {
     ("POST", "/api/v1/projects/{project_id}/members"): {"email": "{stranger_email}", "role": "editor"},
     ("PATCH", "/api/v1/projects/{project_id}/members/{user_id}"): {"role": "viewer"},
     ("PATCH", "/api/v1/designs/{design_id}"): {"name": "pwned"},
+    ("PATCH", "/api/v1/revisions/{revision_id}"): {"name": "pwned"},
     ("POST", "/api/v1/designs/{design_id}/analysis-runs"): {},
     ("POST", "/api/v1/findings/{finding_id}/review"): {"status": "dismissed", "reason": "pwned"},
     ("POST", "/api/v1/projects/{project_id}/manufacturing-profiles"): {"name": "pwned", "values": PROFILE},

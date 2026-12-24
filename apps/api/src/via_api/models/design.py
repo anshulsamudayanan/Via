@@ -67,6 +67,10 @@ class DesignRevision(UUIDPk, Timestamps, Base):
     #: Small, display-oriented extract of the parsed design (title, source info,
     #: constraints, geometry summary) so summaries don't need the full JSON.
     summary: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    #: What KiCad found when it opened the file (``eda.open_board``). None: it hasn't been asked.
+    kicad: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    #: What somebody calls this version, to find it again. None: just its number.
+    name: Mapped[str | None] = mapped_column(String(120))
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     #: Lineage: the revision this one was derived from by applying a change set (None for uploads).
     parent_revision_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("design_revisions.id", ondelete="SET NULL"))

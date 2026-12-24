@@ -6,8 +6,9 @@ against one parsed base revision. Applying it runs a ``pcb_export`` job: the wor
 original upload in the sandbox (``via_opt.cli``), which verifies the patch by re-parsing, stores the
 result as a new revision with ``parent_revision_id = base`` and imports it through the normal pipeline.
 When copper moved, KiCad fills the zones of the new file again (``eda.fill_zones``); a change set isn't
-held up by that, its result says whether it worked. Nothing is ever overwritten or deleted: rollback
-only makes the base revision current again.
+held up by that, its result says whether it worked. KiCad then opens the file: one that it refuses,
+although it opened the original, isn't stored. Nothing is ever overwritten or deleted: rollback only
+makes the base revision current again.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 from via_opt import EXPORTABLE, Change, ChangeKind, apply, metrics, resolve
 
-from via_api.eda import FillOutcome
+from via_api.eda import FillOutcome, differences
 from via_api.errors import APIError, not_found
 from via_api.models import (
     AnalysisFinding,
@@ -67,6 +68,7 @@ CHANGE_SET_APPLIED = "change_set.applied"
 CHANGE_SET_FAILED = "change_set.failed"
 CHANGE_SET_ROLLED_BACK = "change_set.rolled_back"
 CHANGE_SET_DISCARDED = "change_set.discarded"
+REVISION_RESTORED = "revision.restored"
 MAX_CHANGES = 10_000
 
 
@@ -355,6 +357,7 @@ def process_export(
     *,
     import_revision: Callable[[uuid.UUID], DesignRevision | None],
     fill: Callable[[bytes, str | None], FillOutcome],
+    open_board: Callable[[bytes, str | None], dict[str, Any] | None],
     export: Callable[..., ExportOutcome] = run_exporter,
     attempt: int = 1,
     job_id: str | None = None,
@@ -412,6 +415,16 @@ def process_export(
         db.commit()
         return run
     new, zones = with_zones_filled(outcome, src.original_filename, fill)
+    kicad = open_board(new, src.original_filename)
+    if kicad and not kicad["opens"]:
+        before = open_board(data, src.original_filename)
+        if before and before["opens"]:
+            logger.error("KiCad can't open what change set %s makes", cs.id)
+            fail_change_set(db, cs, run, "kicad_cannot_open",
+                            f"KiCad {kicad['version']} can't open the board with these changes, although it opens the one "
+                            "without them. VIA didn't save it.")  # fmt: skip
+            db.commit()
+            return run
     sha = hashlib.sha256(new).hexdigest()
     number = design_svc.next_revision_number(db, cs.design_id)  # locks the design row
     current = db.scalar(select(Design.current_revision_id).where(Design.id == cs.design_id))
@@ -426,7 +439,8 @@ def process_export(
         db.commit()
         return run
     rev = DesignRevision(design_id=cs.design_id, project_id=cs.project_id, revision_number=number, status=RevisionStatus.PENDING,
-                         source_format=base.source_format, source_sha256=sha, created_by_id=cs.applied_by_id, parent_revision_id=base.id)  # fmt: skip
+                         source_format=base.source_format, source_sha256=sha, created_by_id=cs.applied_by_id, parent_revision_id=base.id,
+                         kicad=kicad)  # fmt: skip
     db.add(rev)
     db.flush()
     key = revision_object_key(cs.project_id, rev.id, "source")
@@ -463,6 +477,9 @@ def process_export(
 
 def _finish(db: Session, cs: ChangeSet, run: AnalysisRun, rev: DesignRevision) -> None:
     zones = cs.result.get("zones") or {}
+    if rev.kicad:
+        cs.result = {**cs.result, "kicad": {"version": rev.kicad["version"], "opens": rev.kicad["opens"],
+                                            "differences": differences(rev.kicad, rev.object_counts)}}  # fmt: skip
     for r in changes_of(db, cs):
         r.status, r.status_reason = ChangeStatus.APPLIED, None
         if r.kind == ChangeKind.FILL_ZONES and zones.get("filled") is False:  # the one change that may stay undone
@@ -496,17 +513,65 @@ def _follow_up_analysis(db: Session, cs: ChangeSet, rev: DesignRevision) -> None
 # --------------------------------------------------------------------------- rollback & history
 
 
+def _make_current(db: Session, design: Design, revision_id: uuid.UUID, user_id: uuid.UUID) -> None:
+    """The design goes back to one of its revisions, or forward again. Of the change sets made since the same upload,
+    those that lead to it are "applied" then, and the others "rolled back"."""
+    sets = db.scalars(select(ChangeSet).where(ChangeSet.design_id == design.id)).all()
+    if any(cs.status == ChangeSetStatus.APPLYING for cs in sets):
+        raise APIError(409, "apply_in_progress", "Changes are being applied to this design. Wait for that to finish.")
+    revisions = db.scalars(select(DesignRevision).where(DesignRevision.design_id == design.id))
+    parents = {r.id: r.parent_revision_id for r in revisions}
+
+    def line(rid: uuid.UUID | None) -> list[uuid.UUID]:
+        """The revision, the one it was made from, and so on back to the upload."""
+        out = []
+        while rid is not None:
+            out.append(rid)
+            rid = parents.get(rid)
+        return out
+
+    path = line(revision_id)
+    for cs in sets:
+        if cs.status not in (ChangeSetStatus.APPLIED, ChangeSetStatus.ROLLED_BACK):
+            continue
+        if line(cs.result_revision_id)[-1:] != path[-1:]:
+            continue
+        if cs.result_revision_id in path:
+            cs.status, cs.rolled_back_by_id, cs.rolled_back_at = ChangeSetStatus.APPLIED, None, None
+        elif cs.status == ChangeSetStatus.APPLIED:
+            cs.status, cs.rolled_back_by_id, cs.rolled_back_at = ChangeSetStatus.ROLLED_BACK, user_id, utcnow()
+    design.current_revision_id = revision_id
+
+
 def rollback(db: Session, ctx: AuthContext, cs: ChangeSet, client: ClientInfo) -> None:
     design = db.scalar(select(Design).where(Design.id == cs.design_id).with_for_update())
     db.refresh(cs, with_for_update=True)
     if cs.status != ChangeSetStatus.APPLIED:
         raise APIError(409, "not_applied", "Only an applied change set can be rolled back.")
     if design is None or design.current_revision_id != cs.result_revision_id:
-        raise APIError(409, "not_current", "A newer revision is current; roll that back first.")
-    design.current_revision_id = cs.base_revision_id
-    cs.status, cs.rolled_back_by_id, cs.rolled_back_at = ChangeSetStatus.ROLLED_BACK, ctx.user.id, utcnow()
+        raise APIError(409, "not_current", "Another revision is current; go back to this one first.")
+    _make_current(db, design, cs.base_revision_id, ctx.user.id)
     activity.record(db, CHANGE_SET_ROLLED_BACK, actor_id=ctx.user.id, client=client, project_id=cs.project_id,
                     target_type="change_set", target_id=cs.id, details={"title": cs.title})  # fmt: skip
+
+
+def restore(db: Session, ctx: AuthContext, revision_id: uuid.UUID, client: ClientInfo) -> DesignRevision:
+    """Make a revision the current one again, whichever way it was made."""
+    revision, design = design_svc.get_revision(db, ctx.user.id, revision_id)
+    _, project, _ = design_svc.get_design(db, ctx.user.id, design.id, ProjectRole.EDITOR, action="restore versions")
+    access.ensure_active(project)
+    db.refresh(design, with_for_update=True)
+    if revision.status != RevisionStatus.READY:
+        number = revision.revision_number
+        raise APIError(409, "not_parsed", f"Revision {number} is {revision.status.value}, not parsed.")
+    if design.current_revision_id == revision.id:
+        raise APIError(409, "already_current", f"Revision {revision.revision_number} is the current one already.")
+    was = db.get(DesignRevision, design.current_revision_id) if design.current_revision_id else None
+    _make_current(db, design, revision.id, ctx.user.id)
+    activity.record(db, REVISION_RESTORED, actor_id=ctx.user.id, client=client, project_id=design.project_id, target_type="revision",
+                    target_id=revision.id, details={"revision": revision.revision_number, "design": design.name,
+                                                    "from": was.revision_number if was else None})  # fmt: skip
+    return revision
 
 
 def _latest_findings(db: Session, revision_id: uuid.UUID) -> tuple[AnalysisRun | None, list[AnalysisFinding]]:
@@ -564,6 +629,17 @@ def lineage(db: Session, design_id: uuid.UUID) -> list[dict[str, Any]]:
             select(ChangeSet).where(ChangeSet.design_id == design_id, ChangeSet.result_revision_id.is_not(None))
         )
     }
+    analysed = db.scalars(
+        select(AnalysisRun)
+        .where(AnalysisRun.revision_id.in_([r.id for r in revs]), AnalysisRun.kind == AnalysisKind.PCB_ANALYSIS,
+               AnalysisRun.status == AnalysisStatus.SUCCEEDED)
+        .order_by(AnalysisRun.created_at)
+    )  # fmt: skip
+    findings = {run.revision_id: (run.result_summary or {}).get("finding_count") for run in analysed}  # the last one's
+
+    def made_by(cs: ChangeSet | None) -> dict[str, Any]:
+        return {"change_set_id": str(cs.id) if cs else None, "title": cs.title if cs else None}
+
     return [{"revision_id": str(r.id), "revision_number": r.revision_number, "status": r.status.value,
-             "parent_revision_id": str(r.parent_revision_id) if r.parent_revision_id else None,
-             "change_set_id": str(sets[r.id].id) if r.id in sets else None, "created_at": r.created_at.isoformat()} for r in revs]  # fmt: skip
+             "parent_revision_id": str(r.parent_revision_id) if r.parent_revision_id else None, **made_by(sets.get(r.id)),
+             "finding_count": findings.get(r.id), "created_at": r.created_at.isoformat()} for r in revs]  # fmt: skip

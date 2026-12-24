@@ -106,7 +106,7 @@ while it closes. The board's file is not touched, or copied, until the draft is 
   and nothing is merged silently.
 - Limits: 2,000 transactions, 50,000 changes per draft, 10,000 changes per save.
 
-The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](API_SPEC.md#studio-drafts-stage-5-milestone-52).
+The service is `via_api/services/drafts.py`; the endpoints are in [API_SPEC.md](API_SPEC.md#studio-drafts-stage-5).
 
 ## Editing tracks and vias
 
