@@ -218,11 +218,23 @@ export interface DesignStats {
   unconnected_pad_count: number;
 }
 
+/** What KiCad found when it opened a revision's file. */
+export interface KiCadReading {
+  version: string | null;
+  opens: boolean;
+  /** Where it counts something else than VIA read. */
+  differences: { what: "components" | "pads" | "tracks" | "vias" | "zones" | "nets" | "copper_layers"; kicad: number; via: number | null }[];
+}
+
 export interface Revision {
   id: string;
   design_id: string;
   project_id: string;
   revision_number: number;
+  /** What somebody calls this version. */
+  name: string | null;
+  /** The revision it was made from, by a change set. Null for an upload. */
+  parent_revision_id: string | null;
   status: RevisionStatus;
   source_format: string;
   source_sha256: string;
@@ -236,6 +248,8 @@ export interface Revision {
   warnings: ParseWarning[];
   /** Empty until parsed. */
   object_counts: Partial<DesignStats>;
+  /** Null when KiCad hasn't opened the file. */
+  kicad: KiCadReading | null;
   created_by: UserRef | null;
   created_at: string;
   source_file: DesignFile | null;
@@ -1170,6 +1184,8 @@ export interface ChangeSet {
     follow_up_analysis_run_id?: string;
     /** Whether KiCad filled the zones again. Null when that wasn't needed. */
     zones?: { filled: true; kicad_version: string; rules: string } | { filled: false; message: string } | null;
+    /** What KiCad found in the new file. Missing when it couldn't be asked. */
+    kicad?: KiCadReading;
   } & Record<string, unknown>;
   error_code: string | null;
   error_message: string | null;
@@ -1193,7 +1209,11 @@ export interface LineageEntry {
   revision_number: number;
   status: RevisionStatus;
   parent_revision_id: string | null;
+  /** What made it, if it wasn't uploaded. */
   change_set_id: string | null;
+  title: string | null;
+  /** Of its last analysis. Null when there is none. */
+  finding_count: number | null;
   created_at: string;
 }
 

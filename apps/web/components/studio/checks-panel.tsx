@@ -12,7 +12,7 @@ import { groupFindings, ruleLabel } from "@/lib/finding-groups";
 import { SOURCE_LABEL, VERIFICATION_LABEL } from "@/lib/findings";
 
 import { useStore, useStudio } from "./context";
-import { Note, Part, plural, Row, VirtualList } from "./parts";
+import { Note, Part, plural, Row, Split, VirtualList } from "./parts";
 import { Act } from "./route-options";
 
 type Shown = "all" | "new" | "solved";
@@ -67,12 +67,9 @@ export function ChecksPanel() {
         </span>
       </div>
       {result ? (
-        <div className="flex min-h-0 flex-1 max-md:flex-col">
-          <Findings key={shown} items={found!} empty={shown === "new" ? "Your edits have brought no new finding." : shown === "solved" ? "Your edits have solved none of the findings." : "The checks found nothing."} />
-          <div className="min-h-0 w-2/5 min-w-64 overflow-y-auto border-l border-border text-xs max-md:w-full max-md:flex-1 max-md:border-t max-md:border-l-0">
-            {open ? <Finding key={open.id} f={open} solved={result.resolved.includes(open)} /> : <About result={result} />}
-          </div>
-        </div>
+        <Split list={<Findings key={shown} items={found!} empty={shown === "new" ? "Your edits have brought no new finding." : shown === "solved" ? "Your edits have solved none of the findings." : "The checks found nothing."} />}>
+          {open ? <Finding key={open.id} f={open} solved={result.resolved.includes(open)} /> : <About result={result} />}
+        </Split>
       ) : running ? null : sync ? (
         <Note>This board hasn&apos;t been checked yet. VIA&apos;s own checks and KiCad&apos;s design rules run on the board as it is on the screen, with your unsaved edits.</Note>
       ) : (

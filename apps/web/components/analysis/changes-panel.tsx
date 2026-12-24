@@ -10,6 +10,7 @@ import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { CHANGE_KIND_LABEL, describeChange, formatDelta, formatMetric, metricLabel, severityTone, SOURCE_LABEL } from "@/lib/findings";
 import { formatBytes, formatDateTime } from "@/lib/format";
+import { kicadSays } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 const STATUS: Record<ChangeSet["status"], { label: string; tone: "neutral" | "accent" | "success" | "danger" | "warning" }> = {
@@ -144,6 +145,7 @@ function ChangeSetCard({ cs, designId, currentRevisionId, canEdit, onChanged }: 
         {cs.result.sha256 ? (
           <p className="text-xs text-muted">
             Exported {cs.result.size_bytes ? formatBytes(cs.result.size_bytes) : ""} · verified: {cs.result.verification} · SHA-256 <code className="break-all">{cs.result.sha256}</code>
+            {cs.result.kicad ? <span className="block">{kicadSays(cs.result.kicad).text}</span> : null}
           </p>
         ) : null}
         {cs.result_revision_id && (cs.status === "applied" || cs.status === "rolled_back") ? (

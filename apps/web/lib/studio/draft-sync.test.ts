@@ -184,7 +184,7 @@ describe("saving", () => {
     expect(labels()).toEqual(["Move R1"]);
     expect(savedAs).not.toHaveBeenCalled();
     await pass(2000);
-    expect(savedAs).toHaveBeenCalledExactlyOnceWith("r2", undefined);
+    expect(savedAs).toHaveBeenCalledExactlyOnceWith("r2", {});
     expect(sync.state.saving).toBe(true); // until the new revision is on screen
   });
 
@@ -215,7 +215,7 @@ describe("saving", () => {
     server.statuses = [{ status: "applied", result_revision_id: "r2", result: {} }];
     void sync.save();
     await pass(1000);
-    expect(savedAs).toHaveBeenCalledWith("r2", undefined);
+    expect(savedAs).toHaveBeenCalledWith("r2", {});
   });
 
   it("asks which edits count when another tab has added some", async () => {
@@ -255,7 +255,7 @@ describe("saving", () => {
     await open();
     expect([sync.state.saving, c.state.editable]).toEqual([true, false]);
     await pass(3000);
-    expect(savedAs).toHaveBeenCalledWith("r2", undefined);
+    expect(savedAs).toHaveBeenCalledWith("r2", {});
   });
 });
 
@@ -307,6 +307,6 @@ describe("filling the zones", () => {
     void sync.fill();
     void sync.save();
     await pass(1000);
-    expect([savedAs.mock.calls, labels(), notices.length, sync.state.filling]).toEqual([[["r2", undefined]], ["Move R1"], 2, false]);
+    expect([savedAs.mock.calls, labels(), notices.length, sync.state.filling]).toEqual([[["r2", {}]], ["Move R1"], 2, false]);
   });
 });

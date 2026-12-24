@@ -12,7 +12,7 @@ import { CHANGE_KIND_LABEL, describeChange, formatDelta, formatMetric, metricLab
 import { exists } from "@/lib/studio/scene";
 
 import { useStore, useStudio } from "./context";
-import { Note, Part, plural, Row, VirtualList } from "./parts";
+import { Note, Part, plural, Row, Split, VirtualList } from "./parts";
 import { TakeButton } from "./preview-bar";
 import { Act } from "./route-options";
 
@@ -85,19 +85,20 @@ function Result() {
   const wanted = (p: Proposal) => !rejected.has(p.candidate_hash);
   const rows = [...all.filter(wanted), ...all.filter((p) => !wanted(p))].flatMap((p): (Proposal | ProposedChange)[] => (p === open ? [p, ...p.changes] : [p]));
   return (
-    <div className="flex min-h-0 flex-1 max-md:flex-col">
-      <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
-        <VirtualList
-          items={rows}
-          label="Proposals"
-          empty="VIA found nothing to improve for these goals."
-          render={(row) => ("candidate_hash" in row ? <ProposalRow p={row} /> : <Change ch={row} out={without.has(row)} />)}
-        />
-      </div>
-      <div className="min-h-0 w-2/5 min-w-64 overflow-y-auto border-l border-border text-xs max-md:w-full max-md:flex-1 max-md:border-t max-md:border-l-0">
-        {open ? <Details key={open.key} p={open} /> : <About />}
-      </div>
-    </div>
+    <Split
+      list={
+        <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
+          <VirtualList
+            items={rows}
+            label="Proposals"
+            empty="VIA found nothing to improve for these goals."
+            render={(row) => ("candidate_hash" in row ? <ProposalRow p={row} /> : <Change ch={row} out={without.has(row)} />)}
+          />
+        </div>
+      }
+    >
+      {open ? <Details key={open.key} p={open} /> : <About />}
+    </Split>
   );
 }
 

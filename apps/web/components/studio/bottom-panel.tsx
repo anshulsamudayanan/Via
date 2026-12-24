@@ -1,7 +1,6 @@
 "use client";
 
 import { AlertTriangle, Info, Unplug } from "lucide-react";
-import Link from "next/link";
 import { type ReactNode, useState } from "react";
 
 import { errorMessage } from "@/lib/errors";
@@ -15,6 +14,7 @@ import { ChecksPanel } from "./checks-panel";
 import { useBoard, useStore, useStudio } from "./context";
 import { byName, Note, PanelTabs, Row, VirtualList } from "./parts";
 import { ProposalsPanel } from "./proposals-panel";
+import { VersionsPanel } from "./versions-panel";
 
 /** What is wrong with the board's connections: what the edits did first, then what was there before. */
 function connections({ scene: { nets }, editor: { connectivity: { missing, shorts } } }: StudioController): { apart: Missing[]; shorts: Short[]; open: Missing[] } {
@@ -27,13 +27,12 @@ function connections({ scene: { nets }, editor: { connectivity: { missing, short
 }
 export const useConnections = () => useBoard(connections);
 
-export function BottomPanel({ designHref, tab, onTab }: { designHref: string; tab: PanelPrefs["results"]; onTab: (tab: PanelPrefs["results"]) => void }) {
-  const { controller, checks, proposals } = useStudio();
+export function BottomPanel({ tab, onTab }: { tab: PanelPrefs["results"]; onTab: (tab: PanelPrefs["results"]) => void }) {
+  const { controller, checks, proposals, design } = useStudio();
   const { result } = useStore(checks);
   const proposed = useStore(proposals).result;
   const messages = useBoard(boardMessages);
   const { apart, shorts, open } = useConnections();
-  const join = designHref.includes("?") ? "&" : "?";
   return (
     <section aria-label="Messages and results" className="flex h-full min-h-0 flex-col">
       <PanelTabs
@@ -44,6 +43,7 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
           { id: "optimize", label: "Optimize", count: proposed?.candidates.length },
           { id: "connectivity", label: "Connectivity", count: apart.length + shorts.length + open.length || undefined },
           { id: "history", label: "History", count: controller.editor.history.cursor || undefined },
+          { id: "versions", label: "Versions", count: design.revisions.length },
         ]}
         value={tab}
         onChange={onTab}
@@ -64,8 +64,10 @@ export function BottomPanel({ designHref, tab, onTab }: { designHref: string; ta
           <ProposalsPanel />
         ) : tab === "connectivity" ? (
           <Connectivity />
+        ) : tab === "history" ? (
+          <EditHistoryList>What was saved is under <button type="button" onClick={() => onTab("versions")} className="text-accent hover:underline">Versions</button>.</EditHistoryList>
         ) : (
-          <EditHistoryList>Earlier revisions are under <Link href={`${designHref}${join}tab=revisions`} className="text-accent hover:underline">Revisions</Link>.</EditHistoryList>
+          <VersionsPanel />
         )}
       </PanelTabs>
     </section>

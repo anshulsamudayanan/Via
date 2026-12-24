@@ -68,8 +68,8 @@ export class DraftSync extends Store<SyncState> {
     private readonly revisionId: string,
     private readonly c: StudioController,
     readonly draft: DesignDraft,
-    /** The edits are in a new revision now. `zones`: what happened to their copper. */
-    private readonly onSaved: (revisionId: string, zones: ChangeSet["result"]["zones"]) => void,
+    /** The edits are in a new revision now. `result`: what KiCad did with the file, and what it says about it. */
+    private readonly onSaved: (revisionId: string, result: ChangeSet["result"]) => void,
   ) {
     super(NOTHING_TO_STORE);
     this.take(draft);
@@ -314,7 +314,7 @@ export class DraftSync extends Store<SyncState> {
     try {
       const set = await untilDone(() => this.api.changes.status(id), (s) => s.status !== "applying", () => this.live);
       if (!set) return;
-      if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id, set.result.zones);
+      if (set.status === "applied" && set.result_revision_id) return this.onSaved(set.result_revision_id, set.result);
       const save = await this.api.drafts.get(this.designId, this.revisionId).then((d) => d.save, () => null);
       this.saveFailed(set.error_message ?? "The board couldn't be saved.", save?.refused);
     } catch (err) {

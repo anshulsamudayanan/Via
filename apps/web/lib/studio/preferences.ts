@@ -6,7 +6,7 @@ import { CORNERS } from "./route";
 
 export const BROWSE_TABS = ["project", "parts", "footprints", "nets"] as const;
 export const ASIDE_TABS = ["properties", "assistant", "learn"] as const;
-export const RESULT_TABS = ["messages", "checks", "optimize", "connectivity", "history"] as const;
+export const RESULT_TABS = ["messages", "checks", "optimize", "connectivity", "history", "versions"] as const;
 
 export interface PanelPrefs {
   left: boolean;

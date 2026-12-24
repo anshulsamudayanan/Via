@@ -134,12 +134,13 @@ export function Sized({ label, from, warning, typed, onReset, children }: { labe
   );
 }
 
+/** Also for links that stand beside such buttons. */
+export const actStyle = (pressed = false) =>
+  cn("flex h-6 shrink-0 items-center gap-1 rounded-[4px] px-1.5 disabled:text-subtle [&>svg]:size-3.5", pressed ? "bg-surface-hover text-foreground" : "text-muted hover:bg-surface-hover hover:text-foreground");
+
 export function Act({ label, keys, icon, onClick, pressed, disabled }: { label: string; keys?: string; icon?: ReactNode; onClick: () => void; pressed?: boolean; disabled?: boolean }) {
   return (
-    <button
-      type="button" aria-pressed={pressed} disabled={disabled} onClick={onClick} title={keys ? `${label} (${keys})` : undefined}
-      className={cn("flex h-6 shrink-0 items-center gap-1 rounded-[4px] px-1.5 disabled:text-subtle [&>svg]:size-3.5", pressed ? "bg-surface-hover text-foreground" : "text-muted hover:bg-surface-hover hover:text-foreground")}
-    >
+    <button type="button" aria-pressed={pressed} disabled={disabled} onClick={onClick} title={keys ? `${label} (${keys})` : undefined} className={actStyle(pressed)}>
       {icon}
       {label}
     </button>

@@ -24,7 +24,7 @@ describe("describeActivity", () => {
       "finding.reviewed", "learn.approved", "learn.consent_granted", "learn.consent_revoked", "learn.draft_created", "learn.permissions_set",
       "learn.rejected", "learn.submitted", "learn.verification_set", "learn.withdrawn", "optimization.candidate_decided", "optimization.completed",
       "optimization.requested", "organization.created", "project.archived", "project.created", "project.deleted", "project.member_added",
-      "project.member_removed", "project.member_updated", "project.unarchived", "project.updated", "user.profile_updated", "user.registered",
+      "project.member_removed", "project.member_updated", "project.unarchived", "project.updated", "revision.named", "revision.restored", "user.profile_updated", "user.registered",
     ];
     expect(recorded.filter((a) => !isKnownActivity(a))).toEqual([]);
     expect(describeActivity(item({ action: "thing.did_something_new" }))).toBe("thing did something new");

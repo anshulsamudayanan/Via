@@ -70,5 +70,10 @@ test("analyse, optimize, apply a change set and roll it back", async ({ page }) 
   await page.getByRole("button", { name: "Roll back" }).click();
   await expect(page.getByLabel(/^Change set /)).toContainText("Rolled back");
   await page.getByRole("link", { name: "Revisions", exact: true }).click();
-  await expect(page.getByText(/from rev 1 by a change set/)).toBeVisible();
+  const revisions = page.getByRole("list", { name: "Revisions" }).getByRole("listitem");
+  await expect(revisions.first()).toContainText("from rev 1: ");
+  await expect(revisions.last()).toContainText("Current");
+  // And forward again.
+  await page.getByRole("button", { name: "Make revision 2 current" }).click();
+  await expect(revisions.first()).toContainText("Current");
 });

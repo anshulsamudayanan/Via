@@ -307,9 +307,9 @@ describe("editing in Studio", () => {
   const button = (name: string | RegExp) => screen.getByRole("button", { name });
   const field = (label: string) => properties().getByLabelText<HTMLInputElement>(label);
   const press = (key: string, more: object = {}) => fireEvent.keyDown(document.body, { key, ...more });
-  const change = async (label: string, text: string) => {
-    await userEvent.clear(field(label));
-    await userEvent.type(field(label), `${text}{Enter}`);
+  const change = async (label: string, text: string, where: Pick<ReturnType<typeof properties>, "getByLabelText"> = properties()) => {
+    await userEvent.clear(where.getByLabelText(label));
+    await userEvent.type(where.getByLabelText(label), `${text}{Enter}`);
   };
   const names = (list: string) => within(screen.getByRole("list", { name: list })).getAllByRole("listitem").map((l) => l.textContent);
   /** The connection changes and other work left for after an edit. */
@@ -750,11 +750,79 @@ describe("editing in Studio", () => {
     await open(editing({ designs: { get, list: vi.fn().mockResolvedValue([]) } }));
     await userEvent.click(row("Components", /R1/));
     await change("X", "111");
-    server.statuses = [{ status: "applied", result_revision_id: "r2", result: { zones: { filled: false, message: "KiCad didn't answer in time." } } }];
+    server.statuses = [{ status: "applied", result_revision_id: "r2", result: { zones: { filled: false, message: "KiCad didn't answer in time." }, kicad: { version: "9.0.6", opens: true, differences: [] } } }];
     await userEvent.click(button("Save 1 unsaved edit"));
     Object.assign(server, { version: null, transactions: [], cursor: 0 });
     expect(await screen.findByText("Saved as r2", undefined, { timeout: 5000 })).toBeTruthy();
-    expect(screen.getByText("KiCad didn't answer in time.")).toBeTruthy();
+    expect(screen.getByText("KiCad didn't answer in time. KiCad 9.0.6 opens it and counts the same as VIA.")).toBeTruthy();
+    await userEvent.click(button("Name this version"));
+    expect(within(screen.getByRole("article", { name: "Version r2" })).getByRole("textbox", { name: "Name" })).toBeTruthy();
+  });
+
+  it("lists the versions with what made them and what KiCad says about their files", async () => {
+    const [r1, r2, r3, r4] = [
+      revision({ id: "r1", kicad: { version: "9.0.6", opens: true, differences: [] } }),
+      revision({ id: "r2", revision_number: 2, parent_revision_id: "r1", kicad: { version: "9.0.6", opens: true, differences: [{ what: "tracks", kicad: 12, via: 13 }] } }),
+      revision({ id: "r3", revision_number: 3, parent_revision_id: "r2", name: "Fits the case", created_by: { id: "u2", display_name: "Bo" }, object_counts: { component_count: 1, track_count: 9, via_count: 0, zone_count: 1, copper_layer_count: 2 } }),
+      revision({ id: "r4", revision_number: 4, status: "failed", error_message: "The file ends too early.", object_counts: {} }),
+    ];
+    const made = (id: string, title: string | null, finding_count: number | null) => ({ revision_id: id, title, finding_count });
+    const rename = vi.fn(async (id: string, name: string | null) => ({ ...r3, id, name }));
+    await open(editing({
+      designs: { get: vi.fn().mockResolvedValue(design({ current_revision: r3, latest_revision: r4, revisions: [r4, r3, r2, r1] })), list: vi.fn().mockResolvedValue([]) },
+      changes: { lineage: vi.fn().mockResolvedValue([made("r3", "Studio: 1 part edited", 2), made("r2", "Wider power tracks", null), made("r1", null, 0)]) },
+      revisions: { rename },
+    }));
+    await userEvent.click(button("r3, Fits the case. Versions of the board"));
+    await waitFor(() => expect(names("Versions").map((t) => t!.replace(/\w{3} \d+, 2026.*$/, ""))).toEqual(["r4board.kicad_pcbAda Lovelace", "r3Fits the caseCurrentBo", "r2Wider power tracksAda Lovelace", "r1board.kicad_pcbAda Lovelace"]));
+    const version = () => within(screen.getByRole("article", { name: /^Version/ }));
+    const says = (label: string) => version().getByText(label).nextElementSibling!.textContent;
+    expect([says("Made from"), says("KiCad"), says("Checks"), says("On the board")]).toEqual(["r2: Studio: 1 part edited", "KiCad hasn't opened this file.", "2 findings in the last analysis", "1 part, 9 tracks, 0 vias, 1 zone, 2 copper layers"]);
+    expect(version().queryByRole("button", { name: "Make current" })).toBeNull(); // it is
+    await change("Name", "Fits the case, thinner", version());
+    expect(rename).toHaveBeenCalledWith("r3", "Fits the case, thinner");
+    expect(await screen.findByRole("button", { name: "r3, Fits the case, thinner. Versions of the board" })).toBeTruthy();
+    await change("Name", " ", version());
+    expect(rename).toHaveBeenLastCalledWith("r3", null);
+    await userEvent.click(row("Versions", /^r2/));
+    expect([says("KiCad"), says("Checks")]).toEqual(["KiCad 9.0.6 opens this file, but counts 12 tracks where VIA reads 13.", "Not analysed yet"]);
+    expect(version().getByRole("link", { name: "Open" }).getAttribute("href")).toBe("/projects/p1/designs/d1/studio?revision=r2");
+    expect(version().getByRole("link", { name: "Download" }).getAttribute("href")).toBe("/api/v1/files/f1/download");
+    await userEvent.click(row("Versions", /^r1/));
+    expect([says("Made from"), says("KiCad"), says("Checks")]).toEqual(["Uploaded as board.kicad_pcb", "KiCad 9.0.6 opens this file and counts the same parts, pads, tracks, vias, zones, nets and copper layers as VIA.", "0 findings in the last analysis"]);
+    await userEvent.click(row("Versions", /^r4/));
+    expect(says("State")).toBe("VIA couldn't read it. The file ends too early.");
+    expect([version().queryByRole("link", { name: "Open" }), version().queryByRole("button", { name: "Make current" })]).toEqual([null, null]);
+  });
+
+  it("goes back to an earlier version, once the edits to this one are stored", async () => {
+    const [r1, r2] = [revision(), revision({ id: "r2", revision_number: 2, parent_revision_id: "r1" })];
+    const at = (current: typeof r1) => design({ current_revision: current, latest_revision: r2, revisions: [r2, r1] });
+    const get = vi.fn().mockResolvedValue(at(r2));
+    const restore = vi.fn().mockRejectedValueOnce(new ApiError(409, "apply_in_progress", "The board is being saved.")).mockImplementation(async () => (get.mockResolvedValue(at(r1)), r1));
+    await open(editing({ designs: { get, list: vi.fn().mockResolvedValue([]) }, revisions: { restore } }));
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    press("V", { shiftKey: true });
+    await userEvent.click(row("Versions", /^r1/));
+    const make = async () => {
+      await userEvent.click(button("Make current"));
+      expect(screen.getByRole("group", { name: "Make current" }).textContent).toContain("Nothing is deleted: r2 stays in this list, and so does your unsaved edit to r2.");
+      await userEvent.click(button("Make r1 current"));
+    };
+    server.next = [new ApiError(422, "invalid_draft", "The edit history doesn't add up.")];
+    await make();
+    expect(await screen.findByText("Your last edits aren't stored yet. Try again once they are.")).toBeTruthy();
+    expect(restore).not.toHaveBeenCalled();
+    await userEvent.click(button("Try again"));
+    await settled();
+    await userEvent.click(button("Make r1 current"));
+    expect(await screen.findByText("The board is being saved.")).toBeTruthy();
+    await userEvent.click(button("Make r1 current"));
+    expect(await screen.findByText("r1 is the current version again")).toBeTruthy();
+    expect(restore).toHaveBeenLastCalledWith("r1");
+    expect(await screen.findByRole("button", { name: "r1. Versions of the board" })).toBeTruthy();
+    expect(server.transactions).toHaveLength(1); // kept, for r2
   });
 
   it("places one more of a footprint with the keyboard alone", async () => {
@@ -1124,6 +1192,10 @@ describe("editing in Studio", () => {
     await userEvent.click(row("Components", /R1/));
     expect([value("X"), value("Locked"), properties().queryAllByRole("textbox").length]).toEqual(["110.000 mm", "No", 0]);
     expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    press("V", { shiftKey: true });
+    const version = within(screen.getByRole("article", { name: "Version r1" }));
+    expect([version.queryByRole("textbox"), version.queryByRole("button")]).toEqual([null, null]);
+    expect(version.getByRole("link", { name: "Download" })).toBeTruthy();
     expect(button("Rotate").getAttribute("aria-disabled")).toBe("true");
     for (const key of ["r", "m", "Delete", "ArrowLeft"]) press(key);
     expect([value("Rotation"), value("X"), names("Components").length]).toEqual(["0°", "110.000 mm", 4]);

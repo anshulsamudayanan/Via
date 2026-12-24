@@ -1,6 +1,6 @@
 import { ApiError } from "@via/api-client";
 import type { BoardSummary } from "@via/types";
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -141,6 +141,39 @@ describe("DesignView", () => {
     await waitFor(() => expect(client.pcb.normalized).toHaveBeenCalledWith("d1", undefined, expect.anything()));
     expect(await screen.findByText("R1")).toBeTruthy();
     await waitFor(() => expect(client.pcb.components).toHaveBeenCalledWith("d1", expect.objectContaining({ limit: 50, offset: 0 }), expect.anything()));
+  });
+
+  it("lists the revisions with what made them and what KiCad says, and goes back to one", async () => {
+    navigation.pathname = "/projects/p1/designs/d1";
+    navigation.search = new URLSearchParams("tab=revisions");
+    const r1 = revision({ kicad: { version: "9.0.6", opens: false, differences: [] } });
+    const r2 = revision({ id: "r2", revision_number: 2, parent_revision_id: "r1", name: "Fits the case", kicad: { version: "9.0.6", opens: true, differences: [] } });
+    const get = vi.fn().mockResolvedValue(design({ current_revision: r2, latest_revision: r2, revisions: [r2, r1] }));
+    const restore = vi.fn().mockRejectedValueOnce(new ApiError(409, "apply_in_progress", "The board is being saved.")).mockResolvedValue(r1);
+    const client = (role: "owner" | "viewer") => mockClient({
+      projects: { get: vi.fn().mockResolvedValue(project({ my_role: role })) }, designs: { get }, revisions: { restore },
+      pcb: { summary: vi.fn().mockResolvedValue({ ...summary, revision: r2 }) },
+      changes: { lineage: vi.fn().mockResolvedValue([{ revision_id: "r2", title: "Studio: 1 part edited", finding_count: 1 }, { revision_id: "r1", title: null, finding_count: null }]) },
+    });
+    const { unmount } = renderWith(<DesignView />, client("owner"));
+    const items = async () => within(await screen.findByRole("list", { name: "Revisions" })).getAllByRole("listitem").map((i) => i.textContent);
+    await screen.findByText(/from rev 1: Studio: 1 part edited/);
+    const [second, first] = await items();
+    expect(second).toContain("Fits the case");
+    expect(second).toContain("counts the same parts, pads, tracks, vias, zones, nets and copper layers as VIA. 1 finding in the last analysis.");
+    expect(first).toContain("KiCad 9.0.6 can't open this file. Not analysed yet.");
+    expect(screen.queryByRole("button", { name: "Make revision 2 current" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Make revision 1 current" }));
+    expect(await screen.findByText("The board is being saved.")).toBeTruthy();
+    const asked = get.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Make revision 1 current" }));
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(asked)); // and shows what is current now
+    expect(restore).toHaveBeenCalledWith("r1");
+    unmount();
+    renderWith(<DesignView />, client("viewer"));
+    await items();
+    expect(screen.queryByRole("button", { name: /^Make revision/ })).toBeNull();
+    navigation.search = new URLSearchParams();
   });
 
   it("explains when nothing has been parsed", async () => {

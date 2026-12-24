@@ -102,6 +102,16 @@ export function PanelTabs<T extends string>({ label, tabs, value, onChange, chil
   );
 }
 
+/** A list, and beside it what is open of it. Below each other on a narrow screen. */
+export function Split({ list, children }: { list: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex min-h-0 flex-1 max-md:flex-col">
+      {list}
+      <div className="min-h-0 w-2/5 min-w-64 overflow-y-auto border-l border-border text-xs max-md:w-full max-md:flex-1 max-md:border-t max-md:border-l-0">{children}</div>
+    </div>
+  );
+}
+
 const ROW = 24;
 const OVERSCAN = 8;
 

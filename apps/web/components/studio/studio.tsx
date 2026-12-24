@@ -17,12 +17,13 @@ import { StudioController, type View } from "@/lib/studio/controller";
 import { DraftSync } from "@/lib/studio/draft-sync";
 import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, type PanelPrefs, savePanels, savePrefs } from "@/lib/studio/preferences";
 import { Proposals } from "@/lib/studio/proposals";
+import { kicadSays } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 import { BottomPanel } from "./bottom-panel";
 import { BrowserPanel } from "./browser-panel";
 import { StudioCanvas } from "./canvas";
-import { StudioContext } from "./context";
+import { StudioContext, type StudioValue } from "./context";
 import { DrawOptions } from "./draw-options";
 import { Notices } from "./notices";
 import { Resizer } from "./parts";
@@ -43,9 +44,15 @@ export function Studio() {
   const router = useRouter();
   const page = `/projects/${projectId}/designs/${designId}`;
   const back = `${page}${revisionId ? `?revision=${revisionId}` : ""}`;
-  const openCurrent = () => {
+  const openCurrent = (now?: Revision) => {
+    if (now && design.data) design.setData({ ...design.data, current_revision: now });
     design.reload();
     if (revisionId) router.replace(`${page}/studio`);
+  };
+  const onRevision = (now: Revision) => {
+    const { data } = design;
+    const renewed = (r: Revision) => (r.id === now.id ? now : r);
+    if (data) design.setData({ ...data, revisions: data.revisions.map(renewed), current_revision: data.current_revision && renewed(data.current_revision) });
   };
 
   // useAsync keeps the previous design while another loads; don't show it under the new address.
@@ -90,7 +97,7 @@ export function Studio() {
       </Centred>
     );
   }
-  return <BoardGate key={shown.id} project={project.data} design={shown} revision={revision} back={back} openCurrent={openCurrent} />;
+  return <BoardGate key={shown.id} project={project.data} design={shown} revision={revision} back={back} openCurrent={openCurrent} onRevision={onRevision} />;
 }
 
 const POLL_MS = 1000;
@@ -112,12 +119,11 @@ async function readAgain(client: ViaClient, id: string, signal: AbortSignal): Pr
 
 const Centred = ({ children }: { children: ReactNode }) => <main id="main" className="flex h-dvh items-center justify-center bg-background p-6">{children}</main>;
 
-interface OpenProps {
+interface OpenProps extends Pick<StudioValue, "openCurrent" | "onRevision"> {
   project: Project;
   design: DesignDetail;
   revision: Revision;
   back: string;
-  openCurrent: () => void;
 }
 
 interface Opened {
@@ -129,11 +135,12 @@ interface Opened {
   from: View | null;
 }
 
-/** What a person should know about the zones of a board that was saved. Nothing when all is as they would expect. */
-function aboutZones(zones: ChangeSet["result"]["zones"]): string | null {
-  if (!zones) return null;
-  if (!zones.filled) return zones.message;
-  return zones.rules === "defaults" ? "KiCad filled the zones with its default clearances, because the board came without its project." : null;
+/** What a person should know about a board that was saved. `well`: there is nothing that they have to do about it. */
+function aboutSaved({ zones, kicad }: ChangeSet["result"]): { text: string; well: boolean } {
+  const filled = !zones ? null : !zones.filled ? zones.message : zones.rules === "defaults" ? "KiCad filled the zones with its default clearances, because the board came without its project." : null;
+  const says = kicad && kicadSays(kicad);
+  const read = says && (says.ok ? `KiCad ${kicad.version} opens it and counts the same as VIA.` : says.text);
+  return { text: [filled, read].filter(Boolean).join(" "), well: !filled && says?.ok !== false };
 }
 
 /** Loads a revision with the person's unsaved edits. The one on screen stays until the next is there. */
@@ -141,8 +148,8 @@ function BoardGate(props: OpenProps) {
   const client = useApi();
   const { push } = useToast();
   const { project, design, revision } = props;
-  const shown = useRef<StudioController | null>(null);
-  const saved = useRef<{ from: string; zones: ChangeSet["result"]["zones"] } | null>(null);
+  const shown = useRef<Shown | null>(null);
+  const saved = useRef<{ from: string; result: ChangeSet["result"] } | null>(null);
   const editor = project.my_role !== "viewer" && !project.archived_at;
   const opened = useAsync(async (signal): Promise<Opened> => {
     if (editor && revision.outdated) await readAgain(client, revision.id, signal);
@@ -156,15 +163,18 @@ function BoardGate(props: OpenProps) {
       throw draft.reason;
     }
     if (saved.current && saved.current.from !== revision.id) {
-      const about = aboutZones(saved.current.zones);
-      push({ title: `Saved as r${revision.revision_number}`, tone: "success", ...(about ? { description: about, duration: 0 } : {}) });
+      const { text, well } = aboutSaved(saved.current.result);
+      push({
+        title: `Saved as r${revision.revision_number}`, tone: "success", description: text, duration: well ? undefined : 0,
+        action: <button type="button" onClick={() => shown.current?.showResults("versions")} className="text-accent hover:underline">Name this version</button>,
+      });
     }
     saved.current = null;
-    return { revision, board: board.value, draft: draft.value, from: shown.current?.view() ?? null };
+    return { revision, board: board.value, draft: draft.value, from: shown.current?.controller.view() ?? null };
   }, [client, design.id, revision.id, editor]);
   useEffect(() => () => opened.data?.board.dispose(), [opened.data]);
-  const onShow = useCallback((c: StudioController) => {
-    shown.current = c;
+  const onShow = useCallback((what: Shown) => {
+    shown.current = what;
   }, []);
   if (opened.error) {
     return (
@@ -174,11 +184,13 @@ function BoardGate(props: OpenProps) {
     );
   }
   if (!opened.data) return <Centred><Spinner label="Loading the board" /></Centred>;
-  const onSaved: WorkspaceProps["onSaved"] = (_, zones) => {
-    saved.current = { from: revision.id, zones };
+  const onSaved: WorkspaceProps["onSaved"] = (_, result) => {
+    saved.current = { from: revision.id, result };
     props.openCurrent();
   };
-  return <Workspace key={opened.data.revision.id} {...props} {...opened.data} next={revision} onShow={onShow} onSaved={onSaved} />;
+  const { id } = opened.data.revision;
+  const now = design.revisions.find((r) => r.id === id) ?? opened.data.revision; // it may have a name since
+  return <Workspace key={id} {...props} {...opened.data} revision={now} next={revision} onShow={onShow} onSaved={onSaved} />;
 }
 
 /** Why a board can only be looked at, or null when it can be edited. */
@@ -193,15 +205,18 @@ function whyReadOnly({ project, design, revision }: OpenProps, board: StudioBoar
 /** The panel under the board with a tab open, and with room for a list and what is open of it. */
 const results = (tab: PanelPrefs["results"], was: PanelPrefs) => ({ bottom: true, results: tab, bottomSize: Math.max(was.bottomSize, RESULTS_PX) });
 
+/** The workspace that is on the screen. */
+type Shown = Pick<StudioValue, "controller" | "showResults">;
+
 interface WorkspaceProps extends OpenProps, Opened {
   /** The revision that was asked for. Another one than `revision` while that is still loading. */
   next: Revision;
-  onShow: (c: StudioController) => void;
-  onSaved: (revisionId: string, zones: ChangeSet["result"]["zones"]) => void;
+  onShow: (what: Shown) => void;
+  onSaved: (revisionId: string, result: ChangeSet["result"]) => void;
 }
 
 function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
-  const { project, design, revision, back, board, draft, from, openCurrent } = props;
+  const { project, design, revision, back, board, draft, from, openCurrent, onRevision } = props;
   const client = useApi();
   const { push, dismiss } = useToast();
   /** The fingerprint of a finding somebody comes for, from the design's page. */
@@ -230,9 +245,9 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   }, [setPanels]);
   const showResults = useCallback((tab: PanelPrefs["results"]) => update((was) => results(tab, was)), [update]);
   const showAside = useCallback((aside: PanelPrefs["aside"]) => update({ right: true, aside }), [update]);
-  const value = { controller, sync, checks, proposals, assistant, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, showResults, showAside };
+  const value = { controller, sync, checks, proposals, assistant, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, onRevision, showResults, showAside };
 
-  useEffect(() => onShow(controller), [onShow, controller]);
+  useEffect(() => onShow({ controller, showResults }), [onShow, controller, showResults]);
   const notice = useRef<number | null>(null);
   useEffect(() => controller.editor.onNotice((title) => {
     if (notice.current !== null) dismiss(notice.current); // it was about what was done before
@@ -276,7 +291,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
             {panels.bottom ? (
               <>
                 {resizer("bottomSize", "y", "Resize the messages panel", true)}
-                <div className="max-h-[50%] shrink-0 max-md:border-t max-md:border-border" style={{ height: panels.bottomSize }}><BottomPanel designHref={back} tab={panels.results} onTab={(results) => update({ results })} /></div>
+                <div className="max-h-[50%] shrink-0 max-md:border-t max-md:border-border" style={{ height: panels.bottomSize }}><BottomPanel tab={panels.results} onTab={(results) => update({ results })} /></div>
               </>
             ) : null}
           </div>

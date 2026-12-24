@@ -24,8 +24,10 @@ export interface StudioValue {
   readOnly: string | null;
   /** The person's unsaved edits to other revisions of this design. */
   others: DesignDraft["others"];
-  /** Opens the current revision, whichever that is by now. */
-  openCurrent: () => void;
+  /** Opens the current revision, whichever that is by now. `now`: it was just made the current one. */
+  openCurrent: (now?: Revision) => void;
+  /** A revision of the design has another name. */
+  onRevision: (now: Revision) => void;
   /** Opens a tab of the panel under the board. */
   showResults: (tab: PanelPrefs["results"]) => void;
   /** Opens a tab of the panel on the right. */

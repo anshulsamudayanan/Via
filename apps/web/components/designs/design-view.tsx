@@ -35,6 +35,7 @@ import { BoardViewer } from "@/components/viewer/board-viewer";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatDateTime, mm } from "@/lib/format";
 import type { Highlight } from "@/lib/pcb/overlay";
+import { kicadSays, madeFrom } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 const TABS = [
@@ -202,7 +203,7 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
     <div className="space-y-4">
       {!isCurrent ? (
         <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-raised px-3 py-2 text-sm">
-          <span>Viewing revision {rev.revision_number} (not the latest parsed revision).</span>
+          <span>Viewing revision {rev.revision_number}, not the current one.</span>
           <Link href={pathname} className="text-accent hover:underline">View current</Link>
         </div>
       ) : null}
@@ -249,6 +250,10 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
                 <dd className="truncate text-right" title={v}>{v}</dd>
               </div>
             ))}
+            <div className="px-4 py-1.5">
+              <dt className="text-muted">Checked with KiCad</dt>
+              <dd className={rev.kicad && !kicadSays(rev.kicad).ok ? "text-warning" : undefined}>{rev.kicad ? kicadSays(rev.kicad).text : "KiCad hasn't opened this file."}</dd>
+            </div>
             <div className="px-4 py-1.5">
               <dt className="text-muted">SHA-256</dt>
               <dd className="font-mono text-[11px] break-all text-muted">{rev.source_sha256}</dd>
@@ -303,7 +308,7 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
       {tab === "changes" ? (
         <ChangesPanel designId={design.id} currentRevisionId={design.current_revision?.id ?? null} canEdit={canEdit} onRevisionChanged={onDesignChanged} />
       ) : null}
-      {tab === "revisions" ? <Revisions design={design} viewing={revisionId} /> : null}
+      {tab === "revisions" ? <Revisions design={design} viewing={revisionId} canEdit={canEdit} onChanged={onDesignChanged} /> : null}
     </div>
   );
 }
@@ -340,32 +345,57 @@ function Warnings({ summary }: { summary: BoardSummary }) {
   );
 }
 
-function Revisions({ design, viewing }: { design: DesignDetail; viewing: string }) {
+function Revisions({ design, viewing, canEdit, onChanged }: { design: DesignDetail; viewing: string; canEdit: boolean; onChanged: () => void }) {
   const pathname = usePathname();
   const client = useApi();
   const lineage = useAsync((s) => client.changes.lineage(design.id, s), [client, design.id]);
-  const numbers = new Map(design.revisions.map((r) => [r.id, r.revision_number]));
-  const parents = new Map((lineage.data ?? []).map((l) => [l.revision_id, l.parent_revision_id]));
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const restore = async (id: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await client.revisions.restore(id);
+      onChanged();
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+    setBusy(false);
+  };
   return (
     <Card>
-      <ul className="divide-y divide-border">
-        {design.revisions.map((r) => (
-          <li key={r.id} className="flex flex-wrap items-center gap-3 px-4 py-2 text-sm">
-            <span className="w-12 font-mono text-xs text-muted">rev {r.revision_number}</span>
-            <RevisionStatusBadge status={r.status} />
-            <span className="min-w-0 flex-1 truncate">
-              {r.source_file?.original_filename ?? "-"}
-              {parents.get(r.id) ? <span className="ml-2 text-xs text-muted">from rev {numbers.get(parents.get(r.id) ?? "") ?? "?"} by a change set</span> : null}
-            </span>
-            {r.id === design.current_revision?.id ? <Badge tone="success">Current</Badge> : null}
-            <span className="text-xs text-muted">{r.created_by?.display_name ?? ""} · {formatDateTime(r.created_at)}</span>
-            {r.status === "ready" ? (
-              r.id === viewing ? <Badge tone="accent">Viewing</Badge> : <Link href={`${pathname}?revision=${r.id}`} className="text-xs text-accent hover:underline">View</Link>
-            ) : r.status === "failed" ? (
-              <span className="w-full text-xs text-danger">{r.error_message} ({r.error_code})</span>
-            ) : null}
-          </li>
-        ))}
+      {error ? <ErrorState title={error} /> : null}
+      <ul aria-label="Revisions" className="divide-y divide-border">
+        {design.revisions.map((r) => {
+          const from = madeFrom(r, design.revisions, lineage.data);
+          const findings = lineage.data?.find((l) => l.revision_id === r.id)?.finding_count;
+          const says = r.kicad && kicadSays(r.kicad);
+          const current = r.id === design.current_revision?.id;
+          return (
+            <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
+              <span className="w-12 font-mono text-xs text-muted">rev {r.revision_number}</span>
+              <RevisionStatusBadge status={r.status} />
+              <span className="min-w-0 flex-1 truncate">
+                {r.name ?? r.source_file?.original_filename ?? "-"}
+                {from ? <span className="ml-2 text-xs text-muted">from rev {from.from}: {from.title}</span> : null}
+              </span>
+              {current ? <Badge tone="success">Current</Badge> : null}
+              <span className="text-xs text-muted">{r.created_by?.display_name ?? ""} · {formatDateTime(r.created_at)}</span>
+              {r.status === "ready" ? (
+                <>
+                  {r.id === viewing ? <Badge tone="accent">Viewing</Badge> : <Link href={`${pathname}?revision=${r.id}`} className="text-xs text-accent hover:underline">View</Link>}
+                  {canEdit && !current ? <button type="button" disabled={busy} onClick={() => void restore(r.id)} aria-label={`Make revision ${r.revision_number} current`} className="text-xs text-accent hover:underline disabled:text-subtle">Make current</button> : null}
+                  <span className="w-full text-xs text-muted">
+                    <span className={says?.ok === false ? "text-warning" : undefined}>{says?.text ?? "KiCad hasn't opened this file."}</span>
+                    {findings === undefined ? "" : findings === null ? " Not analysed yet." : ` ${findings} finding${findings === 1 ? "" : "s"} in the last analysis.`}
+                  </span>
+                </>
+              ) : r.status === "failed" ? (
+                <span className="w-full text-xs text-danger">{r.error_message} ({r.error_code})</span>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </Card>
   );

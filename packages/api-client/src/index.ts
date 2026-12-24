@@ -353,6 +353,10 @@ export function createViaClient(options: ClientOptions = {}) {
       get: (id: string, signal?: AbortSignal) => request<Revision>(`/api/v1/revisions/${enc(id)}`, { signal }),
       /** Reads the file of an `outdated` revision again; follow it with `get` until it is ready. */
       reimport: (id: string) => request<Revision>(`/api/v1/revisions/${enc(id)}/reimport`, { method: "POST" }),
+      /** Null takes the name away. */
+      rename: (id: string, name: string | null) => request<Revision>(`/api/v1/revisions/${enc(id)}`, { method: "PATCH", body: { name } }),
+      /** Makes it the design's current revision again. */
+      restore: (id: string) => request<Revision>(`/api/v1/revisions/${enc(id)}/restore`, { method: "POST" }),
     },
     files: {
       list: (projectId: string) => request<ProjectFile[]>(`/api/v1/files${q({ project_id: projectId })}`),

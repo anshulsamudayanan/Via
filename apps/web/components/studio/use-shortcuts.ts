@@ -67,6 +67,7 @@ export function useShortcuts({ controller: c, sync, checks, showResults, showAsi
       },
       "Shift+O": () => showResults("optimize"),
       "Shift+A": () => showAside("assistant"),
+      "Shift+V": () => showResults("versions"),
       o: () => editor.compare(c.state.preview === "now"),
       m: () => editor.pickUp(),
       r: () => editor.rotate(90),
