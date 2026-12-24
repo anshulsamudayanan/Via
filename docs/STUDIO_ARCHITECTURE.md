@@ -232,7 +232,8 @@ making an older one current again deletes nothing.
   with a new number. The edits that somebody has on the version that was current stay theirs (below).
 - Older versions open in Studio to look at and to compare. Only the current one can be edited.
 - **KiCad 9 opens every file that VIA stores**, uploads and saves alike, and counts what it finds: parts, pads, tracks, vias,
-  zones, nets and copper layers. The version says "KiCad 9.0.6 opens it and counts the same as VIA", or what is different.
+  zones, nets and copper layers. Studio says after a save, and with every version, whether it counts the same as VIA, or
+  what is different.
   A save that KiCad can't open, although it opens the board without the edits, isn't made. On the ten real boards and four
   fixtures both count the same. Without the KiCad service the version says nothing about it.
 
@@ -343,6 +344,7 @@ check runs after the edit is on screen (`useDeferredValue`).
   kept, shown and checked; an arc's ends can't be moved, so arcs don't follow either.
 - Custom, trapezoid and chamfered pads count as their bounding rectangle in connections and clearances too. Pads and vias
   with a different size per layer, removed unused rings, and text or drawings on copper inside footprints aren't modelled.
+- **Design rules, net classes and the stackup are shown, not edited.** They are changed in KiCad, and come with the next upload.
 - **The schematic isn't changed.** *Update PCB from Schematic* in KiCad sets references, values and nets back.
 - **Copper pours are out of date after a move or a new track** until they are filled again (B), or the board is saved.
 - Only footprints that the board uses can be placed (section 3).
