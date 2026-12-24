@@ -265,7 +265,7 @@ def test_a_board_that_kicad_never_opened_can_still_be_edited(client, fake_eda):
     )
 
 
-@pytest.mark.parametrize("mode", ["fail", "busy", "missing", "down"])
+@pytest.mark.parametrize("mode", ["fail", "busy", "older", "missing", "down"])
 def test_without_kicad_nothing_is_claimed(client, fake_eda, settings, monkeypatch, mode):
     from via_api import eda
 

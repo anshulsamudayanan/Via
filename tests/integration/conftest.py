@@ -211,6 +211,13 @@ class InlineQueue:
         return self.answers.get(job_id)
 
 
+#: What the real service says when it doesn't do what it is asked. "older": an image that can't do it yet.
+REFUSALS = {
+    "busy": (503, b'{"ok": false, "error": {"code": "busy", "message": "KiCad is busy; retry later."}}'),
+    "older": (404, b'{"error": "not_found"}'),
+}
+
+
 @pytest.fixture
 def fake_eda(settings):
     """Stands in for the KiCad service: a real KiCad report for the reference board, "copper" that goes right up to
@@ -237,10 +244,11 @@ def fake_eda(settings):
                     "ok": False,
                     "error": {"code": "drc_failed", "message": "KiCad couldn't load or check this board."},
                 }
-            elif behaviour["mode"] == "busy":
-                self.send_response(503)
+            elif behaviour["mode"] in REFUSALS:
+                status, answer = REFUSALS[behaviour["mode"]]
+                self.send_response(status)
                 self.end_headers()
-                self.wfile.write(b'{"ok": false, "error": {"code": "busy", "message": "KiCad is busy; retry later."}}')
+                self.wfile.write(answer)
                 return
             else:
                 rules = "project_file" if "board.kicad_pro" in files else "defaults"

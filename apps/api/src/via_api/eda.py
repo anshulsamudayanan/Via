@@ -81,8 +81,9 @@ class EdaClient:
                     payload = json.loads(exc.read())
                 except ValueError:
                     payload = {}
-            message = payload.get("error", {}).get("message") if isinstance(payload, dict) else None
-            raise EdaUnavailable(message or f"KiCad service answered HTTP {exc.code}.") from exc
+            error = payload.get("error") if isinstance(payload, dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            raise EdaUnavailable(message or f"The KiCad service answered with HTTP {exc.code}.") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise EdaUnavailable("The KiCad service couldn't be reached.") from exc
         if len(body) > MAX_ANSWER_BYTES:
