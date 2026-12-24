@@ -11,18 +11,12 @@ import { exactLength, formatArea, parseAngle, parseLength } from "@/lib/studio/g
 import { RULES_USED } from "@/lib/studio/messages";
 import { gripsOf } from "@/lib/studio/reshape";
 import { KIND } from "@/lib/studio/scene";
+import { ISLANDS, PADS, RULE_LABELS, SHAPES, SIDES, SMOOTHING } from "@/lib/studio/words";
 
 import { NOT_A_LENGTH, netNames, positionProblem, shared, sizeProblem, Warning } from "./copper-properties";
 import { useBoard, useFilling, useLength, useStudio } from "./context";
 import { CheckField, LengthField, LinesField, SelectField, SmallField, TextField } from "./fields";
 import { Prop, SectionTitle } from "./parts";
-
-const PADS = [["thermal", "Thermal spokes"], ["solid", "Solid"], ["thru_hole_only", "Spokes on plated holes, others solid"], ["none", "Not connected"]] as const;
-const ISLANDS = [["always", "Remove"], ["never", "Keep"], ["below_area", "Remove small ones"]] as const;
-const SMOOTHING = [["none", "None"], ["chamfer", "Chamfer"], ["fillet", "Fillet"]] as const;
-const RULE_LABELS: Record<(typeof RULES)[number], string> = { tracks: "Tracks", vias: "Vias", pads: "Pads", copper_pour: "Copper of zones", footprints: "Footprints" };
-const SHAPES: Record<GraphicNow["shape"], string> = { line: "Line", arc: "Arc", circle: "Circle", rect: "Rectangle", polygon: "Polygon" };
-const SIDES = { align: [["left", "Left"], ["center", "Centre"], ["right", "Right"]], valign: [["top", "Top"], ["center", "Middle"], ["bottom", "Bottom"]] } as const;
 
 /** What the server takes: `states.py` in via_opt. */
 const [MAX_LENGTH, MIN_THICKNESS, MAX_PRIORITY, MAX_AREA] = [100, 0.025, 10_000, 1_000_000];

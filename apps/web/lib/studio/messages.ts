@@ -3,6 +3,7 @@
 import { KICAD5_FILE_VERSION } from "./board-objects";
 import type { StudioController } from "./controller";
 import { exists, KIND } from "./scene";
+import { words } from "./words";
 
 export interface Message {
   tone: "warning" | "info";
@@ -16,11 +17,8 @@ export const RULES_USED = { project: "with the project's clearances", board: "wi
 
 const APPROXIMATE_SHAPES = new Set(["trapezoid", "chamfered_rect", "custom"]);
 
-/** "not_shown" → "Not shown". */
-const inWords = (code: string) => (code[0]!.toUpperCase() + code.slice(1)).replaceAll("_", " ");
-
 export function boardMessages({ board: { info }, live, scene }: Pick<StudioController, "board" | "live" | "scene">): Message[] {
-  const out: Message[] = info.warnings.map((w) => ({ tone: "warning", about: inWords(w.code), text: w.message }));
+  const out: Message[] = info.warnings.map((w) => ({ tone: "warning", about: words(w.code), text: w.message }));
   const warn = (about: string, text: string) => out.push({ tone: "warning", about, text });
   const note = (about: string, text: string) => out.push({ tone: "info", about, text });
 

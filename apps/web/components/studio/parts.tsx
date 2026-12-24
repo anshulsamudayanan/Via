@@ -5,6 +5,8 @@
 import { cn, Tooltip } from "@via/ui";
 import { type KeyboardEvent, type PointerEvent, type ReactNode, useCallback, useId, useRef, useState } from "react";
 
+export { byName, plural, words } from "@/lib/studio/words";
+
 interface ToolButtonProps {
   label: string;
   /** Keyboard shortcut, shown in the tooltip. */
@@ -225,14 +227,6 @@ export const Part = ({ title, children }: { title: string; children: ReactNode }
     {children}
   </section>
 );
-
-export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-
-/** Sorts names with their numbers counted: R2 before R10. */
-export const byName = new Intl.Collator(undefined, { numeric: true }).compare;
-
-/** "through_hole" as people write it. */
-export const words = (v: string) => (v === "smd" ? "SMD" : v.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()));
 
 /** A read-only property. `mono` for engineering values. */
 export function Prop({ label, value, mono = true }: { label: string; value: ReactNode; mono?: boolean }) {

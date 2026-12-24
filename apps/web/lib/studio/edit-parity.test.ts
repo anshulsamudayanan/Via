@@ -10,6 +10,7 @@ import { openBoard } from "@/test/studio-board";
 
 import { movesCopper } from "./board-objects";
 import { Carry, type Item } from "./carry";
+import { compareBoards } from "./compare";
 import { takesNet } from "./component-state";
 import { Connectivity } from "./connectivity";
 import { type Edit, EditHistory, mergeEdits } from "./edits";
@@ -94,6 +95,34 @@ function drawings({ model }: Pick<LiveBoard, "model">) {
 const outline = ({ outline: { closed, area, bounds: b } }: LiveBoard): Pick<PCBDesign["outline"], "closed" | "area" | "bbox"> => ({ closed, area, bbox: b && { min_x: b.minX, min_y: b.minY, max_x: b.maxX, max_y: b.maxY } });
 const outlineOf = ({ outline: { closed, area, bbox } }: Objects) => ({ closed, area, bbox });
 
+/**
+ * What a comparison of the two revisions says has to be what was edited: every object that the engine changed, and no
+ * other. (KiCad 5 boards name objects by what they are, so there one that has changed is another one.)
+ */
+function compared({ before, after, live, was, fresh, source }: ReturnType<typeof edited>) {
+  const next = new LiveBoard(fresh);
+  // The board with its edits is the board that is saved.
+  expect(compareBoards(live, next).map((d) => `${d.kind} ${d.name}: ${d.note("mm")}`).slice(0, 5)).toEqual([]);
+  if (Number(source.format_version) < 20200000) return;
+  const [first, start] = [new LiveBoard(was), performance.now()];
+  const found = compareBoards(first, next);
+  expect(performance.now() - start).toBeLessThan(2_000);
+  const objects = (o: Objects) => new Map([...o.components, ...o.tracks, ...o.vias, ...o.zones, ...o.graphics, ...o.outline.graphics, ...(o.texts ?? [])].map((x) => [x.id!, x]));
+  const [a, b] = [objects(before), objects(after)];
+  // Pads through the board are on the copper layers that come and go. That isn't told of every part, only of the board.
+  const changed = new Set([...a.keys(), ...b.keys()].filter((id) => differences(a.get(id), b.get(id)).some((d) => !/^\.pads\.\d+\.layers\./.test(d))));
+  // One that was removed while a copy of it was added is still there, by another name.
+  const content = (o: object) => JSON.stringify({ ...o, id: null, uuid: null });
+  const gone = [...a].filter(([id]) => !b.has(id));
+  for (const [id, o] of b) {
+    const at = a.has(id) ? -1 : gone.findIndex(([, g]) => content(g) === content(o));
+    if (at >= 0) for (const same of [id, gone.splice(at, 1)[0]![0]]) changed.delete(same);
+  }
+  const told = new Set(found.flatMap((d) => [...d.was.map((i) => first.scene.ids[i]!), ...d.now.map((i) => next.scene.ids[i]!)]));
+  const [missed, extra] = [[...changed].filter((id) => !told.has(id)), [...told].filter((id) => !changed.has(id))];
+  expect({ missed: missed.slice(0, 3).map((id) => [a.get(id), b.get(id)]), extra: extra.slice(0, 3).map((id) => differences(a.get(id), b.get(id))) }).toEqual({ missed: [], extra: [] });
+}
+
 const empty: PCBDesign = { ...(fixture as unknown as PCBDesign), tracks: [], vias: [], zones: [], graphics: [], texts: [], outline: { graphics: [], closed: false, bbox: null, area: null } };
 const boards = [...ownBoards, ...realBoards];
 const named = boards.length ? boards.map((b) => [path.basename(b), b] as const) : [["(no engine)", ""] as const];
@@ -107,7 +136,8 @@ function edited(file: string, what: "parts" | "copper" | "board" | Edit[]) {
 
 describe.skipIf(!boards.length)("Studio and the engine edit a part the same way", () => {
   it.each(named)("%s", (_name, file) => {
-    const { before, after, takes_net, edits, live, history, was, fresh } = edited(file, "parts");
+    const made = edited(file, "parts");
+    const { before, after, takes_net, edits, live, history, was, fresh } = made;
     live.update(history.set([{ label: "Everything", changes: edits }], 1), history);
     expect(live.components()).toHaveLength(after.components.length);
     expect(live.components().flatMap((c, i) => differences(c.source, after.components[i], c.reference)).slice(0, 5)).toEqual([]);
@@ -117,6 +147,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit a part the same way"
     expect(differences(live.model.layers.map((l) => l.parts), fresh.model.layers.map((l) => l.parts)).slice(0, 5)).toEqual([]);
     expect(differences(live.model.holes, fresh.model.holes).slice(0, 5)).toEqual([]);
     expect(differences(outline(live), outlineOf(after))).toEqual([]);
+    compared(made);
 
     // And back: undone, nothing is left of it.
     live.update(history.set(history.transactions, 0), history);
@@ -136,7 +167,8 @@ function steps(edits: readonly Edit[]) {
 
 describe.skipIf(!boards.length)("Studio and the engine edit zones, drawings, texts and layers the same way", () => {
   it.each(named)("%s", (_name, file) => {
-    const { before, after, edits, moves_copper, live, history, was, fresh } = edited(file, "board");
+    const made = edited(file, "board");
+    const { before, after, edits, moves_copper, live, history, was, fresh } = made;
     const connectivity = new Connectivity(live);
     void connectivity.missing;
     const transactions = steps(edits);
@@ -152,6 +184,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit zones, drawings, tex
     expect(live.layers).toEqual(after.layers);
     expect(differences(outline(live), outlineOf(after))).toEqual([]);
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(fresh)));
+    compared(made);
 
     const layer = new Map([...before.graphics, ...before.outline.graphics, ...(before.texts ?? [])].map((o) => [o.id, o.layer]));
     expect(edits.map((e) => movesCopper([e], before.layers, (id) => [layer.get(id)]))).toEqual(moves_copper);
@@ -205,7 +238,8 @@ describe.skipIf(!boards.length)("the engine takes what Studio makes of zones, dr
 
 describe.skipIf(!boards.length)("Studio and the engine edit tracks and vias the same way", () => {
   it.each(named)("%s", (_name, file) => {
-    const { edits, live, history, was, fresh } = edited(file, "copper");
+    const made = edited(file, "copper");
+    const { edits, live, history, was, fresh } = made;
     const connectivity = new Connectivity(live);
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(was)));
     const transactions = steps(edits);
@@ -216,6 +250,7 @@ describe.skipIf(!boards.length)("Studio and the engine edit tracks and vias the 
     expect(sceneDifferences(live.scene, fresh.scene)).toEqual([]);
     expect(strokes(live)).toEqual(strokes(fresh));
     expect(connections(live, connectivity)).toEqual(connections(new LiveBoard(fresh)));
+    compared(made);
 
     live.update(history.set(history.transactions, 0), history);
     expect(sceneDifferences(live.scene, was.scene)).toEqual([]);
