@@ -765,11 +765,16 @@ describe("editing", () => {
 });
 
 describe("moving the view", () => {
-  it("shows the last full frame, moved, once full ones have been too slow for this computer", () => {
+  // Firefox draws while it is told to, other browsers after that.
+  it.each(["while it is told to", "afterwards"])("shows the last full frame, moved, once full ones have been too slow for a browser that draws %s", (when) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const drawn = new Set<string>();
     const ctx = new Proxy({ canvas: { width: 10, height: 10 } } as Record<string, unknown>, {
-      get: (t, k: string) => (k in t ? t[k] : () => (drawn.add(k), { width: 1, actualBoundingBoxAscent: 1 })),
+      get: (t, k: string) => (k in t ? t[k] : () => {
+        if (when !== "afterwards" && !drawn.size) now += took;
+        drawn.add(k);
+        return { width: 1, actualBoundingBoxAscent: 1 };
+      }),
       set: (t, k: string, v) => ((t[k] = v), true),
     });
     const canvas = () => ({ width: 0, height: 0, getContext: () => ctx }) as unknown as HTMLCanvasElement;
@@ -779,7 +784,7 @@ describe("moving the view", () => {
     vi.spyOn(window, "requestAnimationFrame").mockImplementation((fn) => frames.push(() => fn(0)));
     const shown = () => {
       drawn.clear();
-      now += took;
+      if (when === "afterwards") now += took;
       for (const f of frames.splice(0)) f();
       return drawn.has("drawImage") ? "copy" : "board";
     };
@@ -788,7 +793,8 @@ describe("moving the view", () => {
     c.resize(1000, 600, 1);
     expect(Array.from({ length: 6 }, pan)).toEqual(Array(6).fill("board"));
     took = 60;
-    expect(Array.from({ length: 7 }, pan)).toEqual(["board", "board", "board", "copy", "copy", "copy", "copy"]);
+    const slow = Array.from({ length: 7 }, pan);
+    expect([slow.slice(0, 3), slow.slice(4)]).toEqual([Array(3).fill("board"), Array(3).fill("copy")]);
     vi.advanceTimersByTime(140);
     expect([shown(), pan()]).toEqual(["board", "copy"]); // exact again at rest, and it knows for the next time
     detach();

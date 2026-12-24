@@ -363,6 +363,7 @@ export class StudioController {
   }
 
   private paint = (): void => {
+    const from = performance.now();
     this.frame = null;
     const { base, preview, selection, overlay, moved } = this.dirty;
     this.dirty = { base: false, selection: false, overlay: false, preview: false, moved: false };
@@ -370,11 +371,8 @@ export class StudioController {
     else if (preview) this.paintPreview();
     if (selection) this.paintSelection(preview && !base);
     if (overlay) this.paintOverlay();
-    if (moved) {
-      // The browser asks for the next frame once it is done with this one.
-      const from = performance.now();
-      requestAnimationFrame(() => (this.slowFrames = performance.now() - from > SLOW_MS ? this.slowFrames + 1 : 0));
-    }
+    // Firefox draws while it is told to, others after that. All ask for the next frame once they are done with this one.
+    if (moved) requestAnimationFrame(() => (this.slowFrames = performance.now() - from > SLOW_MS ? this.slowFrames + 1 : 0));
   };
 
   private layerOptions(viewport: Viewport): LayerOptions {
