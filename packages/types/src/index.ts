@@ -1121,12 +1121,23 @@ export interface DesignDraft {
     status: ChangeSetStatus;
     error_code: string | null;
     error_message: string | null;
-    refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[];
+    refused: EditRemark[];
   } | null;
   /** Your drafts on other revisions of the design. */
   others: { revision_id: string; revision_number: number; edits: number; updated_at: string }[];
   /** Whether KiCad is there to fill zones. */
   kicad: boolean;
+}
+
+/** What becomes of edits to one revision on another one: those that can be made there, what can't, and what to look at again. */
+export interface EditsHere {
+  changes: DesignEdit[];
+  refused: EditRemark[];
+  notes: EditRemark[];
+}
+export interface EditRemark {
+  target: { kind: string; id: string; label?: string | null };
+  reason: string;
 }
 
 /** What KiCad makes of the zones of a draft: `copper` has the islands of each zone in `ids`. */

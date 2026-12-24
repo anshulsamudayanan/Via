@@ -76,9 +76,9 @@ def test_what_both_have_changed_is_said_and_the_edit_counts():
         {"priority": 2, "min_thickness": 0.3},
     ]
     assert said(notes) == [
-        ("R1", "position and value changed there too, and your edit replaces that"),
-        ("R2", "position changed there too, and your edit removes it"),
-        ("Zone", "priority changed there too, and your edit replaces that"),
+        ("R1", "position and value changed in this revision too, and your edit replaces that"),
+        ("R2", "position changed in this revision too, and your edit removes it"),
+        ("Zone", "priority changed in this revision too, and your edit replaces that"),
     ]
 
 
@@ -97,7 +97,7 @@ def test_what_is_gone_or_done_there_is_no_edit_any_more():
     made, refused, notes = rebase(old, new, changes)
     assert (made, notes) == ([], [])
     assert said(refused) == [
-        ("R2", "component R2 isn't in this revision"),
+        ("R2", "it isn't in this revision any more"),
         ("R3", "the part it is a copy of isn't in this revision"),
     ]
 
@@ -126,7 +126,7 @@ def test_what_was_added_from_another_tab_meanwhile_is_edited():
     made, refused, notes = rebase(old, new, [labelled(add(r1, "R3", x=7.0), "R3")])
     assert [(c.kind, c.after) for c in made] == [("edit_component", {"x": 7.0})]
     assert refused == []
-    assert said(notes) == [("R3", "position changed there too, and your edit replaces that")]
+    assert said(notes) == [("R3", "position changed in this revision too, and your edit replaces that")]
 
 
 def test_nets_and_layers_have_to_be_there():

@@ -59,6 +59,12 @@ export async function putThumbnail(revisionId: string, thumb: BoardThumbnail): P
   db.close();
 }
 
-export function clearMemoryThumbnails(): void {
+/** Removes all of them: they are drawings of boards that only signed-in people may see. */
+export function forgetThumbnails(): void {
   memory.clear();
+  try {
+    indexedDB.deleteDatabase(DB);
+  } catch {
+    // Storage unavailable: then there is nothing in it either.
+  }
 }

@@ -7,8 +7,10 @@ import { design, me, mockClient, navigation, page, project, renderWith, router }
 
 import { NewProjectDialog } from "./projects/new-project-dialog";
 import { ProjectsBrowser } from "./projects/projects-browser";
+import { UnsentEdits } from "@/lib/studio/unsent";
+
 import { ProjectWorkspace } from "./projects/workspace";
-import { SessionProvider } from "./session";
+import { SessionProvider, useSession } from "./session";
 
 describe("SessionProvider (protected routes)", () => {
   it("redirects to login with the current path when the API says 401", async () => {
@@ -35,6 +37,32 @@ describe("SessionProvider (protected routes)", () => {
       false,
     );
     expect(await screen.findByText("secret content")).toBeTruthy();
+  });
+
+  it("asks before signing out loses edits that only this browser has", async () => {
+    const SignOut = () => {
+      const { signOut } = useSession();
+      return <button type="button" onClick={() => void signOut()}>Leave</button>;
+    };
+    const logout = vi.fn().mockResolvedValue(undefined);
+    renderWith(<SessionProvider><SignOut /></SessionProvider>, mockClient({ auth: { me: vi.fn().mockResolvedValue(me), logout } }), false);
+    const leave = () => userEvent.click(screen.getByRole("button", { name: "Leave" }));
+    const unsent = new UnsentEdits("u1", "d1");
+    const edits = { revisionId: "r1", version: null, keep: 0, sent: null, append: [], cursor: 1 };
+    unsent.keep("tab", edits);
+    unsent.keep("another tab", edits);
+    new UnsentEdits("somebody else", "d2").keep("tab", edits);
+    await screen.findByText("Leave");
+    await leave();
+    const dialog = screen.getByRole("dialog", { name: "Sign out and lose edits?" });
+    expect(dialog.textContent).toContain("This browser has edits to 1 board that VIA didn't get yet");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect([logout.mock.calls.length, unsent.all().length]).toEqual([0, 2]);
+    await leave();
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/login"));
+    expect([logout.mock.calls.length, localStorage.length]).toEqual([1, 0]);
   });
 });
 

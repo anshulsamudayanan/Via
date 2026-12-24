@@ -1254,6 +1254,25 @@ describe("editing in Studio", () => {
     expect(discard).toHaveBeenCalledWith("d1", "r0");
   });
 
+  it("brings unsaved edits of another revision to this one, and says what doesn't fit", async () => {
+    const edit = (name: string, id: string, after: object) => ({ kind: "edit_component", target: { kind: "component", id: `a1f0b6a4-0000-4000-8000-0000000000${id}`, label: name }, after });
+    const track = { target: { kind: "track", id: "t", label: "GND" }, reason: "It isn't in this revision any more." };
+    const bringOver = vi.fn().mockResolvedValue({
+      changes: [edit("R1", "01", { value: "4k7" })], refused: [{ ...track, target: { ...track.target, id: "t2" } }, track],
+      notes: [{ target: { kind: "component", id: "x", label: "R1" }, reason: "Value changed in this revision too, and your edit replaces that." }],
+    });
+    const old = { version: "v1", cursor: 1, transactions: [{ label: "Value", changes: [edit("R1", "01", { value: "4k7" })], created_at: "2026-12-22T10:00:00Z" }], save: null, others: [], kicad: true };
+    const get = async (_: string, id: string) => (id === "r0" ? old : { ...(await server.drafts.get()), others: [{ revision_id: "r0", revision_number: 7, edits: 1, updated_at: "2026-12-22T10:00:00Z" }] });
+    await open(editing({ drafts: { ...server.drafts, get, bringOver } }));
+    await userEvent.click(screen.getByRole("button", { name: "Bring it to r1" }));
+    const result = await screen.findByRole("alert");
+    expect(result.textContent).toContain("Your edits to r7 are on this board now, as one step, except for these:Track GND (2): It isn't in this revision any more.Worth a second look:R1: Value changed in this revision too, and your edit replaces that.");
+    expect([field("Value").value, names("Components").length]).toEqual(["4k7", 4]);
+    expect(screen.getByText("2 edits to r7 don't fit this board.").parentElement!.textContent).toMatch(/Open r7Discard them$/); // bringing them again wouldn't help
+    await userEvent.click(within(result).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/on this board now/)).toBeNull();
+  });
+
   it("only shows the board to people who can't edit it, and says why", async () => {
     const drafts = { get: vi.fn() };
     const viewer = renderWith(<Studio />, editing({ projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) }, drafts }));

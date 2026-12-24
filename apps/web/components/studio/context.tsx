@@ -1,6 +1,6 @@
 "use client";
 
-import type { DesignDetail, DesignDraft, Project, Revision } from "@via/types";
+import type { DesignDetail, Project, Revision } from "@via/types";
 import { createContext, useContext, useMemo, useSyncExternalStore } from "react";
 
 import type { Assistant } from "@/lib/studio/assistant";
@@ -9,6 +9,7 @@ import type { Comparison } from "@/lib/studio/comparison";
 import type { StudioController, StudioState } from "@/lib/studio/controller";
 import { type DraftSync, NOTHING_TO_STORE, type SyncState } from "@/lib/studio/draft-sync";
 import { formatLength } from "@/lib/studio/grid";
+import type { Leftovers } from "@/lib/studio/leftovers";
 import type { PanelPrefs } from "@/lib/studio/preferences";
 import type { Proposals } from "@/lib/studio/proposals";
 import { exists, KIND } from "@/lib/studio/scene";
@@ -24,8 +25,8 @@ export interface StudioValue {
   comparison: Comparison;
   /** Why the board can't be edited here, or null when it can. */
   readOnly: string | null;
-  /** The person's unsaved edits to other revisions of this design. */
-  others: DesignDraft["others"];
+  /** The person's unsaved edits that aren't on this board. */
+  leftovers: Leftovers;
   /** Opens the current revision, whichever that is by now. `now`: it was just made the current one. */
   openCurrent: (now?: Revision) => void;
   /** A revision of the design has another name. */

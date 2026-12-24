@@ -3,11 +3,12 @@
  *
  * What is sent is the difference between the history here and the one the server has: how many transactions still
  * hold, the new ones, and how many are in effect. One request at a time, and a request without an answer is repeated
- * as it was, which the server recognizes. The rules are in docs/CHANGE_MANAGEMENT.md, "Studio drafts".
+ * as it was, which the server recognizes. What it doesn't have is kept in the browser meanwhile (unsent.ts). The rules
+ * are in docs/CHANGE_MANAGEMENT.md, "Studio drafts".
  */
 
 import { ApiError, type ViaClient } from "@via/api-client";
-import type { ChangeSet, DesignDraft, DraftUpdate } from "@via/types";
+import type { ChangeSet, DesignDraft, DraftUpdate, EditRemark } from "@via/types";
 
 import { errorMessage } from "@/lib/errors";
 import { uuid } from "@/lib/uuid";
@@ -16,10 +17,11 @@ import type { StudioController } from "./controller";
 import { type Edit, type Edits, NO_EDITS, sameBoard, storedEdit, type Transaction, ZONES } from "./edits";
 import { temporary, untilDone } from "./jobs";
 import { Store } from "./store";
+import { before, resumed, type UnsentEdits } from "./unsent";
 
 export interface SyncState {
   /**
-   * Where the edits are. `stored`: with the server. `sending`: on their way, or about to be. `waiting`: in this tab only, trying
+   * Where the edits are. `stored`: with the server. `sending`: on their way, or about to be. `waiting`: only here, trying
    * again. `conflict`: another tab has edited this board too. `outdated`: there is a newer revision, and edits to this
    * one lead nowhere. `stopped`: the server doesn't take them.
    */
@@ -30,7 +32,7 @@ export interface SyncState {
   /** KiCad is filling the zones of the board as it was when that was asked for. */
   filling: boolean;
   /** Why the last attempt to save failed. `outdated`: the design has a newer revision, so it would fail again. */
-  failure: { message: string; refused: { target: { kind: string; id: string; label?: string | null }; reason: string }[]; outdated?: boolean } | null;
+  failure: { message: string; refused: EditRemark[]; outdated?: boolean } | null;
 }
 
 /** Edits are sent this long after the first of them, so a burst goes in one request. */
@@ -52,6 +54,13 @@ export const NOTHING_STORED: Stored = { ...NO_EDITS, version: null };
 
 export const NOTHING_TO_STORE: SyncState = { store: "stored", problem: null, saving: false, filling: false, failure: null };
 
+/** How many transactions two lists begin with that are the same. */
+function shared(a: readonly Transaction[], b: readonly Transaction[]): number {
+  let n = 0;
+  while (n < a.length && a[n] === b[n]) n++;
+  return n;
+}
+
 export class DraftSync extends Store<SyncState> {
   /** What the server has. */
   stored!: Stored;
@@ -61,6 +70,9 @@ export class DraftSync extends Store<SyncState> {
   private running = false;
   private wake: () => void = () => undefined;
   private live = false;
+  /** What this tab's edits are called in `unsent`, and what it has kept there last. */
+  tab = uuid();
+  private kept: { state: string; transactions: readonly Transaction[]; ok: boolean } | null = null;
 
   constructor(
     private readonly api: Pick<ViaClient, "drafts" | "changes">,
@@ -70,9 +82,12 @@ export class DraftSync extends Store<SyncState> {
     readonly draft: DesignDraft,
     /** The edits are in a new revision now. `result`: what KiCad did with the file, and what it says about it. */
     private readonly onSaved: (revisionId: string, result: ChangeSet["result"]) => void,
+    /** Where edits are kept that the server doesn't have. Without it they are only in this tab. */
+    private readonly unsent?: UnsentEdits,
   ) {
     super(NOTHING_TO_STORE);
     this.take(draft);
+    this.resume();
     const save = draft.save;
     if (save?.status === "failed") this.set({ failure: { message: save.error_message ?? "The board couldn't be saved.", refused: save.refused } });
   }
@@ -84,18 +99,58 @@ export class DraftSync extends Store<SyncState> {
     this.c.editor.load(transactions, cursor);
   }
 
+  /** Goes on with what was kept in this browser, if that is where the server's edits end. */
+  private resume(): void {
+    const { stored } = this;
+    for (const { tab, edits } of this.unsent?.all() ?? []) {
+      const was = edits.revisionId === this.revisionId ? resumed(stored, edits) : null;
+      if (!was) continue;
+      const { length } = was.transactions;
+      if (was.cursor === stored.cursor && length === stored.transactions.length && length === shared(stored.transactions, was.transactions)) {
+        this.unsent!.forget(tab); // all of it did arrive
+        continue;
+      }
+      this.tab = tab;
+      this.kept = { state: "", transactions: was.transactions, ok: true };
+      this.c.editor.load(was.transactions, was.cursor);
+      return;
+    }
+  }
+
+  /** Keeps what the server doesn't have in this browser. False: that isn't possible. */
+  private remember(): boolean {
+    const { stored, unanswered, history: { transactions, cursor } } = this;
+    const state = [stored.version, unanswered?.body.next_version, cursor].join();
+    if (this.kept?.state !== state || this.kept.transactions !== transactions) {
+      const keep = shared(stored.transactions, transactions);
+      const sent = unanswered && { version: unanswered.body.next_version, keep: shared(unanswered.makes.transactions, transactions) };
+      const ok = this.unsent?.keep(this.tab, { revisionId: this.revisionId, version: stored.version, keep, sent, append: transactions.slice(before(keep, sent)), cursor });
+      this.kept = { state, transactions, ok: ok ?? false };
+    }
+    return this.kept.ok;
+  }
+
+  /** The server has everything, or nobody wants the rest. */
+  private forget(): void {
+    if (this.kept) this.unsent?.forget(this.tab);
+    this.kept = null;
+  }
+
+  /** The tab may be gone in a moment: sends what is left, and keeps it here in case that doesn't arrive. False: it may get lost. */
+  private leave(): boolean {
+    if (!this.behind()) return true;
+    void this.push();
+    return this.remember();
+  }
+
   /** Starts to follow the edits. The returned function stops it, after sending what is left. */
   start(): () => void {
     this.live = true;
     const off = this.c.subscribe(() => this.changed());
     const now = () => void this.push();
-    const hidden = () => document.visibilityState === "hidden" && now();
-    // The browser asks before it closes a tab that has edits nobody else has. They are sent meanwhile.
-    const leaving = (e: BeforeUnloadEvent) => {
-      if (!this.behind()) return;
-      e.preventDefault();
-      now();
-    };
+    const hidden = () => document.visibilityState === "hidden" && this.leave();
+    // The browser asks before it closes a tab that has edits nobody else has.
+    const leaving = (e: BeforeUnloadEvent) => void (this.leave() || e.preventDefault());
     window.addEventListener("online", now);
     window.addEventListener("beforeunload", leaving);
     document.addEventListener("visibilitychange", hidden);
@@ -106,9 +161,10 @@ export class DraftSync extends Store<SyncState> {
       this.c.setEditable(false);
       void this.finish(save.change_set_id);
     }
+    this.changed(); // it may have gone on with edits from before
     return () => {
       off();
-      now();
+      this.leave();
       this.live = false;
       window.removeEventListener("online", now);
       window.removeEventListener("beforeunload", leaving);
@@ -131,7 +187,9 @@ export class DraftSync extends Store<SyncState> {
   }
 
   private changed(): void {
-    if (!this.behind() || this.running || this.timer !== null || this.blocked) return;
+    if (!this.behind()) return;
+    if (this.blocked || this.state.store === "waiting") this.remember();
+    if (this.running || this.timer !== null || this.blocked) return;
     this.timer = setTimeout(() => void this.push(), DELAY_MS);
     this.set({ store: "sending" });
   }
@@ -139,8 +197,7 @@ export class DraftSync extends Store<SyncState> {
   private next(): { body: DraftUpdate; makes: Edits } {
     const { stored } = this;
     const { transactions, cursor } = this.history;
-    let keep = 0;
-    while (keep < stored.transactions.length && stored.transactions[keep] === transactions[keep]) keep++;
+    const keep = shared(stored.transactions, transactions);
     const upTo = Math.min(transactions.length, keep + MAX_APPEND);
     const makes = { transactions: upTo < transactions.length ? transactions.slice(0, upTo) : transactions, cursor: Math.min(cursor, upTo) };
     const append = transactions.slice(keep, upTo).map(({ label, changes }) => ({ label, changes: changes as unknown as DraftUpdate["append"][number]["changes"] }));
@@ -170,7 +227,8 @@ export class DraftSync extends Store<SyncState> {
           break;
         }
         const signedOut = (err as ApiError).status === 401;
-        this.set({ store: "waiting", problem: signedOut ? "You have been signed out. Sign in again in another tab to keep your edits." : "VIA can't be reached. Your newest edits are only in this tab until it answers." });
+        const where = this.remember() ? "kept in this browser" : "only in this tab";
+        this.set({ store: "waiting", problem: signedOut ? `You have been signed out. Your newest edits are ${where}. Sign in again in another tab to go on.` : `VIA can't be reached. Your newest edits are ${where} until it answers.` });
         if (!this.live) break;
         await new Promise<void>((resolve) => {
           this.wake = () => {
@@ -184,15 +242,18 @@ export class DraftSync extends Store<SyncState> {
       }
     }
     this.running = false;
-    if (this.state.store === "sending") this.set({ store: "stored", problem: null });
+    if (this.state.store !== "sending") return;
+    this.forget();
+    this.set({ store: "stored", problem: null });
   }
 
   /** The server has refused the edits, and would again. */
   private stop(err: unknown): void {
     const code = err instanceof ApiError && err.code;
+    const here = this.behind() && this.remember();
     if (code === CONFLICT) this.set({ store: "conflict", problem: "This board has been edited in another tab or window too. Which edits should count?" });
-    else if (code === OUTDATED) this.set({ store: "outdated", problem: "This board has a newer revision by now. Edits to this one can't be stored any more." });
-    else this.set({ store: "stopped", problem: errorMessage(err, "VIA couldn't store your edits.") });
+    else if (code === OUTDATED) this.set({ store: "outdated", problem: here ? "This board has a newer revision by now. Your newest edits are kept in this browser, and you can bring them to that one." : "This board has a newer revision by now. Edits to this one can't be stored any more." });
+    else this.set({ store: "stopped", problem: `${errorMessage(err, "VIA couldn't store your edits.")}${here ? " They are kept in this browser." : ""}` });
   }
 
   /** After a conflict: puts what is on the screen in the place of what the other tab stored. Also tries again after a refusal. */
@@ -211,6 +272,7 @@ export class DraftSync extends Store<SyncState> {
   async takeTheirs(): Promise<void> {
     try {
       this.take(await this.api.drafts.get(this.designId, this.revisionId));
+      this.forget();
       this.set({ store: "stored", problem: null });
     } catch (err) {
       this.set({ problem: errorMessage(err) });
@@ -225,6 +287,7 @@ export class DraftSync extends Store<SyncState> {
       const none: readonly Transaction[] = [];
       this.stored = { version: null, transactions: none, cursor: 0 };
       this.c.editor.load(none, 0);
+      this.forget();
       this.set({ failure: null });
     } catch (err) {
       this.set({ problem: errorMessage(err) });
@@ -306,7 +369,7 @@ export class DraftSync extends Store<SyncState> {
     this.c.setEditable(true);
   }
 
-  private saveFailed(message: string, refused: NonNullable<SyncState["failure"]>["refused"] = [], outdated = false): void {
+  private saveFailed(message: string, refused: EditRemark[] = [], outdated = false): void {
     this.set({ saving: false, failure: { message, refused, outdated } });
     this.c.setEditable(true);
   }

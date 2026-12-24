@@ -401,8 +401,8 @@ def test_unsaved_edits_can_go_on_on_a_newer_revision(client, make_client, setup)
     assert got["refused"] == []
     assert [(n["target"]["label"], n["reason"]) for n in got["notes"]] == [
         ("R5", "It was called R4, which another part is by now."),
-        ("R2", "Position changed there too, and your edit replaces that."),
-        ("R3", "Position changed there too, and your edit removes it."),
+        ("R2", "Position changed in this revision too, and your edit replaces that."),
+        ("R3", "Position changed in this revision too, and your edit removes it."),
     ]
     assert len(here.get()["transactions"]) == 1  # nothing was stored
     # They are edits like any other then, and are saved with those that were there.
@@ -418,7 +418,7 @@ def test_unsaved_edits_can_go_on_on_a_newer_revision(client, make_client, setup)
     again = {"revision_id": latest, "version": None}
     assert bring(**again, changes=mine[:3]).json() == {"changes": [], "refused": [], "notes": []}
     (no,) = bring(**again, changes=[edit(r3, x=1)]).json()["refused"]
-    assert (no["target"]["label"], no["reason"]) == ("R3", "Component R3 isn't in this revision.")
+    assert (no["target"]["label"], no["reason"]) == ("R3", "It isn't in this revision any more.")
     # It needs the current revision, the draft as it is, a revision of this design, and somebody who may edit.
     assert bring().json()["error"]["code"] == "base_not_current"
     assert bring(**{**again, "version": str(uuid.uuid4())}).json()["error"]["code"] == "draft_conflict"

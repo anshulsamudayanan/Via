@@ -9,6 +9,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 import { useApi } from "@/components/api-context";
+import { useSession } from "@/components/session";
 import { errorMessage } from "@/lib/errors";
 import { loadStudioBoard, type StudioBoard } from "@/lib/pcb/board-loader";
 import { Assistant } from "@/lib/studio/assistant";
@@ -16,8 +17,10 @@ import { Checks } from "@/lib/studio/checks";
 import { Comparison } from "@/lib/studio/comparison";
 import { StudioController, type View } from "@/lib/studio/controller";
 import { DraftSync } from "@/lib/studio/draft-sync";
+import { Leftovers } from "@/lib/studio/leftovers";
 import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, type PanelPrefs, savePanels, savePrefs } from "@/lib/studio/preferences";
 import { Proposals } from "@/lib/studio/proposals";
+import { UnsentEdits } from "@/lib/studio/unsent";
 import { kicadSays, POLL_MS, readAgain } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
@@ -211,14 +214,17 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const finding = params.get("finding");
   /** The revision to compare the board with, for somebody who has just opened Studio. */
   const other = from ? undefined : design.revisions.find((r) => r.id === params.get("compare") && r.status === "ready");
-  const [{ controller, sync, checks, proposals, assistant, comparison }] = useState(() => {
+  const { me } = useSession();
+  const [{ controller, sync, checks, proposals, assistant, comparison, leftovers }] = useState(() => {
     const controller = new StudioController(board, loadPrefs(), savePrefs, from);
-    const sync = draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved);
+    const unsent = new UnsentEdits(me.user.id, design.id);
+    const sync = draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved, revision.id === design.current_revision?.id ? unsent : undefined);
+    const leftovers = new Leftovers(client, design.id, revision, design.revisions, controller, sync, unsent, draft?.others ?? []);
     const about = [client, design.id, revision.id, controller, sync] as const;
     const checks = new Checks(...about, finding);
     const proposals = new Proposals(...about);
     const comparison = new Comparison(client, design.id, revision, controller, sync !== null, other);
-    return { controller, sync, checks, proposals, assistant: new Assistant(...about, checks, proposals), comparison };
+    return { controller, sync, checks, proposals, assistant: new Assistant(...about, checks, proposals), comparison, leftovers };
   });
   const [panels, setPanels] = useState<PanelPrefs>(() => {
     const last = loadPanels(window.matchMedia("(max-width: 1023px)").matches);
@@ -236,7 +242,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   }, [setPanels]);
   const showResults = useCallback((tab: PanelPrefs["results"]) => update((was) => results(tab, was)), [update]);
   const showAside = useCallback((aside: PanelPrefs["aside"]) => update({ right: true, aside }), [update]);
-  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, onRevision, showResults, showAside };
+  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, leftovers, project, design, revision, openCurrent, onRevision, showResults, showAside };
 
   useEffect(() => onShow({ controller, showResults }), [onShow, controller, showResults]);
   const notice = useRef<number | null>(null);

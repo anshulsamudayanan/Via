@@ -2,11 +2,14 @@
 
 import { ApiError } from "@via/api-client";
 import type { MeResponse } from "@via/types";
-import { Button, ErrorState, Spinner } from "@via/ui";
+import { Button, Dialog, DialogClose, DialogContent, ErrorState, Spinner } from "@via/ui";
 import { usePathname, useRouter } from "next/navigation";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 
 import { useApi } from "@/components/api-context";
+import { forgetThumbnails } from "@/lib/pcb/thumbnail-cache";
+import { forgetUnsent, unsentDesigns } from "@/lib/studio/unsent";
+import { plural } from "@/lib/studio/words";
 
 interface SessionValue {
   me: MeResponse;
@@ -54,14 +57,24 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, attempt]);
 
-  const signOut = useCallback(async () => {
+  /** Of how many boards edits would be lost by signing out. Not 0: the person is asked about it. */
+  const [unsent, setUnsent] = useState(0);
+  const leave = useCallback(async () => {
     try {
       await client.auth.logout();
     } finally {
+      forgetUnsent();
+      forgetThumbnails();
       router.replace("/login");
       router.refresh();
     }
   }, [client, router]);
+  const userId = state.kind === "ready" ? state.me.user.id : "";
+  const signOut = useCallback(async () => {
+    const boards = unsentDesigns(userId);
+    if (boards) setUnsent(boards);
+    else await leave();
+  }, [userId, leave]);
 
   const setMe = useCallback((me: MeResponse) => setState({ kind: "ready", me }), []);
 
@@ -87,5 +100,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       </div>
     );
   }
-  return <SessionContext.Provider value={{ me: state.me, setMe, signOut }}>{children}</SessionContext.Provider>;
+  return (
+    <SessionContext.Provider value={{ me: state.me, setMe, signOut }}>
+      {children}
+      <Dialog open={unsent > 0} onOpenChange={(open) => (open ? undefined : setUnsent(0))}>
+        <DialogContent
+          title="Sign out and lose edits?"
+          description={`This browser has edits to ${plural(unsent, "board")} that VIA didn't get yet, and signing out removes them. To keep them, open ${unsent === 1 ? "that board" : "those boards"} in Studio first.`}
+        >
+          <div className="flex justify-end gap-2">
+            <DialogClose asChild><Button variant="secondary">Cancel</Button></DialogClose>
+            <Button variant="danger" onClick={() => void leave()}>Sign out</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </SessionContext.Provider>
+  );
 }

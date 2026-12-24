@@ -10,6 +10,12 @@ export const byName = new Intl.Collator(undefined, { numeric: true }).compare;
 /** "through_hole" as people write it. */
 export const words = (v: string) => (v === "smd" ? "SMD" : v.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()));
 
+const KINDS: Record<string, string> = { track: "Track", via: "Via", zone: "Zone", graphic: "Drawing", text: "Text", layer: "Layer", stackup: "Copper layers", zones: "Zones" };
+
+/** What an edit is about: "R1", "Track GND", "Text Rev B". */
+export const targetName = ({ kind, id, label }: { kind: string; id: string; label?: string | null }) =>
+  KINDS[kind] ? [KINDS[kind], label].filter(Boolean).join(" ") : label || id;
+
 /** Several things in a sentence: "a, b and c". */
 export const listed = (all: readonly string[]) => (all.length < 2 ? all.join("") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
 

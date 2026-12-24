@@ -9,6 +9,7 @@ import { openBoard } from "@/test/studio-board";
 import { StudioController } from "./controller";
 import { DraftSync } from "./draft-sync";
 import { DEFAULT_PREFS } from "./preferences";
+import { UnsentEdits } from "./unsent";
 
 const R1 = "a1f0b6a4-0000-4000-8000-000000000001";
 
@@ -23,10 +24,10 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const x = () => c.live.part(c.live.find(R1)!).source.position.x;
 const to = (value: number) => c.editor.moveTo(c.live.find(R1)!, { x: value });
 
-async function open() {
+async function open(unsent?: UnsentEdits, api = server) {
   c = new StudioController(openBoard(structuredClone(fixture) as unknown as PCBDesign), { ...DEFAULT_PREFS });
   c.setEditable(true);
-  sync = new DraftSync(server as unknown as ViaClient, "d1", "r1", c, await server.drafts.get(), savedAs);
+  sync = new DraftSync(api as unknown as ViaClient, "d1", "r1", c, await server.drafts.get(), savedAs, unsent);
   stop = sync.start();
 }
 
@@ -169,6 +170,113 @@ describe("storing edits", () => {
     to(111);
     await pass(600);
     expect(server.requests.at(-1)).toMatchObject({ version: null, keep: 0 });
+  });
+});
+
+describe("edits that VIA doesn't have", () => {
+  const unsent = new UnsentEdits("u1", "d1");
+  /** The tab closes. Returns whether the browser asked first. */
+  const close = () => {
+    const e = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e);
+    stop();
+    return e.defaultPrevented;
+  };
+  /** Another tab on the same board, whose requests get lost: before they reach the server, or on the way back. */
+  const offline = async (lost: "before" | "after" = "before") => {
+    stop();
+    const dead = new DraftServer();
+    dead.drafts.update = async (design, body) => {
+      if (lost === "after") await server.drafts.update(design, body);
+      lost = "before";
+      throw new ApiError(0, "network_error", "Could not reach the VIA API.");
+    };
+    await open(unsent, dead);
+  };
+  beforeEach(() => localStorage.clear());
+
+  it.each(["before", "after"] as const)("are kept in this browser, and go on when the board is opened again (request lost %s it arrived)", async (lost) => {
+    to(111);
+    await pass(600);
+    await offline(lost);
+    to(112);
+    await pass(600);
+    expect(sync.state).toMatchObject({ store: "waiting", problem: "VIA can't be reached. Your newest edits are kept in this browser until it answers." });
+    to(113);
+    to(114);
+    c.editor.undo();
+    expect([close(), unsent.all().length]).toEqual([false, 1]); // nobody is asked: nothing gets lost
+    await pass(60_000);
+
+    await open(unsent);
+    expect([x(), c.editor.history.transactions.length, c.editor.history.cursor]).toEqual([113, 4, 3]);
+    await pass(600);
+    expect([sync.state.store, server.transactions.length, server.cursor, unsent.all()]).toEqual(["stored", 4, 3, []]);
+    c.editor.redo();
+    expect(x()).toBe(114);
+  });
+
+  it("are gone from the browser once VIA has them", async () => {
+    stop();
+    await open(unsent);
+    to(111);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange")); // the tab may never come back
+    vi.restoreAllMocks();
+    expect(unsent.all().map(({ edits }) => edits.append.length)).toEqual([1]);
+    await pass(100);
+    expect([labels().length, unsent.all()]).toEqual([1, []]);
+    // When the answer didn't come any more, that is found out on the next opening, without storing anything again.
+    await offline("after");
+    to(112);
+    close();
+    await pass(60_000);
+    const { length } = server.requests;
+    await open(unsent);
+    await pass(600);
+    expect([x(), server.requests.length, unsent.all()]).toEqual([112, length, []]);
+  });
+
+  it("don't get in the way of what was done elsewhere since", async () => {
+    await offline();
+    to(111);
+    await pass(600);
+    close();
+    await pass(60_000);
+    Object.assign(server, { version: "theirs", transactions: [{ label: "Theirs", changes: [] }], cursor: 1 });
+    await open(unsent);
+    await pass(600);
+    expect([x(), labels(), unsent.all().length]).toEqual([110, ["Theirs"], 1]); // leftovers.ts offers them
+  });
+
+  it("are kept when there is a newer revision, or the server doesn't take them", async () => {
+    stop();
+    await open(unsent);
+    server.current = false;
+    to(111);
+    await pass(600);
+    expect(sync.state).toMatchObject({ store: "outdated", problem: expect.stringContaining("you can bring them to that one") });
+    to(112);
+    expect(unsent.all()[0]!.edits).toMatchObject({ revisionId: "r1", version: null, append: [{ label: "Move R1" }, { label: "Move R1" }], cursor: 2 });
+    await sync.discard().catch(() => undefined);
+    server.current = true;
+    server.next = [new ApiError(422, "draft_full", "This is as much as VIA keeps unsaved.")];
+    await sync.keepMine();
+    expect(sync.state).toMatchObject({ store: "stopped", problem: "This is as much as VIA keeps unsaved. They are kept in this browser." });
+    await sync.takeTheirs(); // none, here
+    expect([x(), unsent.all()]).toEqual([110, []]);
+  });
+
+  it("stay in the tab when the browser has no room for them, and it asks before it closes", async () => {
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    await offline();
+    to(111);
+    await pass(600);
+    expect(sync.state.problem).toBe("VIA can't be reached. Your newest edits are only in this tab until it answers.");
+    expect(close()).toBe(true);
+    vi.restoreAllMocks();
   });
 });
 

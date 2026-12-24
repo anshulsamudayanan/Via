@@ -12,6 +12,7 @@ from typing import NamedTuple
 from via_opt.changes import (
     ADDS,
     REMOVES,
+    STATE_KINDS,
     Change,
     ChangeKind,
     Remark,
@@ -49,16 +50,20 @@ def rebase(old: PCBDesign, new: PCBDesign, changes: list[Change]) -> Rebased:
     by now gets the next free one, with a note. The copper of zones isn't part of it: KiCad fills them again."""
     there = ids_on(new)
     todo = []
+    refused: list[Remark] = []
     for ch in changes:
         if ch.kind == ChangeKind.FILL_ZONES or (ch.kind in REMOVES and ch.target.id not in there):
+            continue
+        if ch.kind in STATE_KINDS and ch.kind != ChangeKind.EDIT_LAYER and ch.target.id not in there:
+            refused.append((ch, "it isn't in this revision any more"))
             continue
         if ch.kind in ADDS and ch.target.id in there:  # saved from another tab in the meantime
             state = {k: v for k, v in ch.after.items() if k not in {"copy_of", "shape"}}
             ch = ch.model_copy(update={"kind": ChangeKind(ch.kind.value.replace("add_", "edit_")), "after": state})
         todo.append(ch)
     todo, notes = _renumbered(new, todo)
-    refused: list[Remark] = []
-    made = without_noops(resolve(new, todo, refused))
+    unfit: list[Remark] = []
+    made = without_noops(resolve(new, todo, unfit))
     was = {(ch.target.kind, ch.target.id): ch.before for ch in resolve(old, changes, [])}
     for ch in made:
         base = was.get((ch.target.kind, ch.target.id))
@@ -68,8 +73,8 @@ def rebase(old: PCBDesign, new: PCBDesign, changes: list[Change]) -> Rebased:
         if both:
             what = _listed(list(dict.fromkeys(_CALLED.get(k, k.replace("_", " ")) for k in both)))
             verb = "removes it" if ch.kind in REMOVES else "replaces that"
-            notes.append((ch, f"{what} changed there too, and your edit {verb}"))
-    return Rebased(made, refused, notes)
+            notes.append((ch, f"{what} changed in this revision too, and your edit {verb}"))
+    return Rebased(made, refused + unfit, notes)
 
 
 def _renumbered(design: PCBDesign, changes: list[Change]) -> tuple[list[Change], list[Remark]]:

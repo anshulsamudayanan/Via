@@ -41,10 +41,12 @@ import type {
   Design,
   DesignDetail,
   DesignDraft,
+  DesignEdit,
   DesignListItem,
   DraftFill,
   DraftProposals,
   DraftUpdate,
+  EditsHere,
   FindingListPage,
   PartListPage,
   PartSort,
@@ -472,6 +474,9 @@ export function createViaClient(options: ClientOptions = {}) {
       update: (designId: string, body: DraftUpdate) => request<{ version: string }>(`/api/v1/designs/${enc(designId)}/draft`, { method: "PATCH", body, keepalive: true }),
       discard: (designId: string, revisionId: string) =>
         request<void>(`/api/v1/designs/${enc(designId)}/draft${q({ revision_id: revisionId })}`, { method: "DELETE" }),
+      /** What becomes of edits to another revision (`made_on`) on this one with its draft in this version. Changes nothing. */
+      bringOver: (designId: string, body: { revision_id: string; version: string | null; made_on: string; changes: DesignEdit[] }) =>
+        request<EditsHere>(`/api/v1/designs/${enc(designId)}/draft/bring-over`, { method: "POST", body }),
       /** Starts making the next revision; follow it with `changes.status`. */
       save: (designId: string, body: { revision_id: string; version: string | null }) =>
         request<ChangeSet>(`/api/v1/designs/${enc(designId)}/draft/save`, { method: "POST", body }),
