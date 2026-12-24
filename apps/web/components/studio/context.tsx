@@ -5,6 +5,7 @@ import { createContext, useContext, useMemo, useSyncExternalStore } from "react"
 
 import type { Assistant } from "@/lib/studio/assistant";
 import type { Checks } from "@/lib/studio/checks";
+import type { Comparison } from "@/lib/studio/comparison";
 import type { StudioController, StudioState } from "@/lib/studio/controller";
 import { type DraftSync, NOTHING_TO_STORE, type SyncState } from "@/lib/studio/draft-sync";
 import { formatLength } from "@/lib/studio/grid";
@@ -20,6 +21,7 @@ export interface StudioValue {
   checks: Checks;
   proposals: Proposals;
   assistant: Assistant;
+  comparison: Comparison;
   /** Why the board can't be edited here, or null when it can. */
   readOnly: string | null;
   /** The person's unsaved edits to other revisions of this design. */

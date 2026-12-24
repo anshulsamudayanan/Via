@@ -28,6 +28,9 @@ export interface ViewerColors {
   label: string;
   /** Studio: lines between places that still have to be connected. */
   missing: string;
+  /** Studio: what is different between two revisions, as it was in the older one and as it is in the newer one. */
+  older: string;
+  newer: string;
   /** Finding regions by severity. */
   severity: Record<"critical" | "high" | "medium" | "low" | "info", string>;
 }
@@ -36,13 +39,13 @@ export const VIEWER_COLORS: Record<Theme, ViewerColors> = {
   dark: {
     background: "#0a0c0f", board: "#10161c", via: "#c9ced6", hole: "#0a0c0f", selection: "#5b9cff", selectionFill: "rgba(91,156,255,0.12)",
     highlight: "#ffd84a", highlightFill: "rgba(255,216,74,0.16)",
-    grid: "rgba(255,255,255,0.05)", gridMajor: "rgba(255,255,255,0.1)", crosshair: "rgba(255,255,255,0.75)", label: "#ffffff", missing: "#a9d8e8",
+    grid: "rgba(255,255,255,0.05)", gridMajor: "rgba(255,255,255,0.1)", crosshair: "rgba(255,255,255,0.75)", label: "#ffffff", missing: "#a9d8e8", older: "#ff7ac6", newer: "#3ddc97",
     severity: { critical: "#ff4d5e", high: "#ff8a3d", medium: "#f2c94c", low: "#5bc0eb", info: "#9aa4b2" },
   },
   light: {
     background: "#f4f5f7", board: "#e9edf1", via: "#5c6470", hole: "#f4f5f7", selection: "#2563eb", selectionFill: "rgba(37,99,235,0.10)",
     highlight: "#b7791f", highlightFill: "rgba(183,121,31,0.14)",
-    grid: "rgba(0,0,0,0.06)", gridMajor: "rgba(0,0,0,0.13)", crosshair: "rgba(0,0,0,0.7)", label: "#111111", missing: "#33667a",
+    grid: "rgba(0,0,0,0.06)", gridMajor: "rgba(0,0,0,0.13)", crosshair: "rgba(0,0,0,0.7)", label: "#111111", missing: "#33667a", older: "#b5179e", newer: "#0f8a4f",
     severity: { critical: "#c81e3a", high: "#c2410c", medium: "#a16207", low: "#0369a1", info: "#4b5563" },
   },
 };

@@ -193,7 +193,7 @@ function differ(was: Described | null, now: Described | null): Fact[] {
 const MAX_NAMED = 4;
 
 function inShort(how: How, facts: readonly Fact[]): Shown {
-  if (how !== "changed") return (u) => facts.slice(0, 3).map((f) => (f.now ?? f.was)!(u)).join(", ");
+  if (how !== "changed") return (u) => facts.slice(0, 3).map((f) => (f.now ?? f.was)!(u)).filter((t) => t !== "None").join(", ");
   const [first] = facts;
   if (facts.length === 1) return (u) => `${first!.what}: ${said(first!, u).join(" → ")}`;
   const names = facts.map((f) => f.what);

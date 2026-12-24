@@ -136,6 +136,7 @@ export class Editor {
   /** Shows the board as it would be with these edits, until they are taken or left, and selects what they change. Tracks go along if "Connected tracks follow" is on. */
   propose(label: string, edits: readonly Edit[]): void {
     this.leave();
+    if (edits.length) this.c.beside?.leave();
     if (!this.enabled || !edits.length) return;
     this.c.finishDrawing();
     this.cancel();

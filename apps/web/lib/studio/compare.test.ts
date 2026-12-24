@@ -98,8 +98,8 @@ describe("comparing two boards", () => {
     expect(found.map(read)).toEqual([
       ["board Board", "changed", "Size, Area and Copper layers"],
       ["layer F.Cu", "changed", "Name: None → Top"],
-      ["layer In1.Cu", "added", "Signal, None"],
-      ["layer In2.Cu", "added", "Signal, None"],
+      ["layer In1.Cu", "added", "Signal"],
+      ["layer In2.Cu", "added", "Signal"],
       ["zone GND", "changed", "Outline, Clearance and Pads"],
       ["drawings Edge.Cuts", "changed", "3 lines changed"],
       ["drawings F.SilkS", "removed", "1 circle removed"],

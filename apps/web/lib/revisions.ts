@@ -1,5 +1,6 @@
 /** What is said about a revision of a design: the same on the design's page and in Studio. */
 
+import type { ViaClient } from "@via/api-client";
 import type { KiCadReading, LineageEntry, Revision } from "@via/types";
 
 const COUNTED: Record<KiCadReading["differences"][number]["what"], string> = {
@@ -20,4 +21,20 @@ export function madeFrom(revision: Pick<Revision, "id" | "parent_revision_id">, 
   const from = revisions.find((r) => r.id === revision.parent_revision_id);
   if (!from) return null;
   return { from: from.revision_number, title: made?.find((l) => l.revision_id === revision.id)?.title ?? "Changes" };
+}
+
+export const POLL_MS = 1000;
+
+/** Has VIA read a revision's file again. If that doesn't work, the board stays as the older version of VIA has read it. */
+export async function readAgain(client: Pick<ViaClient, "revisions">, id: string, signal: AbortSignal): Promise<void> {
+  try {
+    let { status } = await client.revisions.reimport(id);
+    while (status === "pending" || status === "processing") {
+      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+      signal.throwIfAborted();
+      ({ status } = await client.revisions.get(id, signal));
+    }
+  } catch (err) {
+    if (signal.aborted) throw err;
+  }
 }

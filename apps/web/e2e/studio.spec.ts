@@ -176,6 +176,22 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   await expect(page.getByText("Saved as r2")).toBeVisible({ timeout: 45_000 });
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
 
+  // The new version gets a name. Beside the one before, the board shows what is different.
+  await page.getByRole("button", { name: "Name this version" }).click();
+  await page.getByRole("article", { name: "Version r2" }).getByLabel("Name").fill("Second pull-up");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("button", { name: /^r2, Second pull-up/ })).toBeVisible();
+  await page.getByRole("list", { name: "Versions" }).getByRole("button", { name: /r1/ }).click();
+  await page.getByRole("button", { name: "Compare with r2" }).click();
+  const differences = page.getByRole("list", { name: "Differences" });
+  for (const what of [/Changed.*Part.*R1/, /Added.*Part.*R2/, /Changed.*Net.*VCC.*1 via/, /Added.*Zone.*GND/, /Added.*Text.*Rev B/]) await expect(differences.getByRole("button", { name: what })).toBeVisible();
+  await differences.getByRole("button", { name: /Changed.*Part.*R1/ }).click();
+  await expect(page.getByRole("article", { name: "Difference" }).getByRole("row", { name: /^Value/ }).getByRole("cell")).toHaveText(["10k", "4k7"]);
+  await page.keyboard.press("o");
+  await expect(page.getByRole("toolbar", { name: "Comparison" }).getByRole("radio", { name: "r1" })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("toolbar", { name: "Comparison" })).toBeHidden();
+
   // The new revision's file has them, and everything else as it was.
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "Download board file" }).click()]);
   const [before, after] = [REFERENCE_BOARD, await download.path()].map((f) => fs.readFileSync(f, "utf8")) as [string, string];

@@ -25,10 +25,10 @@ import { objectsAt, objectsIn } from "./hit-test";
 import { drawLabels } from "./labels";
 import { LiveBoard } from "./live-board";
 import type { Motion } from "./motion";
-import { drawCarried, drawGaps, drawHandles, drawMark, drawMissing, drawMoves, drawNet, drawPointer, drawRoute, drawSelection, drawShape } from "./overlay";
+import { drawCarried, drawDifferences, drawGaps, drawHandles, drawMark, drawMissing, drawMoves, drawNet, drawPointer, drawRoute, drawSelection, drawShape, type Side } from "./overlay";
 import type { Corners, ViaSize } from "./route";
 import { Routing } from "./routing";
-import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, type Pour, type Scene } from "./scene";
+import { KIND, KIND_NAMES, type KindName, netObjects, objectBounds, padsOf, type Pour, type Scene } from "./scene";
 import type { SpatialIndex } from "./spatial-index";
 
 export type Tool = "select" | "pan" | "route" | "via" | DrawTool;
@@ -89,6 +89,21 @@ export interface CursorInfo {
   hover: number | null;
 }
 
+/** Another board beside this one, to see what is different. */
+export interface Beside {
+  live: LiveBoard;
+  /** It is the older one of the two. */
+  older: boolean;
+  shown: "older" | "both" | "newer";
+  /** What is different, as objects of the older board and of the newer one. */
+  was: readonly number[];
+  now: readonly number[];
+  /** What somebody looks at of it. The others step back. */
+  open: Pick<Beside, "was" | "now"> | null;
+  show: (which: Beside["shown"]) => void;
+  leave: () => void;
+}
+
 /** Where someone was looking and what they had selected, to go on from there when the next revision opens. */
 export type View = Pick<StudioState, "tool" | "filter" | "visibleLayers" | "show" | "activeLayer"> & {
   viewport: Viewport | null;
@@ -147,6 +162,8 @@ export class StudioController {
   zoomPct = 100;
   /** A drag from where the pointer is now would move the selected parts. */
   overMovable = false;
+  /** What the board is compared with. */
+  beside: Beside | null = null;
 
   private readonly listeners = new Set<() => void>();
   private readonly viewListeners = new Set<() => void>();
@@ -177,6 +194,8 @@ export class StudioController {
   private selectionPads: readonly number[] = NOTHING;
   private netItems: readonly number[] = NOTHING;
   private netPours: readonly Pour[] = NO_POURS;
+  /** What is drawn of the differences from the board beside this one. */
+  private sides: (Side & { index: () => SpatialIndex; labelled: ReadonlySet<number> })[] = [];
   /** Whether the person may change this board. */
   private allowed = false;
 
@@ -357,21 +376,22 @@ export class StudioController {
     const vp = this.vp;
     const ctx = canvas?.getContext("2d");
     if (!canvas || !vp || !ctx) return;
-    const { state: s, dpr } = this;
-    drawBoard(ctx, this.live.model, {
+    const { state: s, dpr, live, other } = this;
+    const both = this.beside?.shown === "both"; // what is the same steps back
+    const { model, scene, index, outline } = other ?? live;
+    drawBoard(ctx, model, {
       ...this.layerOptions(vp),
       ...this.size,
       dpr,
       selected: null,
       underlay: s.gridVisible ? (c) => this.drawGrid(c, vp) : undefined,
-      dim: s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1,
-      dimActive: s.net !== null && !s.route, // what a track has to keep clear of stays in full view
+      dim: both || s.net !== null ? 0.3 : s.dimInactive && s.activeLayer ? 0.25 : 1,
+      dimActive: both || (s.net !== null && !s.route), // what a track has to keep clear of stays in full view
     });
-    drawNet(ctx, this.scene, this.netItems, this.netPours, vp, dpr, this.theme);
-    const { live } = this;
-    if (s.missing) drawMissing(ctx, this.editor.connectivity.missing.filter((m) => !live.isHidden(m.from.piece) && !live.isHidden(m.to.piece)), s.net, { viewport: vp, dpr, theme: this.theme });
-    if (s.visibleLayers.has(EDGE)) drawGaps(ctx, live.outline.gaps, { viewport: vp, dpr, theme: this.theme });
-    if (s.labels) drawLabels(ctx, { scene: this.scene, index: this.index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: this.inPlace });
+    if (!other) drawNet(ctx, scene, this.netItems, this.netPours, vp, dpr, this.theme);
+    if (s.missing && !this.beside) drawMissing(ctx, this.editor.connectivity.missing.filter((m) => !live.isHidden(m.from.piece) && !live.isHidden(m.to.piece)), s.net, { viewport: vp, dpr, theme: this.theme });
+    if (s.visibleLayers.has(EDGE)) drawGaps(ctx, outline.gaps, { viewport: vp, dpr, theme: this.theme });
+    if (s.labels) drawLabels(ctx, { scene, index, viewport: vp, ...this.size, dpr, theme: this.theme, visible: other ? this.seenOn(scene) : this.inPlace });
     if (this.heavy) {
       const snap = this.snapshot?.canvas ?? document.createElement("canvas");
       snap.width = canvas.width;
@@ -401,11 +421,13 @@ export class StudioController {
   private paintSelection(moving: boolean): void {
     const ctx = this.picked?.getContext("2d");
     if (!ctx || !this.vp) return;
-    const { selection } = this.state;
-    const items = this.editor.carrying || (moving && selection.length > HEAVY_SELECTION) ? NOTHING : selection;
+    const { selection, labels } = this.state;
+    const items = this.editor.carrying || this.other || (moving && selection.length > HEAVY_SELECTION) ? NOTHING : selection;
     const frame = { viewport: this.vp, dpr: this.dpr, theme: this.theme };
-    drawSelection(ctx, this.scene, items, this.selectionPads, frame);
-    if (this.state.mark) drawMark(ctx, this.state.mark, frame);
+    drawDifferences(ctx, this.sides, frame);
+    if (labels && this.beside?.shown === "both") for (const { scene, index, labelled } of this.sides) drawLabels(ctx, { ...frame, ...this.size, scene, index: index(), visible: (i) => labelled.has(i) });
+    drawSelection(ctx, this.scene, items, this.other ? NOTHING : this.selectionPads, frame, true);
+    if (this.state.mark && !this.other) drawMark(ctx, this.state.mark, frame);
     if (this.editor.preview) drawMoves(ctx, this.editor.preview.moves, frame);
     if (!this.draws) drawHandles(ctx, this.editor.handles, (1.5 * HANDLE_REACH_PX) / this.vp.scale, frame);
   }
@@ -535,18 +557,24 @@ export class StudioController {
   // ---------------------------------------------------------------- what can be seen and picked
 
   /** Drawn right now: its layer is on and its kind isn't hidden. */
-  drawn = (i: number): boolean => {
-    const key = SWITCH[this.scene.kind[i]!];
-    return this.layerSetVisible[this.scene.layers[i]!]! && (!key || this.state.show[key]);
-  };
+  drawn = (i: number): boolean => this.shows(this.scene, this.layerSetVisible, i);
+  private shows({ kind, layers }: Scene, on: readonly boolean[], i: number): boolean {
+    const key = SWITCH[kind[i]!];
+    return on[layers[i]!]! && (!key || this.state.show[key]);
+  }
+  /** The same for the objects of another board. */
+  private seenOn(scene: Scene): (i: number) => boolean {
+    const on = this.visibleSets(scene);
+    return (i) => this.shows(scene, on, i);
+  }
   /** Drawn, and not on its way to somewhere else. */
   private inPlace = (i: number): boolean => this.drawn(i) && !this.live.isHidden(i);
-  private pickable = (i: number): boolean => this.state.filter[KIND_NAMES[this.scene.kind[i]!]!] && this.drawn(i);
+  private pickable = (i: number): boolean => this.state.filter[KIND_NAMES[this.scene.kind[i]!]!] && this.drawn(i) && !this.other;
   private onActiveLayer = (i: number): boolean =>
     this.state.activeLayer !== null && this.scene.layerSets[this.scene.layers[i]!]!.includes(this.state.activeLayer);
 
-  private visibleSets(): boolean[] {
-    return this.scene.layerSets.map((names) => names.some((n) => this.state.visibleLayers.has(n)));
+  private visibleSets({ layerSets }: Scene = this.scene): boolean[] {
+    return layerSets.map((names) => names.some((n) => this.state.visibleLayers.has(n)));
   }
 
   /** Shows or hides layers and kinds. What can't be seen any more is neither selected nor highlighted. */
@@ -554,6 +582,7 @@ export class StudioController {
     this.state = { ...this.state, ...patch };
     this.layerSetVisible = this.visibleSets();
     this.showNet(this.state.net);
+    this.showSides();
     this.invalidate("base");
     this.select(this.state.selection.filter(this.drawn));
   }
@@ -616,10 +645,10 @@ export class StudioController {
     this.lock();
   }
 
-  /** A board can't be edited while a proposal for it is on the screen. */
+  /** A board can't be edited while a proposal for it or another board is on the screen. */
   private lock(): void {
     const { preview } = this.editor;
-    const editable = this.allowed && !preview;
+    const editable = this.allowed && !preview && !this.beside;
     this.set({ editable, preview: preview && (preview.shown ? "proposed" : "now"), tool: editable || this.state.tool === "pan" ? this.state.tool : "select" }, null);
   }
 
@@ -627,6 +656,72 @@ export class StudioController {
   previewed(): void {
     this.lock();
     this.refresh();
+  }
+
+  // ---------------------------------------------------------------- beside another board
+
+  /** Puts another board beside this one, shows it in another way, or takes it off the screen again. */
+  compare(beside: Beside | null): void {
+    if (beside && !this.beside) {
+      this.finishDrawing();
+      this.editor.leave();
+      this.editor.cancel();
+      this.setMark(null);
+      this.highlightNet(null);
+      this.select([]);
+      // Layers that only the other board has aren't in the list of layers to be switched on there.
+      const here = new Set(this.live.model.layers.map((l) => l.name));
+      const more = beside.live.model.layers.filter((l) => l.visibleByDefault && !here.has(l.name)).map((l) => l.name);
+      if (more.length) this.setVisibility({ visibleLayers: new Set([...this.state.visibleLayers, ...more]) });
+    }
+    this.beside = beside;
+    // Drawn as a difference instead. A zone is only an outline then, and keeps its copper.
+    const own = beside?.shown === "both" ? (beside.older ? beside.now : beside.was) : NOTHING;
+    this.live.hide(new Set(own.filter((i) => this.scene.kind[i] !== KIND.zone)));
+    this.showSides();
+    this.showNet(this.state.net);
+    this.lastPick = null;
+    if (this.cursor) this.cursor = { ...this.cursor, hover: null }; // it may not be on the screen any more
+    this.lock();
+    this.invalidate("base");
+  }
+
+  /** Goes to the difference that somebody looks at, and shows what can't be seen of it. */
+  showDifference(): void {
+    const { beside: b } = this;
+    if (!b?.open) return;
+    const { was, now } = b.open;
+    const sides = [[b.older ? b.live : this.live, was], [b.older ? this.live : b.live, now]] as const;
+    for (const [{ scene }, items] of sides) this.uncover(scene, items);
+    const [one, two] = sides.flatMap(([{ scene }, items]) => objectBounds(scene, items) ?? []);
+    if (one) this.bringIntoView(two ? boxOf([Math.min(one.minX, two.minX), Math.min(one.minY, two.minY)], [Math.max(one.maxX, two.maxX), Math.max(one.maxY, two.maxY)]) : one);
+  }
+
+  /** The other board, while it is the only one on the screen. */
+  private get other(): LiveBoard | null {
+    const { beside: b } = this;
+    return b && b.shown !== "both" && (b.shown === "older") === b.older ? b.live : null;
+  }
+
+  /** What is about to be shown is on this board. */
+  private lookHere(): void {
+    if (this.other) this.beside!.show("both");
+  }
+
+  /** What is drawn of the differences: all of them on both boards, or what somebody looks at on one of them. */
+  private showSides(): void {
+    const { beside: b } = this;
+    this.sides = !b ? [] : (["older", "newer"] as const).filter((which) => b.shown === "both" || b.shown === which).map((which) => {
+      const live = (which === "older") === b.older ? b.live : this.live;
+      const { scene } = live;
+      const seen = this.seenOn(scene);
+      const whole = (items: readonly number[]) => items.flatMap((i) => (scene.kind[i] === KIND.component ? [i, ...padsOf(scene, i)] : i)).filter(seen);
+      const [all, open] = which === "older" ? [b.was, b.open?.was] : [b.now, b.open?.now];
+      const looked = new Set(open);
+      const items = whole(open ?? (b.shown === "both" ? all : NOTHING));
+      const others = open && b.shown === "both" ? whole(all.filter((i) => !looked.has(i))) : NOTHING;
+      return { which, scene, items, others, index: () => live.index, labelled: new Set([...items, ...others]) };
+    });
   }
 
   /** How close the pointer has to be to something, in mm. */
@@ -830,31 +925,36 @@ export class StudioController {
   select(items: readonly number[]): void {
     const selection = items.length ? items : NOTHING;
     const parents = new Set(selection.filter((i) => this.scene.kind[i] === KIND.component));
-    const pads: number[] = [];
-    // A component's pads directly follow it in the scene.
-    for (const c of parents) for (let i = c + 1; i < this.scene.count && this.scene.parent[i] === c; i++) if (this.drawn(i)) pads.push(i);
+    const pads = [...parents].flatMap((i) => padsOf(this.scene, i)).filter(this.drawn);
     this.selectionPads = pads.length ? pads : NOTHING;
     this.set({ selection }, "selection");
   }
 
   /** Select from a list: shows what would be invisible, and moves the view to it unless `stay`. */
   reveal(items: readonly number[], stay = false): void {
-    const hidden = items.filter((i) => !this.drawn(i));
-    if (hidden.length) {
-      const visibleLayers = new Set(this.state.visibleLayers);
-      const show = { ...this.state.show };
-      for (const i of hidden) {
-        const key = SWITCH[this.scene.kind[i]!];
-        if (key) show[key] = true;
-        if (this.layerSetVisible[this.scene.layers[i]!]) continue;
-        const names = this.scene.layerSets[this.scene.layers[i]!]!;
-        const name = names.find((n) => n.endsWith(".Cu")) ?? names[0];
-        if (name) visibleLayers.add(name);
-      }
-      this.setVisibility({ visibleLayers, show });
-    }
+    this.lookHere();
+    this.uncover(this.scene, items);
     this.select(items);
     if (!stay) this.zoomTo(items);
+  }
+
+  /** Switches on the layers and kinds of objects that can't be seen. */
+  private uncover(scene: Scene, items: readonly number[]): void {
+    const seen = this.seenOn(scene);
+    const hidden = items.filter((i) => !seen(i));
+    if (!hidden.length) return;
+    const on = this.visibleSets(scene);
+    const visibleLayers = new Set(this.state.visibleLayers);
+    const show = { ...this.state.show };
+    for (const i of hidden) {
+      const key = SWITCH[scene.kind[i]!];
+      if (key) show[key] = true;
+      if (on[scene.layers[i]!]) continue;
+      const names = scene.layerSets[scene.layers[i]!]!;
+      const name = names.find((n) => n.endsWith(".Cu")) ?? names[0];
+      if (name) visibleLayers.add(name);
+    }
+    this.setVisibility({ visibleLayers, show });
   }
 
   /** Selects the two ends of a missing connection, and moves the view to it. */
@@ -897,6 +997,7 @@ export class StudioController {
   }
 
   highlightNet(net: number | null, zoom = false): void {
+    if (net !== null) this.lookHere();
     this.showNet(net);
     this.set({ net }, "base");
     if (zoom && net !== null) this.zoomTo(netObjects(this.scene, net));
@@ -924,9 +1025,10 @@ export class StudioController {
     return i !== undefined && more === undefined && this.scene.net[i]! >= 0 ? this.scene.net[i]! : null;
   }
 
-  /** Escape: puts back what is being carried or ends what is being drawn, then the gesture, a proposal, the tool that draws, the selection, the net highlight and the Pan tool. */
+  /** Escape: puts back what is being carried or ends what is being drawn, then the gesture, a proposal or another board, the tool that draws, the selection, the net highlight and the Pan tool. */
   escape(): void {
-    if (this.editor.preview && !this.gesture) this.editor.leave();
+    if (this.beside && !this.gesture) this.beside.leave();
+    else if (this.editor.preview && !this.gesture) this.editor.leave();
     else if (this.editor.carrying) {
       this.gesture = null;
       this.editor.cancel();

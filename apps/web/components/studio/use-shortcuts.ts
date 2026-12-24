@@ -20,7 +20,7 @@ function keyName(e: KeyboardEvent): string {
 }
 
 /** Keyboard shortcuts for the whole workspace, except while typing or inside a menu or dialog. */
-export function useShortcuts({ controller: c, sync, checks, showResults, showAside }: StudioValue, setHelp: (open: boolean) => void) {
+export function useShortcuts({ controller: c, sync, checks, comparison, showResults, showAside }: StudioValue, setHelp: (open: boolean) => void) {
   useEffect(() => {
     const { editor, routing, drawing } = c;
     /** Moves the end of what is drawn or what is selected by a grid step, or the view when there is neither. */
@@ -68,7 +68,7 @@ export function useShortcuts({ controller: c, sync, checks, showResults, showAsi
       "Shift+O": () => showResults("optimize"),
       "Shift+A": () => showAside("assistant"),
       "Shift+V": () => showResults("versions"),
-      o: () => editor.compare(c.state.preview === "now"),
+      o: () => (c.beside ? comparison.flip() : editor.compare(c.state.preview === "now")),
       m: () => editor.pickUp(),
       r: () => editor.rotate(90),
       "Shift+R": () => editor.rotate(-90),
@@ -125,5 +125,5 @@ export function useShortcuts({ controller: c, sync, checks, showResults, showAsi
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [c, sync, checks, showResults, showAside, setHelp]);
+  }, [c, sync, checks, comparison, showResults, showAside, setHelp]);
 }

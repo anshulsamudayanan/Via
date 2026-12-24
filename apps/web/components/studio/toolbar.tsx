@@ -23,7 +23,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ["Move what is selected", "Drag it, or M"], ["Put it down", "Click or Enter"], ["Put it back", "Esc or right click"], ["Off the grid", "Hold Ctrl"], ["Move by one grid step", "Arrow keys"],
     ["Move an end of a track, or a corner of a shape", "Drag its handle"], ["Add or remove a corner", "Right click there"], ["Rotate left / right", "R / Shift + R"], ["Flip to the other side", "Shift + F"],
     ["Duplicate", "Ctrl + D"], ["Delete", "Del"],
-    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Check the board", "Shift + C"], ["Propose improvements", "Shift + O"], ["A proposal on the board: as it is, as proposed", "O"], ["Ask the assistant", "Shift + A"], ["Save as the next revision", "Ctrl + S"], ["Versions of the board", "Shift + V"],
+    ["Undo", "Ctrl + Z"], ["Redo", "Ctrl + Shift + Z, Ctrl + Y"], ["Check the board", "Shift + C"], ["Propose improvements", "Shift + O"], ["A proposal or a comparison: show the other board", "O"], ["Ask the assistant", "Shift + A"], ["Save as the next revision", "Ctrl + S"], ["Versions of the board", "Shift + V"],
   ]],
   ["Route", [
     ["Route tool, from the copper under the pointer", "X"], ["Place a corner", "Click or Enter"], ["Finish", "Click twice, or on the net's copper"], ["Stop, and keep what was placed", "Esc or right click"],

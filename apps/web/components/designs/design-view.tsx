@@ -384,6 +384,7 @@ function Revisions({ design, viewing, canEdit, onChanged }: { design: DesignDeta
               {r.status === "ready" ? (
                 <>
                   {r.id === viewing ? <Badge tone="accent">Viewing</Badge> : <Link href={`${pathname}?revision=${r.id}`} className="text-xs text-accent hover:underline">View</Link>}
+                  {!current && design.current_revision?.status === "ready" ? <Link href={`${pathname}/studio?compare=${r.id}`} aria-label={`Compare revision ${r.revision_number} with the current one in Studio`} className="text-xs text-accent hover:underline">Compare</Link> : null}
                   {canEdit && !current ? <button type="button" disabled={busy} onClick={() => void restore(r.id)} aria-label={`Make revision ${r.revision_number} current`} className="text-xs text-accent hover:underline disabled:text-subtle">Make current</button> : null}
                   <span className="w-full text-xs text-muted">
                     <span className={says?.ok === false ? "text-warning" : undefined}>{says?.text ?? "KiCad hasn't opened this file."}</span>

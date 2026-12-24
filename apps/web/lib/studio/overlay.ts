@@ -206,6 +206,46 @@ export function drawMark(ctx: CanvasRenderingContext2D, mark: Region, frame: Fra
   drawRegion(ctx, mark, VIEWER_COLORS[frame.theme], begin(ctx, frame, true));
 }
 
+/** What is different on one of two boards. */
+export interface Side {
+  which: "older" | "newer";
+  scene: Scene;
+  items: readonly number[];
+  /** Different too, but not what somebody looks at. */
+  others: readonly number[];
+}
+
+/**
+ * What is different between two boards: solid as it is on the newer one, and pale with a broken line as it was on the
+ * older one, so the two aren't told apart by colour alone.
+ */
+export function drawDifferences(ctx: CanvasRenderingContext2D, sides: readonly Side[], frame: Frame): void {
+  const px = begin(ctx, frame);
+  ctx.lineCap = ctx.lineJoin = "round";
+  const draw = ({ which, scene }: Side, items: readonly number[], strength: number) => {
+    if (!items.length) return;
+    const { fills, strokes, boxes } = pathsOf(scene, items);
+    const old = which === "older";
+    ctx.strokeStyle = ctx.fillStyle = VIEWER_COLORS[frame.theme][which];
+    ctx.globalAlpha = (old ? 0.3 : 0.75) * strength;
+    for (const [width, path] of strokes) {
+      ctx.lineWidth = Math.max(width, 1.5 * px);
+      ctx.stroke(path);
+    }
+    ctx.fill(fills, "nonzero");
+    ctx.globalAlpha = strength;
+    ctx.lineWidth = 1.5 * px;
+    if (old) ctx.setLineDash([5 * px, 4 * px]);
+    for (const path of old ? [fills, boxes, ...strokes.values()] : [fills, boxes]) ctx.stroke(path);
+    ctx.setLineDash([]);
+  };
+  // The older ones over the newer ones: their lines leave those to be seen.
+  const order = [...sides].sort((a, b) => a.which.localeCompare(b.which));
+  for (const side of order) draw(side, side.others, 0.25);
+  for (const side of order) draw(side, side.items, 1);
+  ctx.globalAlpha = 1;
+}
+
 const MOVE_PX = 3;
 
 /** Where the parts of a proposal come from and where they go: a broken line from the one place to the other, with a dot at its end. Drawn over the selection. */
@@ -249,9 +289,9 @@ export function drawHandles(ctx: CanvasRenderingContext2D, handles: readonly Han
 /** Pads narrower than this on screen would vanish under an outline. */
 const MIN_OUTLINED_PX = 6;
 
-/** `pads`: the selected components' pads, outlined (or tinted when tiny) so the part reads as selected. */
-export function drawSelection(ctx: CanvasRenderingContext2D, s: Scene, items: readonly number[], pads: readonly number[], frame: Frame): void {
-  const px = begin(ctx, frame);
+/** `pads`: the selected components' pads, outlined (or tinted when tiny) so the part reads as selected. `keep`: draws over what is on the canvas already. */
+export function drawSelection(ctx: CanvasRenderingContext2D, s: Scene, items: readonly number[], pads: readonly number[], frame: Frame, keep = false): void {
+  const px = begin(ctx, frame, keep);
   if (!items.length) return;
   const colors = VIEWER_COLORS[frame.theme];
   // Translucent, so the copper and its labels stay readable underneath.

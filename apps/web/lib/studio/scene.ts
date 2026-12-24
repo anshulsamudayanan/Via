@@ -376,6 +376,13 @@ export function groupByNet(net: Int32Array, netCount: number): Pick<Scene, "netS
 /** False for an object that has been removed: it keeps its index, and is nowhere. */
 export const exists = (s: Scene, i: number): boolean => s.bounds[4 * i]! <= s.bounds[4 * i + 2]!;
 
+/** A component's pads directly follow it. */
+export function padsOf({ count, parent }: Scene, component: number): number[] {
+  const out: number[] = [];
+  for (let i = component + 1; i < count && parent[i] === component; i++) out.push(i);
+  return out;
+}
+
 export const netObjects = (s: Scene, net: number): number[] => Array.from(s.netItems.subarray(s.netStart[net], s.netStart[net + 1]));
 
 export function objectBounds(s: Scene, items: Iterable<number>): Bounds | null {

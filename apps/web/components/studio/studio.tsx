@@ -1,6 +1,6 @@
 "use client";
 
-import { ApiError, type ViaClient } from "@via/api-client";
+import { ApiError } from "@via/api-client";
 import type { ChangeSet, DesignDetail, DesignDraft, Project, Revision } from "@via/types";
 import { Button, cn, EmptyState, ErrorState, Spinner, useToast } from "@via/ui";
 import { FolderX } from "lucide-react";
@@ -13,16 +13,18 @@ import { errorMessage } from "@/lib/errors";
 import { loadStudioBoard, type StudioBoard } from "@/lib/pcb/board-loader";
 import { Assistant } from "@/lib/studio/assistant";
 import { Checks } from "@/lib/studio/checks";
+import { Comparison } from "@/lib/studio/comparison";
 import { StudioController, type View } from "@/lib/studio/controller";
 import { DraftSync } from "@/lib/studio/draft-sync";
 import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, type PanelPrefs, savePanels, savePrefs } from "@/lib/studio/preferences";
 import { Proposals } from "@/lib/studio/proposals";
-import { kicadSays } from "@/lib/revisions";
+import { kicadSays, POLL_MS, readAgain } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 import { BottomPanel } from "./bottom-panel";
 import { BrowserPanel } from "./browser-panel";
 import { StudioCanvas } from "./canvas";
+import { ComparisonBar } from "./comparison-bar";
 import { StudioContext, type StudioValue } from "./context";
 import { DrawOptions } from "./draw-options";
 import { Notices } from "./notices";
@@ -100,22 +102,7 @@ export function Studio() {
   return <BoardGate key={shown.id} project={project.data} design={shown} revision={revision} back={back} openCurrent={openCurrent} onRevision={onRevision} />;
 }
 
-const POLL_MS = 1000;
 const RESULTS_PX = 240;
-
-/** Has VIA read a revision's file again. If that doesn't work, the board opens as the older version of VIA has read it. */
-async function readAgain(client: ViaClient, id: string, signal: AbortSignal): Promise<void> {
-  try {
-    let { status } = await client.revisions.reimport(id);
-    while (status === "pending" || status === "processing") {
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      signal.throwIfAborted();
-      ({ status } = await client.revisions.get(id, signal));
-    }
-  } catch (err) {
-    if (signal.aborted) throw err;
-  }
-}
 
 const Centred = ({ children }: { children: ReactNode }) => <main id="main" className="flex h-dvh items-center justify-center bg-background p-6">{children}</main>;
 
@@ -220,18 +207,22 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   const client = useApi();
   const { push, dismiss } = useToast();
   /** The fingerprint of a finding somebody comes for, from the design's page. */
-  const finding = useSearchParams().get("finding");
-  const [{ controller, sync, checks, proposals, assistant }] = useState(() => {
+  const params = useSearchParams();
+  const finding = params.get("finding");
+  /** The revision to compare the board with, for somebody who has just opened Studio. */
+  const other = from ? undefined : design.revisions.find((r) => r.id === params.get("compare") && r.status === "ready");
+  const [{ controller, sync, checks, proposals, assistant, comparison }] = useState(() => {
     const controller = new StudioController(board, loadPrefs(), savePrefs, from);
     const sync = draft && new DraftSync(client, design.id, revision.id, controller, draft, onSaved);
     const about = [client, design.id, revision.id, controller, sync] as const;
     const checks = new Checks(...about, finding);
     const proposals = new Proposals(...about);
-    return { controller, sync, checks, proposals, assistant: new Assistant(...about, checks, proposals) };
+    const comparison = new Comparison(client, design.id, revision, controller, sync !== null, other);
+    return { controller, sync, checks, proposals, assistant: new Assistant(...about, checks, proposals), comparison };
   });
   const [panels, setPanels] = useState<PanelPrefs>(() => {
     const last = loadPanels(window.matchMedia("(max-width: 1023px)").matches);
-    return finding ? { ...last, ...results("checks", last) } : last;
+    return finding ? { ...last, ...results("checks", last) } : other ? { ...last, ...results("versions", last) } : last;
   });
   const [help, setHelp] = useState(false);
   const leaving = next.id !== revision.id;
@@ -245,7 +236,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   }, [setPanels]);
   const showResults = useCallback((tab: PanelPrefs["results"]) => update((was) => results(tab, was)), [update]);
   const showAside = useCallback((aside: PanelPrefs["aside"]) => update({ right: true, aside }), [update]);
-  const value = { controller, sync, checks, proposals, assistant, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, onRevision, showResults, showAside };
+  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, others: draft?.others ?? [], project, design, revision, openCurrent, onRevision, showResults, showAside };
 
   useEffect(() => onShow({ controller, showResults }), [onShow, controller, showResults]);
   const notice = useRef<number | null>(null);
@@ -256,6 +247,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
   useEffect(() => controller.setEditable(readOnly === null && !leaving && !sync?.state.saving), [controller, sync, readOnly, leaving]);
   useEffect(() => sync?.start(), [sync]);
   useEffect(() => checks.start(), [checks]);
+  useEffect(() => comparison.start(), [comparison]);
   useShortcuts(value, setHelp);
   useEffect(() => {
     const before = document.title;
@@ -278,6 +270,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
         <RouteOptions />
         <DrawOptions />
         <PreviewBar />
+        <ComparisonBar />
         <Notices />
         <div className="relative flex min-h-0 flex-1">
           {panels.left ? (

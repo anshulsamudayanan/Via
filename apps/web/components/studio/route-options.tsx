@@ -46,7 +46,7 @@ export function LayerChoice({ value, layers }: { value: string; layers: readonly
 }
 
 /** One of a few. `options`: value, label and what it means. */
-export function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: readonly (readonly [T, string, string])[]; value: T; onChange: (value: T) => void }) {
+export function Choice<T extends string | number>({ label, options, value, onChange }: { label: string; options: readonly (readonly [T, ReactNode, string])[]; value: T; onChange: (value: T) => void }) {
   return (
     <div role="radiogroup" aria-label={label} className="flex shrink-0 rounded-[4px] border border-border">
       {options.map(([id, name, title]) => (

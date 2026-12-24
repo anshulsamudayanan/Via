@@ -4,7 +4,7 @@
 
 import type { LineageEntry, Revision } from "@via/types";
 import { cn, useToast } from "@via/ui";
-import { AlertTriangle, Download, Eye, History } from "lucide-react";
+import { AlertTriangle, Diff, Download, Eye, History } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 
@@ -14,7 +14,8 @@ import { formatDateTime } from "@/lib/format";
 import { kicadSays, madeFrom } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
-import { useStudio } from "./context";
+import { useStore, useStudio } from "./context";
+import { DifferencesPanel } from "./differences-panel";
 import { TextField } from "./fields";
 import { plural, Prop, Row, Split, VirtualList } from "./parts";
 import { Act, actStyle } from "./route-options";
@@ -22,12 +23,14 @@ import { Act, actStyle } from "./route-options";
 const MAX_NAME = 120;
 
 export function VersionsPanel() {
-  const { design, revision } = useStudio();
+  const { design, revision, comparison } = useStudio();
+  const compared = useStore(comparison).with !== null;
   const client = useApi();
   const { revisions } = design;
   const { data: made } = useAsync((s) => client.changes.lineage(design.id, s), [client, design.id, revisions.length]);
   const [id, setId] = useState(revision.id);
   const picked = revisions.find((r) => r.id === id) ?? revision;
+  if (compared) return <DifferencesPanel />;
   return (
     <Split
       list={
@@ -63,7 +66,7 @@ function VersionRow({ r, made, selected, onClick }: Props & { selected: boolean;
 }
 
 function Version({ r, made }: Props) {
-  const { design, project, revision, controller, sync, onRevision, openCurrent } = useStudio();
+  const { design, project, revision, controller, sync, comparison, onRevision, openCurrent } = useStudio();
   const client = useApi();
   const { push } = useToast();
   const [asking, setAsking] = useState(false);
@@ -76,6 +79,7 @@ function Version({ r, made }: Props) {
   const from = madeFrom(r, design.revisions, made);
   const findings = made?.find((l) => l.revision_id === r.id)?.finding_count;
   const edits = controller.editor.history.cursor;
+  const here = r.id === revision.id;
   const counts = r.object_counts;
 
   const act = async (work: () => Promise<void>) => {
@@ -100,9 +104,10 @@ function Version({ r, made }: Props) {
   return (
     <article aria-label={`Version r${r.revision_number}`} className="py-1.5">
       <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1">
-        {r.id === revision.id || !ready ? null : (
+        {here || !ready ? null : (
           <Link href={`/projects/${project.id}/designs/${design.id}/studio${current ? "" : `?revision=${r.id}`}`} className={actStyle()}><Eye aria-hidden="true" />Open</Link>
         )}
+        {ready && (!here || edits) ? <Act label={here ? "Compare with your edits" : `Compare with r${revision.revision_number}`} icon={<Diff />} onClick={() => void comparison.open(r)} /> : null}
         {editable && ready && !current ? <Act label="Make current" icon={<History />} pressed={asking} disabled={busy} onClick={() => setAsking(!asking)} /> : null}
         {r.source_file ? <a href={client.files.downloadUrl(r.source_file.id)} download className={actStyle()}><Download aria-hidden="true" />Download</a> : null}
       </div>

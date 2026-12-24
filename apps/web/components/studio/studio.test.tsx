@@ -795,6 +795,76 @@ describe("editing in Studio", () => {
     expect([version().queryByRole("link", { name: "Open" }), version().queryByRole("button", { name: "Make current" })]).toEqual([null, null]);
   });
 
+  it("compares the board with another version, and with itself before the edits", async () => {
+    const [r1, r2] = [revision(), revision({ id: "r2", revision_number: 2, parent_revision_id: "r1" })];
+    const older = structuredClone(normalized);
+    older.components[1]!.value = "1uF"; // C1 is 100nF now
+    older.tracks.pop(); // the one of GND
+    await open(editing({
+      designs: { get: vi.fn().mockResolvedValue(design({ current_revision: r2, latest_revision: r2, revisions: [r2, r1] })), list: vi.fn().mockResolvedValue([]) },
+      pcb: { normalized: vi.fn(async (_: string, id: string) => (id === "r1" ? older : normalized)) },
+    }));
+    press("V", { shiftKey: true });
+    expect(screen.queryByRole("button", { name: /^Compare/ })).toBeNull(); // r2 is on the screen, as it was saved
+    await userEvent.click(row("Versions", /^r1/));
+    await userEvent.click(button("Compare with r2"));
+    await screen.findByRole("list", { name: "Differences" });
+    expect(names("Differences")).toEqual(["ChangedPartC1Value: 1uF → 100nF", "AddedNetGND1 track added"]);
+    const bar = () => within(screen.getByRole("toolbar", { name: "Comparison" }));
+    const shown = () => bar().getAllByRole("radio").map((r) => [r.textContent, r.getAttribute("aria-checked")]);
+    expect(shown()).toEqual([["r1", "false"], ["Both", "true"], ["r2", "false"]]);
+    expect(bar().getByRole("status").textContent).toBe("1 added, 1 changed");
+    expect(screen.getByText(/^Design rules, net classes and the copper/)).toBeTruthy();
+
+    await userEvent.click(row("Differences", /C1/));
+    const table = () => screen.getByRole("article", { name: "Difference" }).querySelector("table")!;
+    const cells = () => [...table().rows].map((r) => [...r.cells].map((c) => c.textContent));
+    expect(cells()).toEqual([["What", "r1", "r2"], ["Value", "1uF", "100nF"]]);
+    await userEvent.click(row("Differences", /GND/));
+    expect(cells()).toEqual([["What", "r2"], ["Tracks", "1"], ["Length", "15.000 mm"], ["Widths", "0.5 mm"], ["Layers", "B.Cu"]]);
+    press("o");
+    expect(shown()[0]).toEqual(["r1", "true"]);
+    press("o");
+    expect(shown()[2]).toEqual(["r2", "true"]);
+    await userEvent.click(bar().getByRole("radio", { name: "Both" }));
+    // The board can't be edited meanwhile. Picking a part closes nothing, Escape goes back to the versions.
+    expect(button("Route").getAttribute("aria-disabled")).toBe("true");
+    press("Escape");
+    expect(screen.queryByRole("toolbar", { name: "Comparison" })).toBeNull();
+    expect(within(screen.getByRole("article", { name: "Version r1" })).getByRole("button", { name: "Compare with r2" })).toBeTruthy();
+
+    await userEvent.click(row("Components", /R1/));
+    await change("X", "111");
+    await userEvent.click(row("Versions", /^r2/));
+    await userEvent.click(button("Compare with your edits"));
+    await screen.findByRole("list", { name: "Differences" });
+    expect(names("Differences")).toEqual(["ChangedPartR1Position: 110, 110 mm → 111, 110 mm", "ChangedNetSIG1 track changed", "ChangedNetVCC1 track changed"]); // its tracks went along
+    expect(shown().map(([name]) => name)).toEqual(["r2", "Both", "r2 with your edits"]);
+    await settled();
+    press("s", { ctrlKey: true }); // the edits that were looked at
+    await waitFor(() => expect(server.saved).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("toolbar", { name: "Comparison" })).toBeNull();
+  }, 15_000);
+
+  it("opens with a comparison for somebody who asked for one, and says when it can't", async () => {
+    navigation.search = new URLSearchParams("compare=r1");
+    const [r1, r2] = [revision(), revision({ id: "r2", revision_number: 2, parent_revision_id: "r1" })];
+    const get = vi.fn((_: string, id: string) => (id === "r1" ? Promise.reject(new ApiError(503, "unavailable", "VIA can't be reached.")) : Promise.resolve(normalized)));
+    await open(client({
+      projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) }, // who can't edit it can look at it
+      designs: { get: vi.fn().mockResolvedValue(design({ current_revision: r2, latest_revision: r2, revisions: [r2, r1] })), list: vi.fn().mockResolvedValue([]) },
+      pcb: { normalized: get },
+    }));
+    const again = await screen.findByRole("button", { name: "Try again" });
+    expect(screen.getAllByText("VIA can't be reached.")).toHaveLength(2); // over the board and in the list
+    get.mockResolvedValue(normalized);
+    await userEvent.click(again);
+    expect(await screen.findByText("VIA reads both boards the same.")).toBeTruthy();
+    expect(screen.getByRole("toolbar", { name: "Comparison" }).textContent).toContain("No difference");
+    await userEvent.click(within(screen.getByRole("tabpanel", { name: /^Versions/ })).getByRole("button", { name: "Versions" }));
+    expect(names("Versions")).toHaveLength(2);
+  });
+
   it("goes back to an earlier version, once the edits to this one are stored", async () => {
     const [r1, r2] = [revision(), revision({ id: "r2", revision_number: 2, parent_revision_id: "r1" })];
     const at = (current: typeof r1) => design({ current_revision: current, latest_revision: r2, revisions: [r2, r1] });
