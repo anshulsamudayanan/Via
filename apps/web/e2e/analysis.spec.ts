@@ -45,4 +45,12 @@ test("analysis runs VIA's checks and KiCad's real DRC on an uploaded board", asy
 
   const via = (await (await page.request.get(`/api/v1/analysis-runs/${runId}/findings?source=via_deterministic&limit=50`)).json()) as Page;
   expect(via.items.map((f) => f.rule)).toContain("copper_spacing_too_small"); // the same short, seen by VIA's geometry
+
+  // From a finding on the design's page to its place on the board in Studio.
+  await page.goto(`${currentPath(page)}?tab=analysis`);
+  await page.getByRole("button", { name: /Copper spacing/ }).first().click();
+  const details = page.getByLabel("Finding details");
+  const title = await details.getByRole("heading").first().innerText();
+  await details.getByRole("link", { name: "Show in Studio" }).click();
+  await expect(page.getByRole("article", { name: "Finding" }).getByRole("heading", { level: 3 })).toHaveText(title);
 });

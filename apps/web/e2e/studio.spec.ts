@@ -143,6 +143,32 @@ test("studio opens a parsed board, selects and edits objects, and saves the next
   await expect(field("Text")).toHaveValue("Rev B");
   await expect(status).toContainText(/Zones out of date/);
 
+  // The board is checked with these edits, before they are saved. A finding leads to its place.
+  await expect(status).toContainText("Edits kept on VIA");
+  await page.keyboard.press("Shift+C");
+  const checks = page.getByRole("tabpanel", { name: /^Checks/ });
+  await expect(checks.getByText("r1 with 7 unsaved edits.")).toBeVisible({ timeout: 60_000 });
+  const findings = checks.getByRole("list", { name: "Findings" });
+  await findings.getByRole("button", { name: /Copper spacing|Clearance|short/i }).first().click();
+  if (!(await checks.getByRole("article", { name: "Finding" }).isVisible())) await findings.locator("li:has([aria-expanded=true]) + li").getByRole("button").click();
+  await expect(checks.getByRole("article", { name: "Finding" })).toContainText("What it is about");
+
+  // VIA proposes where parts could go. It is on the board for a look, an edit once it is taken, and gone with one undo.
+  await page.keyboard.press("Shift+O");
+  const optimize = page.getByRole("tabpanel", { name: /^Optimize/ });
+  for (const goal of ["Board area", "Manufacturability"]) await optimize.getByRole("checkbox", { name: goal }).uncheck();
+  await optimize.getByRole("checkbox", { name: "Placement" }).check();
+  await optimize.getByRole("button", { name: "Propose improvements" }).click();
+  await optimize.getByRole("button", { name: /Move parts closer/ }).click({ timeout: 60_000 });
+  const preview = page.getByRole("toolbar", { name: "Proposal on the board" });
+  await expect(page.getByRole("button", { name: "Save 7 unsaved edits" })).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.press("o");
+  await expect(preview.getByRole("radio", { name: "Now" })).toBeChecked();
+  await page.keyboard.press("o");
+  await preview.getByRole("button", { name: /^Take/ }).click();
+  await expect(page.getByRole("button", { name: "Save 8 unsaved edits" })).toBeVisible();
+  await page.keyboard.press("Control+z");
+
   // The edits are on the server before they are saved.
   await expect(status).toContainText("Edits kept on VIA");
   await page.reload();

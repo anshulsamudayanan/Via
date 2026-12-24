@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,7 +88,9 @@ def test_service_errors_skip_the_check_with_the_reason(client, fake_eda, monkeyp
 def test_a_busy_kicad_is_asked_again(client, fake_eda, monkeypatch):
     received, behaviour = fake_eda
     behaviour["mode"] = "busy"
-    monkeypatch.setattr(eda.time, "sleep", lambda _: behaviour.update(mode="ok"))
+    # Only this client's clock: others sleep as well, while they wait for the sandbox.
+    clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda _: behaviour.update(mode="ok"))
+    monkeypatch.setattr(eda, "time", clock)
     run = analyse(client, "ref.kicad_pcb", REF)
     assert len(received) == 2
     assert next(c for c in run["checks"] if c["check_id"] == "kicad_drc")["status"] == "ok"

@@ -56,6 +56,18 @@ What this proves and doesn't:
 - It catches invented parts, nets, findings and measurements.
 - It does **not** prove the reasoning is right, which is why outputs stay unverified suggestions with "required validation".
 
+## In Studio
+`POST /designs/{id}/draft/explain` asks about the board as it is with a person's unsaved edits (`apps/api/src/via_api/ai/board.py`).
+The same consent, limits, grounding check and audit apply. What differs is where the facts come from:
+- **The board:** VIA applies the edits and measures again: positions, pins and neighbours of the part in question; tracks, lengths, widths
+  and missing connections of the net in question; the counts of the board. The model is told that the edits aren't saved.
+- **Findings:** those of the check that the person has on the screen, and whether the board was edited after it. If it hasn't been
+  checked, the model is told that, not that nothing was found.
+- **A proposal:** its changes, the measures before and after, and what its validation says.
+- **Optimizations VIA can compute** (`optimizations`): placement, manufacturability, area, layers. The answer may name them, limited to
+  some parts if it likes; the grounding check rejects any other name, and any part that isn't on the board. Studio offers to have
+  VIA's optimizer work it out. The model can't propose coordinates, and has no way to change anything.
+
 ## Audit (`ai_outputs`)
 Each request, accepted or rejected, records:
 - the question, focus and analysis run;
@@ -80,7 +92,7 @@ Each request, accepted or rejected, records:
 - An operator with a configured provider and consent can run it on real projects. It measures grounding, not engineering quality, which needs human review.
 
 ## VIA Learn knowledge in the context
-Prompt version `2026-11-28.1`. For a design review or explanation, `DatabaseContextProvider` retrieves up to
+For a design review or explanation, `DatabaseContextProvider` retrieves up to
 3 approved VIA Learn entries (keyword search, 600 characters each, only entries whose contributor allowed AI
 use) and puts them in `ProjectContext.knowledge`. The prompt says unverified entries are unconfirmed
 suggestions and that cited entries must be listed with kind `knowledge`. The grounding check accepts a

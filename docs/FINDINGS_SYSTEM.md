@@ -19,7 +19,7 @@ plus `finding_evidence`; API shape `FindingOut` / `FindingDetail`.
 | `severity` | `critical`, `high`, `medium`, `low`, `info` |
 | `title`, `description` | What was found, specific to this design |
 | `explanation` | Why it matters (engineering background) |
-| `objects` | `[{kind, id, label}]`: components, pads, tracks, vias, zones, nets, the outline or layers, by their **stable ids** in the normalized design (schema 1.1). The viewer uses them to navigate (Milestone 7) |
+| `objects` | `[{kind, id, label}]`: components, pads, tracks, vias, zones, drawings (`graphic`), texts (`text`), nets, the outline or layers, by their **stable ids** in the normalized design. The board view and Studio use them to show what a finding is about |
 | `components`, `nets` | Reference designators and net names involved (filterable, searchable) |
 | `region` | `{bbox, points, layers}` in board millimetres, when the finding has a location; `points` are exact markers (e.g. unjoined outline endpoints) |
 | `source` | Where it came from (below). Shown with every finding |
@@ -84,6 +84,13 @@ object UUIDs across edits, so the same track or pad keeps its id from one revisi
 Two uses:
 - **Compare** (`GET /designs/{id}/analysis-compare?base_run_id=&target_run_id=`): `new` (only in the target), `resolved` (only in the base), `persisting` (both; shown as in the target). Both runs must be finished runs of the same design.
 - **Review carry-over:** when a new run reports an issue whose latest human decision (any earlier run of the same design) was `reviewed` or `dismissed`, the new finding starts in that state, with `inherited: true` and a `carried_over` history event naming the revision. Reopening is always possible, and a reopened decision isn't carried over.
+
+## Checking a board that isn't saved
+
+Studio analyses a draft with the same engine and the revision's configuration (`POST /designs/{id}/draft/check`). The result isn't
+a run: nothing is stored, only its author gets it, and it is gone after an hour. Fingerprints connect it with the stored findings, so
+it says what is `new`, what is `resolved`, and what people decided about the same issue. Only checks that ran both times are compared: a
+finding of KiCad's DRC isn't new because KiCad wasn't there before.
 
 ## API
 

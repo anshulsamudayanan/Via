@@ -212,7 +212,7 @@ See docs/CHANGE_MANAGEMENT.md.
 | POST | `/change-sets/{change_set_id}/rollback` | editor | Base becomes current again; `409 not_applied / not_current` |
 | GET | `/change-sets/{change_set_id}/download` | viewer | The patched file; `409 not_exported` |
 
-### Studio drafts (Stage 5, Milestone 5.2)
+### Studio drafts (Stage 5)
 Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else can read it. See
 [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#studio-drafts). `kind` is `add_`, `edit_` or `remove_` followed by `component`,
 `track`, `via` (since 5.3), `zone`, `graphic` or `text` (since 5.4), or `edit_layer`, `set_copper_layer_count` or
@@ -226,6 +226,11 @@ Unsaved Studio edits to one revision. A draft belongs to the caller; nobody else
 | POST | `/designs/{design_id}/draft/save` | editor | `{revision_id, version}` → 202 with the change set (without its changes). `409 draft_conflict / base_not_current / save_in_progress / apply_in_progress`, `422 invalid_change / empty_change_set`; rate limited with analyses |
 | POST | `/designs/{design_id}/draft/fill` | editor | `{revision_id, version}` → 202. Has KiCad fill the zones of the board as the draft has it; nothing is saved. Errors as for saving, `503 kicad_unavailable`; 120/h per user |
 | GET | `/designs/{design_id}/draft/fill?revision_id=&version=` | viewer (your own) | `{status: "running"}`, `{status: "failed", message}`, or `{status: "done", kicad_version, rules, ids[], copper[][]}`: for each zone id its filled pieces as in the normalized design. `rules` says where the clearances came from: `project`, `board` (KiCad 5) or `defaults`. Kept for ten minutes |
+| POST | `/designs/{design_id}/draft/check` | editor | `{revision_id, version}` → 202. Analyses the board as the draft has it, the way the revision was last analysed, with KiCad's DRC on the file that saving would give. Errors as for saving; 120/h per user, together with `optimize` |
+| GET | `/designs/{design_id}/draft/check?revision_id=&version=` | viewer (your own) | `{status: "none" \| "running"}`, `{status: "failed", message}`, or `{status: "done", findings[], checks[], resolved[], compared_with, zones}`. A finding is as in a run, with `stored_id` (the same one in the revision's analysis), `new` (null when that analysis can't tell) and the decision people made about it. Kept for an hour. Without `version`: the revision's own newest analysis, with its `run_id` |
+| POST | `/designs/{design_id}/draft/optimize` | editor | `{revision_id, version, objectives[], constraints?, options?, weights?}` → 202 `{request}`. Proposes improvements to the board as the draft has it |
+| GET | `/designs/{design_id}/draft/optimize?revision_id=&version=&request=` | viewer (your own) | As above, or `{status: "done", candidates[], baseline, pareto[], notes[], analysis}`. Every change of a candidate has the `edits` that make it, as `PATCH /draft` takes them, or the reason why it is `blocked`. Kept for an hour |
+| POST | `/designs/{design_id}/draft/explain` | editor | `{revision_id, version, question, focus?: {kind: component\|net\|finding\|proposal, id}, checked_version?, proposals?, proposals_version?}` → an AI output, stored like any other. `checked_version` says whose findings the person sees: a version of the draft, or `revision`. Errors as for `POST /designs/{id}/ai/explain`, and `404` when the finding or proposal isn't kept any more; counts as an AI request (30/h) |
 
 ### Test coverage
 Every route is exercised by `tests/integration/test_security_regression.py` (authentication,

@@ -264,7 +264,11 @@ Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITE
   settings of zones; the number, names and types of copper layers; zones filled by KiCad 9 itself, for a draft and when
   saving. Model schema 1.3, three endpoints (fill a draft, ask for the result, read an old revision again), no migration.
   KiCad 5 to 9 open what VIA writes and read the same zones, drawings, texts and layers.
-- **5.5 Intelligence**, **5.6 Professionalization**: planned.
+- **5.5 Intelligence ✅** checks of the board with its unsaved edits, KiCad 9's DRC included, with findings that lead to their
+  place, also from the design's page; VIA's proposals shown on the board, compared, and taken change by change as one step
+  that can be undone; an assistant that explains parts, nets, findings and proposals and changes nothing; VIA Learn for what is
+  selected. Five endpoints on the draft, no migration. The assistant hasn't been tried with a real model yet (no key here).
+- **5.6 Professionalization**: planned.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 

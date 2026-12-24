@@ -38,8 +38,9 @@ model, then exploring them in a secure, project-based workspace.
   their values, fields and nets. Draw tracks, place vias and reshape both, with missing connections, short circuits
   and clearances shown live by KiCad's rules. Draw and reshape the board outline, copper zones, keep-out areas, shapes
   and texts, change the copper layers, and have KiCad fill the zones. Everything can be undone, and an unsaved draft
-  survives a closed tab. Saving edits your original KiCad file and makes the next revision. Checks and proposals inside
-  Studio are next; see [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md).
+  survives a closed tab. Saving edits your original KiCad file and makes the next revision. Check the board before you save
+  it, with KiCad's own design rule check, look at VIA's proposals on the board and take what you like of them, and ask the
+  assistant about whatever is selected. See [docs/STUDIO_ARCHITECTURE.md](docs/STUDIO_ARCHITECTURE.md).
 - **AI foundation:** provider interfaces, disabled unless configured; project data is
   only usable with the project owner's explicit consent.
 - **Dashboard, project workspace and activity feed** built on real data only.

@@ -1014,7 +1014,7 @@ describe("editing in Studio", () => {
     await userEvent.click(row("Components", /R1/));
     fireEvent.keyDown(document.body, { key: "A", shiftKey: true });
     const panel = () => within(screen.getByRole("tabpanel", { name: "Assistant" }));
-    await panel().findByText(/What VIA measures of the board is sent to someone, never the file/);
+    await panel().findByText(/What VIA measures of the board is sent to Someone, never the file/);
     expect(panel().getByRole("button", { name: "R1" }).getAttribute("aria-pressed")).toBe("true");
     await userEvent.click(panel().getByRole("button", { name: "What does this part do on this board?" }));
     await userEvent.click(await panel().findByRole("button", { name: "Allow AI processing for this project" }));

@@ -6,7 +6,7 @@ is at the end.
 
 ## 1. Assessment of the existing system
 
-As it was before Stage 5. What was added since is in sections 3 to 7.
+As it was before Stage 5. What was added since is in sections 3 to 8.
 
 | Area | What exists | Fit for Studio |
 |---|---|---|
@@ -45,9 +45,9 @@ Two consequences:
 | 3 | Editing engine | Operations in `via_opt.changes` and `board_objects`, written to the file by `via_pcb.patch`, `footprint_edit`, `track_edit`, `zone_edit`, `drawing_edit` and `layer_edit`; client document in `apps/web/lib/studio` | 5.2 to 5.4 |
 | 4 | Connectivity engine | `via_pcb.analysis.connectivity`, with a copy in `apps/web/lib/studio/connectivity.ts` for live feedback; both are held to KiCad's own counts | 5.3 |
 | 5 | Routing engine | `apps/web/lib/studio` (`route.ts`, `routing.ts`, `clearance.ts`); the server validates what comes out like any other edit | 5.3 |
-| 6 | Validation engine | `via_pcb.analysis` and KiCad DRC (`eda-runner`) | exists, wired in 5.5 |
-| 7 | Optimization engine | `services/optimization` | exists, wired in 5.5 |
-| 8 | AI integration | `services/ai-engine`; may only produce *proposed* changes | exists, wired in 5.5 |
+| 6 | Validation engine | `via_pcb.analysis` and KiCad DRC (`eda-runner`), on a revision or on a draft (`services/draft_jobs.py`) | 5.5 |
+| 7 | Optimization engine | `services/optimization`; `via_opt/edits.py` says which Studio edits make a proposed change | 5.5 |
+| 8 | AI integration | `services/ai-engine`; explains, and can name an optimization for VIA to compute. It has no way to edit | 5.5 |
 
 No new service, queue or database is needed. Zones are filled by KiCad itself, in the service that also runs its DRC.
 
@@ -171,14 +171,55 @@ and the next free reference. **Place** (in the Footprints list) starts it with n
 keeps value, fields and nets. Neither has a symbol in the schematic. Footprints that the board doesn't use yet
 can't be placed: VIA has no footprint library, and importing `.kicad_mod` files isn't built.
 
-### Next
+## 4. Checks, proposals and the assistant (5.5)
 
-| Gap | Milestone |
-|---|---|
-| Proposals from Optimize and the AI in a draft, each with an explicit accept | 5.5 |
-| Opening, comparing and restoring revisions | 5.6 |
+All of them look at the board **as it is on the screen**, with the edits that aren't saved. The server makes that board
+itself, from the stored design and the draft, the way saving would (`services/draft_jobs.py`). The browser only says which
+version of the draft it means.
 
-## 4. Canvas architecture
+```
+draft + version ─ /draft/check ────► worker   patch the file, KiCad fills its zones if needed, VIA's checks, KiCad's DRC
+                ─ /draft/optimize ─► worker   VIA's optimizer; every change with the Studio edits that make it, or why not
+                ─ /draft/explain ──► AI       what VIA measures of this board, its findings, the proposal in question
+```
+
+An answer belongs to the person who asked. It waits in Redis for an hour and isn't stored with the project, because the
+edits aren't part of the project yet. Nothing runs without being asked for.
+
+### Checks
+
+- *Check the board* (Shift+C) runs the checks the way the revision was last analysed, so that the two can be compared: what
+  is new, and what the edits have solved. Without edits it is the revision's own analysis, stored for everybody, exactly
+  as on the design's page.
+- Findings name the objects they are about by id. Opening one marks those objects, dims the rest and brings them into view,
+  layers that were hidden included. The design's page links to the same place.
+- After an edit the findings stay, marked as older, until the board is checked again.
+- A decision (reviewed, dismissed) belongs to a stored finding. The same finding in a draft shows it, and can be decided there.
+  A finding that only the draft has can be decided once the board is saved and analysed.
+
+### Proposals
+
+- *Propose improvements* (Shift+O) runs VIA's optimizer for the goals chosen in the Optimize tab. Its results are proposals, with
+  the same validation as on the design's page.
+- **A proposal is shown on the board before anything is changed**: its edits go into a second history that is never stored.
+  Meanwhile nothing else can be edited, saved or checked. *Now* and *Proposed* (O) switch between the two boards, and missing
+  connections, short circuits and clearances are counted for both, by the code that counts them while editing.
+- Each change can be left out. *Connected tracks follow* moves the tracks of moved parts along, or leaves them.
+- **Take** makes it one step in the history. Undo takes it back. No shortcut takes a proposal, and only what is on the screen
+  can be taken: a proposal that failed its validation, or that couldn't be validated, can be looked at but not taken.
+- A proposal fits the board it was computed for. After another edit it says so; undoing that edit brings it back.
+
+### Assistant and VIA Learn
+
+- Both are about what is selected: a part, a net, a finding, a proposal, or else the board. The person can pick another one of these.
+- **The assistant changes nothing.** Its answer is text, marked as an unverified AI suggestion and checked against the data it
+  was given ([AI_INTELLIGENCE.md](AI_INTELLIGENCE.md#in-studio)). Parts, nets, layers and findings it names are links to them.
+- If something can be computed, it may name the optimization ("placement, only U1"). *Work it out* starts VIA's own optimizer, and
+  what comes back is a proposal like any other.
+- Learn searches the library for words that say what kind of thing is selected. The words are in the search field, and can be changed.
+  Nothing from the board goes into the library.
+
+## 5. Canvas architecture
 
 ```
 Web Worker                         main thread
@@ -194,7 +235,7 @@ fetch normalized JSON
 
 | Decision | Why |
 |---|---|
-| **Canvas 2D stays** | It already draws the largest boards VIA accepts, and the renderer is behind the render model, so WebGL stays possible. Section 6 has measurements |
+| **Canvas 2D stays** | It already draws the largest boards VIA accepts, and the renderer is behind the render model, so WebGL stays possible. Section 7 has measurements |
 | **Three stacked canvases** | Board (with a highlighted net and labels), selection, pointer (hover, marquee, crosshair). Moving the pointer repaints only the last one, whatever the size of the board or the selection. With two canvases, hovering with everything selected cost 466 ms a frame on the stress board; with three it is one 16.7 ms frame |
 | **Scene separate from the render model** | The render model merges objects to draw fast; selection needs identity. One structure can't do both well |
 | **Scene is a structure of typed arrays** | Moves out of the worker without copying, and hit tests allocate nothing per object |
@@ -229,7 +270,7 @@ check runs after the edit is on screen (`useDeferredValue`).
   their net; pads without a number are each their own.
 - **What is locked** isn't moved, turned, flipped or deleted, and doesn't follow.
 
-## 5. Known limits
+## 6. Known limits
 
 - **Text of footprints is not drawn**, only the board's own. Reference designators can be shown as labels.
 - **Texts are drawn in a plain typeface** at KiCad's size, with variables such as `${REVISION}` as they are in the file, and
@@ -254,12 +295,18 @@ check runs after the edit is on screen (`useDeferredValue`).
   [Editing footprints](CHANGE_MANAGEMENT.md#editing-footprints). The draft is kept.
 - KiCad 5 boards have no place for custom fields or BOM settings. A part placed on one isn't selected any more after
   saving, because its identifier in the file is a shorter one.
+- **Checks and proposals of a draft are gone after an hour**, and answers of the assistant when Studio is closed. Save the board
+  to keep an analysis with it.
+- **Proposals don't route.** After parts have moved, their tracks are still attached, but may cross others; that is counted
+  before it is taken. Supplier pricing and stored optimization runs stay on the design's page.
+- Each question to the assistant stands for itself; it doesn't know the ones before. Without a configured AI provider the tab
+  says so.
 - iOS Safari sends no long-press menu event, so the object menu doesn't open there. Its editing actions are in the toolbar and
   the properties too. Not tested on a device.
 
 Studio says so where it matters: in the Messages panel, next to the field, or when an action can't be done.
 
-## 6. Measurements
+## 7. Measurements
 
 ### Viewing (5.1)
 
@@ -319,9 +366,23 @@ and the connections of nets that are in thousands of pieces there. Drawing the b
 first; it is left for 5.6, because boards of that size are rare. Saving parses three times (the original, the edited
 file to verify it, and once more to import it), in the background worker.
 
+### Checks and proposals (5.5)
+
+From the key to the answer on the screen, with the KiCad service on the same machine (4 cores, shared by everything), KiCad 9
+project archives.
+
+| | `pic_programmer` (63 parts) | `video` (189 parts) |
+|---|---|---|
+| Check the board, KiCad's design rule check included | 2.4 s | 4.0 s |
+| Propose a better placement | 2.4 s, 50 changes | 7.9 s, 97 changes |
+| Show the proposal on the board | 0.2 s | 0.4 s |
+
+Both boards are routed already, so a new placement costs routing there. The bar says how much before anything is taken: on
+`video` with the tracks following, 4,035 short circuits, against 401 missing connections when the tracks stay.
+
 Real graphics hardware wasn't available to measure.
 
-## 7. Milestones
+## 8. Milestones
 
 | M | Scope | Status |
 |---|---|---|
@@ -329,7 +390,7 @@ Real graphics hardware wasn't available to measure.
 | 5.2 | Component editing: move, turn, flip, copy, place, delete, properties, fields, nets; draft with undo and redo; saving into the original file | done |
 | 5.3 | Routing: drawing tracks, vias, editing both, what is connected and what is missing, clearances | done |
 | 5.4 | Advanced editing: board outline, copper zones and their filling, keep-out areas, drawings, texts, copper layers | done |
-| 5.5 | Analysis, Optimize, Learn and AI inside Studio, with approvals | planned |
+| 5.5 | Analysis, Optimize, Learn and AI inside Studio, with approvals | done |
 | 5.6 | Version history, export validation in KiCad, performance, shortcuts, documentation | planned |
 
 Undo, redo and drafts were moved from 5.6 to 5.2: an editor that can't undo isn't usable, and adding history later
@@ -346,7 +407,7 @@ would mean rewriting every operation. 5.6 keeps version history, recovery tests 
 7. Route `/projects/{p}/designs/{d}/studio` with its own full-width layout and the same session guard.
 8. Tests: geometry and picking derived by hand from the reference board; `real-boards.test.ts` on ten KiCad 5.1 to
    9.0 boards (Studio's object counts and per-net lengths must equal the engine's, and every object must be found
-   at its own position); one browser test. Section 6 is measured by hand, not in CI.
+   at its own position); one browser test. Section 7 is measured by hand, not in CI.
 
 No API, database, authorization or parser change.
 
@@ -406,3 +467,23 @@ No API, database, authorization or parser change.
    `scripts/kicad_fill.py` fills real boards; `edit-parity.test.ts` compares the browser with the engine;
    `drawing.test.ts`, `reshape.test.ts`, `outline.test.ts` and `board-objects.test.ts` cover the tools and rules by hand-derived
    numbers; `e2e/studio.spec.ts` draws a zone, a frame and a text and finds them in the file.
+
+### What 5.5 consists of
+
+1. Engine: `via_opt/edits.py` (which Studio edits make a proposed change), KiCad's DRC items named as VIA's objects, also drawings,
+   texts and the unnumbered objects of KiCad 5 boards (`kicad_drc` 1.1.0).
+2. API: `services/draft_jobs.py` and `POST`/`GET /designs/{id}/draft/check` and `/draft/optimize`, `POST /draft/explain`
+   ([API_SPEC.md](API_SPEC.md#studio-drafts-stage-5)); `ai/board.py` (what the model is told about a board with unsaved edits).
+   No migration, no change to access rules or consent.
+3. Browser, no React: `checks.ts`, `proposals.ts`, `preview.ts` (the second history and the numbers before and after),
+   `assistant.ts` (what is asked about, where its references are), on a small `store.ts`; `controller.ts` marks places and
+   shows a proposal.
+4. Interface: the Checks and Optimize tabs (`checks-panel.tsx`, `proposals-panel.tsx`), the bar over the board while a proposal is
+   on it (`preview-bar.tsx`), the Assistant and Learn tabs beside Properties (`side-panel.tsx`, `assistant-panel.tsx`,
+   `learn-panel.tsx`), *Show in Studio* in the design page's findings. The goals form is the design page's.
+5. Tests: `tests/engineering/test_optimize_real.py` takes every proposal of the real boards apart into Studio edits, and the board
+   they make must equal the optimizer's; `test_kicad_drc_mapping.py` names the objects in KiCad's reports;
+   `tests/integration/test_draft_jobs.py` covers the API, also who gets an answer and what the model is told;
+   `checks.test.ts`, `proposals.test.ts`, `preview.test.ts`, `assistant.test.ts` and `studio.test.tsx` cover the browser;
+   `e2e/studio.spec.ts` checks an edited board with KiCad and takes a proposal, `e2e/analysis.spec.ts` follows a finding into Studio.
+   The assistant is tested with a scripted provider. No real model has answered in Studio yet: there was no key to try one.

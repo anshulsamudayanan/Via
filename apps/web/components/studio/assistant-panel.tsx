@@ -17,7 +17,7 @@ import { sameBoard } from "@/lib/studio/edits";
 import { useAsync } from "@/lib/use-async";
 
 import { useStore, useStudio } from "./context";
-import { Note, Part } from "./parts";
+import { Note, Part, words } from "./parts";
 import { Act } from "./route-options";
 
 const QUESTIONS: Record<Subject["kind"], readonly string[]> = {
@@ -58,7 +58,7 @@ export function AssistantPanel() {
   if (!ai.data) return <div className="p-3"><Spinner label="Loading the assistant" /></div>;
   if (!ai.data.enabled) return <Note>The assistant is off, because no AI provider is configured on this VIA server. VIA&apos;s checks, its optimizer and VIA Learn work without one.</Note>;
   if (revision.id !== design.current_revision?.id) return <Note>The assistant answers questions about the current revision. This is r{revision.revision_number}.</Note>;
-  return <Conversation external={ai.data.external ? ai.data.provider : null} />;
+  return <Conversation external={ai.data.external ? words(ai.data.provider) : null} />;
 }
 
 function Conversation({ external }: { external: string | null }) {

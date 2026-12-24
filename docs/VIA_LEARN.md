@@ -66,6 +66,10 @@ context. The prompt tells the model that unverified entries are only unconfirmed
 grounding check accepts only a retrieved entry id as a `knowledge` citation. `ai_output_knowledge`
 records what was shown and whether it was cited. Only a citation counts as influence.
 
+In Studio, the Learn tab searches with words that say what kind of thing is selected: "IC decoupling 24Cxx DIP" for a part
+(by the letter of its reference, its value and its package), what a net is for by its name, the title of a finding. The words are in the search
+field and can be changed. They go to VIA's own search only, and nothing about the board is stored in the library.
+
 ## Evaluation
 
 `GET /learn/evaluation` (your projects, or one project) and `GET /learn/evaluation/global`

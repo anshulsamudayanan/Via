@@ -45,6 +45,7 @@ KiCad's C++ parser is a large attack surface, so it runs only in the `eda` conta
 - **Concurrency:** limited to `VIA_EDA_CONCURRENCY`; when busy, the service answers 503. A DRC check is then skipped with the reason; filling tries again for a minute.
 - **What comes back is not trusted either:** answers are limited to 128 MB. KiCad's copper is checked in the parser sandbox before it is used (number of zones, layers, corners), and the file it goes into has to be otherwise unchanged ✅ (`tests/engineering/test_zone_fill.py`).
 - **Filling a draft** needs the same rights as editing it. The result waits in Redis for ten minutes under an id made of the caller's user id, the revision and the draft's version, so nobody else can ask for it ✅ (`tests/integration/test_zone_filling.py`). Starts are rate limited (120/h per user).
+- **Checking and optimizing a draft** work the same way, and wait for an hour ✅ (`tests/integration/test_draft_jobs.py`). Asking the AI about a draft needs the editor role and, for an external provider, the project owner's consent, checked before anything is put together for the model.
 
 ## Change sets and export (Stage 2)
 - Only project editors can create, apply, discard or roll back change sets. Viewers can read them and download exported files. Everyone else gets 404, enforced in `services/changes.py` and covered by the security regression suite.

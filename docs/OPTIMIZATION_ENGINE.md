@@ -72,6 +72,16 @@ Each change records:
 
 Runs are `analysis_runs` with `kind = pcb_optimization`. They share the worker lifecycle (heartbeat, reaper, retries, `worker_lost`) and snapshot their profile.
 
+## In Studio
+`POST /designs/{id}/draft/optimize` runs the same `optimize()` on the board with a person's unsaved edits, in the worker. Nothing is stored.
+`via_opt/edits.py` (`as_edits`) turns each proposed change into the Studio edits that make it (a part that moves, a track's width, a
+new outline, fewer layers), or says why Studio can't make it, which is shown with the change. On every real board the edits of
+every candidate give exactly the board that the optimizer validated (`tests/engineering/test_optimize_real.py`).
+
+Studio shows a proposal on the board and takes it as one undoable step ([STUDIO_ARCHITECTURE.md](STUDIO_ARCHITECTURE.md#proposals)).
+There a candidate that `requires_rerouting` can be taken too, because the tracks are there to be edited; one that failed or
+is unverified can't.
+
 ## Analysis (not candidates)
 Stored in the run summary under `analysis`:
 - `area`: board size, occupied area and utilisation, unused margin per side, the largest empty rectangle (rectangular outlines), a 6x6 density map.
