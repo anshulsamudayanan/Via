@@ -46,10 +46,12 @@ def upload_limits(settings: AppSettings, ctx: CurrentAuth) -> UploadLimits:
     from via_pcb import ARCHIVE_EXTENSIONS, get_registry
 
     formats = [
-        FormatInfo(id=a.format_id, name=a.display_name, extensions=list(a.extensions)) for a in get_registry().all()
+        FormatInfo(id=a.format_id, name=a.display_name, extensions=list(a.extensions), writable=a.writable)
+        for a in get_registry().all()
     ]
     # A .zip of a KiCad project: the board plus its .kicad_pro/.kicad_dru design rules.
-    formats.append(FormatInfo(id="kicad_project", name="KiCad project (.zip)", extensions=list(ARCHIVE_EXTENSIONS)))
+    archive = FormatInfo(id="kicad_project", name="KiCad project", extensions=list(ARCHIVE_EXTENSIONS), writable=True)
+    formats.append(archive)
     return UploadLimits(max_upload_bytes=settings.max_upload_bytes, formats=formats)
 
 
@@ -68,7 +70,7 @@ def import_pcb(
     storage: Storage,
     queue: Queue,
     project_id: Annotated[uuid.UUID, Form()],
-    file: Annotated[UploadFile, File(description="KiCad .kicad_pcb file")],
+    file: Annotated[UploadFile, File(description="A board file or zipped KiCad project; see `GET /pcb/limits`")],
     design_id: Annotated[uuid.UUID | None, Form(description="Add a new revision to this design")] = None,
     name: Annotated[str | None, Form(max_length=200, description="Name for a new design")] = None,
 ) -> ImportResponse:

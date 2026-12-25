@@ -8,6 +8,7 @@ exact for:
 * oval pads (segment + radius, a stadium);
 * rectangular pads (polygon, radius 0);
 * rounded-rectangle pads (the rectangle shrunk by the corner radius, inflated by it: exact);
+* octagonal pads (EAGLE; polygon, radius 0);
 * tracks (segment + half width); arc tracks are split into chords whose sagitta is at most
   ``ARC_TOLERANCE`` (2 µm).
 
@@ -233,6 +234,10 @@ def pad_core(pad: Pad) -> tuple[tuple[Vec, ...], float, bool]:
             local = ((-half, 0.0), (half, 0.0)) if iw > ih else ((0.0, -half), (0.0, half))
             return tuple(geo.to_board(p, (cx, cy), pad.rotation) for p in local), r, False
         return _rect(cx, cy, iw, ih, pad.rotation), r, False
+    if shape == "octagon":
+        a, b = w / 2, w / 2 * math.tan(math.pi / 8)
+        corners = ((a, b), (b, a), (-b, a), (-a, b), (-a, -b), (-b, -a), (b, -a), (a, -b))
+        return tuple(geo.to_board(p, (cx, cy), pad.rotation) for p in corners), 0.0, False
     # trapezoid, chamfered_rect, custom, roundrect without ratio: bounding rectangle.
     return _rect(cx, cy, w, h, pad.rotation), 0.0, True
 

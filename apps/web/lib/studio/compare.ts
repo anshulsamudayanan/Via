@@ -61,29 +61,30 @@ const degrees = (v: number): Value => text(`${angle(v)}°`);
 const lengths = (mm: readonly number[], between = ", "): Value => ({ key: mm.map(round6).join(" "), shown: (u) => `${mm.map((v) => exactLength(v, u)).join(between)} ${u}` });
 const length = (mm: number | null | undefined): Value => (typeof mm === "number" ? lengths([mm]) : text("Not set"));
 const area = (mm2: number | null): Value => (mm2 === null ? text("Not known") : { key: mm2.toFixed(4), shown: (u) => formatArea(mm2, u) });
-const point = ({ x, y }: Point): Value => lengths([x, y]);
+/** `live`: the board it is on, whose tool may count Y the other way. */
+const point = ({ x, y }: Point, live: LiveBoard): Value => ({ ...lengths([x, y]), shown: lengths([x, live.yShown(y)]).shown });
 
 /** Fields that say again what the part says itself. */
 const TWICE = new Set(["Reference", "Value", "Footprint"]);
 
-function part(c: Footprint): Described {
+function part(c: Footprint, live: LiveBoard): Described {
   const { rotation, side } = placementOf(c);
   const nets = new Map<string, Set<string>>();
   for (const p of c.pads) nets.set(p.number, (nets.get(p.number) ?? new Set()).add(p.net ?? ""));
   return [
-    ["Value", text(c.value)], ["Footprint", text(c.footprint)], ["Position", point(c.position)], ["Rotation", degrees(rotation)], ["Side", text(side === "top" ? "Front" : "Back")],
+    ["Value", text(c.value)], ["Footprint", text(c.footprint)], ["Position", point(c.position, live)], ["Rotation", degrees(rotation)], ["Side", text(side === "top" ? "Front" : "Back")],
     ["Reference", text(c.reference)], ["Locked", flag(c.locked)], ["Attributes", text(c.attributes.map(words).sort().join(", "))],
     ...Object.entries(c.properties).filter(([name]) => !TWICE.has(name)).map(([name, v]) => [name, text(v)] as const),
     ...[...nets].map(([number, names]) => [number ? `Net of pad ${number}` : "Net of pads without a number", text([...names].sort().join(", "))] as const),
   ];
 }
 
-const zone = (z: ZoneNow & ZoneFacts): Described => [
+const zone = (z: ZoneNow & ZoneFacts, live: LiveBoard): Described => [
   ["Net", text(z.net)], ["Layers", text([...z.layers].sort().join(", "))],
   ["Outline", {
     key: [z.outline, ...z.holes].map((ring) => ring.map((p) => p.map(round6)).join(" ")).join("|"),
     shown: (u) => {
-      const [x, y] = [0, 1].map((k) => z.outline.map((p) => p[k]!)) as [number[], number[]];
+      const [x, y] = [z.outline.map((p) => p[0]), z.outline.map((p) => live.yShown(p[1]))];
       const corner = (of: (...values: number[]) => number) => `${exactLength(of(...x), u)}, ${exactLength(of(...y), u)}`;
       const size = formatArea(ringArea(z.outline) - z.holes.reduce((sum, h) => sum + ringArea(h), 0), u);
       return `${[plural(z.outline.length, "corner"), ...(z.holes.length ? [plural(z.holes.length, "cut-out")] : []), size].join(", ")}, from ${corner(Math.min)} to ${corner(Math.max)} ${u}`;
@@ -95,10 +96,10 @@ const zone = (z: ZoneNow & ZoneFacts): Described => [
   ["Keeps out", text(z.keepout && (listed(RULES.filter((r) => !z.keepout![r]).map((r) => RULE_LABELS[r])) || "Nothing"))], ["Locked", flag(z.locked)], ["Hatched", flag(z.hatched)],
 ];
 
-const boardText = (t: TextNow & TextFacts): Described => [
-  ["Layer", text(t.layer)], ["Position", point(t)], ["Rotation", degrees(t.rotation)], ["Size", lengths([t.width, t.height], " × ")], ["Line width", length(t.thickness)],
+const boardText = (t: TextNow & TextFacts, live: LiveBoard): Described => [
+  ["Layer", text(t.layer)], ["Position", point(t, live)], ["Rotation", degrees(t.rotation)], ["Size", lengths([t.width, t.height], " × ")], ["Line width", length(t.thickness)],
   ["Text", text(t.text)], ["Style", text(([["Bold", t.bold], ["Italic", t.italic], ["Mirrored", t.mirrored]] as const).filter(([, on]) => on).map(([name]) => name).join(", ") || "Plain")],
-  ["Across", choice(SIDES.align, t.align)], ["Upwards", choice(SIDES.valign, t.valign)], ["Font", text(t.font ?? "KiCad's own")], ["Locked", flag(t.locked)],
+  ["Across", choice(SIDES.align, t.align)], ["Upwards", choice(SIDES.valign, t.valign)], ["Font", text(t.font ?? (live.isKicad ? "KiCad's own" : null))], ["Locked", flag(t.locked)],
 ];
 
 const layer = (l: PcbLayerDef): Described => [["Type", text(l.source_type && words(l.source_type))], ["Name", text(l.user_name)]];
@@ -261,7 +262,7 @@ function parts(older: LiveBoard, newer: LiveBoard): Difference[] {
     const { reference } = source(live, i);
     return reference && was.get(reference) === 1 && now.get(reference) === 1 ? reference : `\0${live === older} ${i}`;
   };
-  return rows(older, newer, "part", KIND.component, (live, i) => part(source(live, i)), (i, k) => shapes(older, source(older, i), newer, source(newer, k)), byReference);
+  return rows(older, newer, "part", KIND.component, (live, i) => part(source(live, i), live), (i, k) => shapes(older, source(older, i), newer, source(newer, k)), byReference);
 }
 
 interface Group {
@@ -352,7 +353,7 @@ export const compareBoards = (older: LiveBoard, newer: LiveBoard): Difference[] 
   ...layers(older, newer),
   ...parts(older, newer),
   ...copper(older, newer),
-  ...rows(older, newer, "zone", KIND.zone, (live, i) => zone(live.zone(i))),
+  ...rows(older, newer, "zone", KIND.zone, (live, i) => zone(live.zone(i), live)),
   ...drawings(older, newer),
-  ...rows(older, newer, "text", KIND.text, (live, i) => boardText(live.text(i))),
+  ...rows(older, newer, "text", KIND.text, (live, i) => boardText(live.text(i), live)),
 ];

@@ -9,6 +9,9 @@ export const REFERENCE_BOARD = path.resolve(
   "../../../tests/engineering/fixtures/via_reference_v8.kicad_pcb",
 );
 
+/** Hand-written EAGLE 9 board (licence: same as this repository), 40 × 30 mm. */
+export const EAGLE_BOARD = path.resolve(import.meta.dirname, "../../../tests/engineering/fixtures/via_reference_v9.brd");
+
 export const PASSWORD = "correct horse battery staple";
 
 export function uniqueEmail(prefix: string): string {

@@ -85,6 +85,42 @@ describe("Studio", () => {
     expect(screen.queryByRole("button", { name: "Edit layers" })).toBeNull();
   });
 
+  it("shows an EAGLE board the way EAGLE counts it, and says what VIA can't do with it", async () => {
+    const eagle = revision({ source_format: "eagle", format_name: "EAGLE board", writable: false, y_axis: "up" });
+    const d = structuredClone(normalized);
+    Object.assign(d.source, { format: "eagle", format_version: "9.6.2", y_axis: "up" });
+    for (const z of d.zones) z.fills = null; // the file has the outlines of its polygons, not their copper
+    const explain = vi.fn().mockResolvedValue(aiOutput());
+    const drafts = { get: vi.fn().mockResolvedValue({ version: null, cursor: 0, transactions: [], save: null, others: [] }), explain: vi.fn() };
+    await open(client({
+      designs: { get: vi.fn().mockResolvedValue(design({ current_revision: eagle, latest_revision: eagle, revisions: [eagle] })), list: vi.fn().mockResolvedValue([]) },
+      pcb: { normalized: vi.fn().mockResolvedValue(d) }, drafts, ai: { status: vi.fn().mockResolvedValue({ enabled: true, provider: "x", text: true, structured_output: true, embeddings: false, external: false, default_model: "x" }), explain },
+    }));
+    expect(screen.getByRole("button", { name: "View only. VIA can show and check EAGLE boards, but can't write the format yet." })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
+    const messages = screen.getByRole("list", { name: "Messages" }).textContent;
+    expect(messages).toContain("The file holds the outlines of the zones, but not their copper, so what one net still misses can't be told.");
+    expect(messages).not.toMatch(/KiCad|Fill all zones|Analyse the revision/);
+    expect(screen.getByRole("region", { name: "Status" }).textContent).not.toMatch(/zone/i);
+
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(125, 127)); // the text on the silkscreen: EAGLE counts Y up
+    expect([value("X"), value("Y")]).toEqual(["125.000 mm", "-127.000 mm"]);
+    fireEvent.pointerMove(screen.getByRole("application"), { ...onScreen(110, 105), pointerId: 1, pointerType: "mouse" });
+    expect(screen.getByTitle(/Y increases upwards/).textContent).toMatch(/Y -10[45]\./);
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(101, 118)); // the edge of the GND zone on the back
+    expect(properties().getByText("The file has the zone's outline, but not its copper.")).toBeTruthy();
+    expect(properties().queryAllByRole("textbox")).toEqual([]);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await userEvent.click(row("Components", /C1/)); // at (120, 115), as VIA counts
+    expect([value("X"), value("Y")]).toEqual(["120.000 mm", "-115.000 mm"]);
+
+    // The assistant is asked about the revision, because there is no draft of a board that can't be edited.
+    fireEvent.keyDown(document.body, { key: "A", shiftKey: true });
+    await userEvent.type(await screen.findByRole("textbox", { name: /assistant|question/i }), "What is C1 for?{Enter}");
+    await waitFor(() => expect(explain).toHaveBeenCalledWith("d1", expect.objectContaining({ question: "What is C1 for?" })));
+    expect(drafts.explain).not.toHaveBeenCalled();
+  });
+
   it("shows a component's properties, and its pads' nets", async () => {
     await open();
     await userEvent.click(row("Components", /C1/));

@@ -16,7 +16,7 @@ checkpoints; do not build features from later checkpoints or stages early.
 .venv/bin/pytest -ra                               # Python tests; integration tests need VIA_TEST_* (see tests/conftest.py)
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy services/pcb-engine/src services/ai-engine/src services/eda-runner/src services/optimization/src apps/api/src
-.venv/bin/python scripts/fetch_real_fixtures.py    # real KiCad boards (CC BY-SA, never commit them)
+.venv/bin/python scripts/fetch_real_fixtures.py    # real KiCad and EAGLE boards (CC BY-SA, never commit them)
 NODE_USE_ENV_PROXY=1 node scripts/fetch-fonts.mjs   # Array display font (ITF FFL: self-host only, never commit it)
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 pnpm --filter @via/web e2e                        # Playwright, needs the Compose stack running; --project=chromium for one browser only
@@ -36,6 +36,7 @@ cd apps/api && alembic revision --autogenerate -m "..."   # review by hand; `ale
 - Engineering fixtures need documented provenance and licence (`tests/engineering/fixtures/README.md`). Expected values are derived by hand, not copied from parser output.
 - Studio's `real-boards.test.ts` and `edit-parity.test.ts` run when the real boards are fetched and `.venv` exists, and are skipped otherwise. CI sets `VIA_REQUIRE_REAL_BOARDS=1`, so there they can't be skipped.
 - An edit means the same in three places: `via_pcb/*_edit.py` (file and model), `via_opt/changes.py`, `states.py` and `board_objects.py` (rules) and `apps/web/lib/studio/component-state.ts`, `board-objects.ts` and `live-board.ts` (screen). Change them together; `edit-parity.test.ts` compares the first and the last, for every kind of object. `scripts/kicad_compare.py --open` asks KiCad 5 to 9 whether they read what VIA wrote (Docker).
+- VIA can only change boards of a format whose adapter is `writable` (KiCad). New routes that change a board go through `designs.require_writable`; the web app asks `cantWrite(revision)`. `scripts/kicad_import.py` compares VIA's reading of an EAGLE board with KiCad 10's (Docker).
 - What is connected and what is too close follows KiCad's rules, in `via_pcb/analysis/connectivity.py`, `apps/web/lib/studio/connectivity.ts` and `clearance.ts`. After a change, the tests against KiCad's own numbers must pass; `scripts/kicad_connectivity.py` and `kicad_clearance.py` ask KiCad again (Docker).
 - The browser tests register 10 accounts, which is the API's hourly sign-up limit per address (on in CI). Add checks to an existing test or share its account; don't add an 11th or relax the limit. `studio.spec.ts` runs in Chromium, Firefox and WebKit with one account: Chromium registers it, the others sign in.
 - Firefox stops painting when a `filter: blur()` is on a wrapper that contains glass, and `closePath` on a canvas path with thousands of shapes takes seconds in Chromium. Neither is used.

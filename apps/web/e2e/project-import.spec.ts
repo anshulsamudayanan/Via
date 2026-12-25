@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test } from "@playwright/test";
 
-import { chooseFile, createProject, makeZip, REFERENCE_BOARD, register, uniqueEmail } from "./helpers";
+import { chooseFile, createProject, EAGLE_BOARD, makeZip, REFERENCE_BOARD, register, uniqueEmail } from "./helpers";
 
 const PROJECT = {
   board: { design_settings: { rules: { min_clearance: 0.15, min_track_width: 0.18 } } },
@@ -15,7 +15,7 @@ const PROJECT = {
   },
 };
 
-test("a KiCad project .zip is imported with its design rules", async ({ page }) => {
+test("a KiCad project .zip is imported with its design rules, and an EAGLE board to look at and check", async ({ page }) => {
   await register(page, "Project Importer", uniqueEmail("zip"));
   const projectUrl = await createProject(page, "Zip import");
   const archive = makeZip({
@@ -34,4 +34,25 @@ test("a KiCad project .zip is imported with its design rules", async ({ page }) 
   await chooseFile(page, projectUrl, { name: "empty.zip", mimeType: "application/zip", buffer: makeZip({ "notes.txt": "hi" }) });
   await expect(page.getByText("Couldn't upload empty.zip")).toBeVisible();
   await expect(page.getByText(/doesn't contain a \.kicad_pcb board/)).toBeVisible();
+
+  // An EAGLE board is read, shown and checked. VIA says that it can't change it, and nothing in KiCad's name.
+  await chooseFile(page, projectUrl, EAGLE_BOARD);
+  await expect(page.getByText("8 components, 3 nets", { exact: false })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("link", { name: "Open design" }).click();
+  await page.waitForURL("**/designs/**");
+  await expect(page.getByText("EAGLE board 9.6.2")).toBeVisible();
+  await expect(page.getByText("40 × 30 mm")).toBeVisible();
+  await expect(page.getByText("VIA can show and check EAGLE boards, but can't write the format yet.")).toBeVisible();
+  await expect(page.getByText("Checked with KiCad")).toBeHidden();
+  await page.getByRole("link", { name: "Analysis", exact: true }).last().click();
+  await page.getByRole("button", { name: "Run analysis" }).click();
+  await expect(page.getByText(/\d+ checks ran, \d+ skipped/)).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Show checks" }).click();
+  await expect(page.getByText("KiCad's design rule check needs a KiCad board.", { exact: false })).toBeVisible();
+  await page.getByRole("link", { name: "Open in Studio" }).click();
+  await expect(page.getByRole("button", { name: /^View only\. VIA can show and check EAGLE boards/ })).toBeVisible();
+  await page.getByRole("list", { name: "Components" }).getByRole("button", { name: /R1/ }).click();
+  const properties = page.getByRole("region", { name: "Properties" });
+  await expect(properties.getByText("10k")).toBeVisible();
+  await expect(properties.getByRole("textbox")).toHaveCount(0);
 });

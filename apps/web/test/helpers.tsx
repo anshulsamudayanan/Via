@@ -32,7 +32,7 @@ export function project(overrides: Partial<Project> = {}): Project {
 
 export function revision(overrides: Partial<Revision> = {}): Revision {
   return {
-    id: "r1", design_id: "d1", project_id: "p1", revision_number: 1, name: null, parent_revision_id: null, status: "ready", source_format: "kicad", kicad: null,
+    id: "r1", design_id: "d1", project_id: "p1", revision_number: 1, name: null, parent_revision_id: null, status: "ready", source_format: "kicad", format_name: "KiCad PCB", writable: true, y_axis: "down", kicad: null,
     source_sha256: "a".repeat(64), parser_version: "0.1.0", schema_version: "1.3.0", outdated: false, imported_at: "2026-11-21T10:00:00Z",
     error_code: null, error_message: null, warnings: [],
     object_counts: { component_count: 4, net_count: 3, layer_count: 18, copper_layer_count: 2 },
@@ -69,7 +69,7 @@ export function mockClient(overrides: Record<string, Record<string, unknown>> = 
     revisions: { get: vi.fn(), reimport: vi.fn(), rename: vi.fn(), restore: vi.fn() },
     files: { list: vi.fn().mockResolvedValue([]), downloadUrl: (id: string) => `/api/v1/files/${id}/download` },
     pcb: {
-      limits: vi.fn().mockResolvedValue({ max_upload_bytes: 1024, formats: [{ id: "kicad", name: "KiCad PCB", extensions: [".kicad_pcb"] }] }),
+      limits: vi.fn().mockResolvedValue({ max_upload_bytes: 1024, formats: [{ id: "kicad", name: "KiCad PCB", extensions: [".kicad_pcb"], writable: true }] }),
       summary: vi.fn(), components: vi.fn(), nets: vi.fn(), layers: vi.fn(), upload: vi.fn(), normalized: vi.fn().mockReturnValue(new Promise(() => {})),
     },
     analysis: { checks: vi.fn(), browseRuns: vi.fn().mockResolvedValue(page([])), browseFindings: vi.fn().mockResolvedValue({ ...page([]), by_severity: {}, designs_analysed: 0 }), start: vi.fn(), runs: vi.fn().mockResolvedValue(page([])), run: vi.fn(), findings: vi.fn(), finding: vi.fn(), review: vi.fn(), compare: vi.fn() },

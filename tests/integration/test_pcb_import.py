@@ -272,8 +272,9 @@ def test_upload_limits_endpoint(client, project, settings):
     limits = client.get("/api/v1/pcb/limits").json()
     assert limits["max_upload_bytes"] == settings.max_upload_bytes
     assert limits["formats"] == [
-        {"id": "kicad", "name": "KiCad PCB", "extensions": [".kicad_pcb"]},
-        {"id": "kicad_project", "name": "KiCad project (.zip)", "extensions": [".zip"]},
+        {"id": "kicad", "name": "KiCad PCB", "extensions": [".kicad_pcb"], "writable": True},
+        {"id": "eagle", "name": "EAGLE board", "extensions": [".brd"], "writable": False},
+        {"id": "kicad_project", "name": "KiCad project", "extensions": [".zip"], "writable": True},
     ]
 
 

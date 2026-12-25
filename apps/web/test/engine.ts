@@ -12,10 +12,12 @@ const python = path.join(root, ".venv/bin/python");
 const real = path.join(root, "tests/engineering/real");
 const own = path.join(root, "tests/engineering/fixtures");
 
-const boardsIn = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(".kicad_pcb")).map((f) => path.join(dir, f)) : []);
+const boardsIn = (dir: string, extension = ".kicad_pcb") => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith(extension)).map((f) => path.join(dir, f)) : []);
 
 export const realBoards = fs.existsSync(python) ? boardsIn(real) : [];
 export const ownBoards = fs.existsSync(python) ? boardsIn(own) : [];
+/** VIA's own EAGLE board, and a real one when it was fetched. They can be looked at, but not edited. */
+export const eagleBoards = fs.existsSync(python) ? [...boardsIn(own, ".brd"), ...boardsIn(real, ".brd")] : [];
 /** Those with a project file, which has their rules and net classes. Their objects have lasting ids. */
 export const projectBoards = realBoards.filter((f) => fs.existsSync(f.replace(/pcb$/, "pro")));
 if (process.env.VIA_REQUIRE_REAL_BOARDS && !projectBoards.length) throw new Error("Real boards are required here: run scripts/fetch_real_fixtures.py");

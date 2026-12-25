@@ -34,7 +34,7 @@ function Bad({ severity }: { severity: Severity }) {
 const checkName = (id: string) => (id === "kicad_drc" ? "KiCad's design rules" : ruleLabel(id));
 
 export function ChecksPanel() {
-  const { checks, sync } = useStudio(); // which also says when the board changes
+  const { checks, sync, controller } = useStudio(); // which also says when the board changes
   const { running, problem, result, open } = useStore(checks);
   const [choice, setShown] = useState<Shown>("all");
   const shown = result?.compared_with ? choice : "all";
@@ -71,7 +71,7 @@ export function ChecksPanel() {
           {open ? <Finding key={open.id} f={open} solved={result.resolved.includes(open)} /> : <About result={result} />}
         </Split>
       ) : running ? null : sync ? (
-        <Note>This board hasn&apos;t been checked yet. VIA&apos;s own checks and KiCad&apos;s design rules run on the board as it is on the screen, with your unsaved edits.</Note>
+        <Note>This board hasn&apos;t been checked yet. {controller.live.isKicad ? "VIA's own checks and KiCad's design rules run on the board as it is on the screen, with your unsaved edits." : "VIA's own checks run on it. KiCad's design rules need a KiCad board."}</Note>
       ) : (
         <Note>Nobody has checked this revision yet. Only people who can edit the project can do that.</Note>
       )}

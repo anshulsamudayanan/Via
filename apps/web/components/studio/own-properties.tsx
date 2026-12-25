@@ -199,7 +199,8 @@ function CopperState({ items }: { items: readonly number[] }) {
   const { controller, sync, state, readOnly } = useStudio();
   const { by, outdated, unfilled, filling, why } = useFilling();
   const without = items.filter((i) => unfilled.includes(i)).length;
-  const text = without ? `Not filled${items.length > 1 && without < items.length ? `: ${without} of them` : ""}. KiCad makes the copper.`
+  const text = !controller.live.isKicad ? "The file has the zone's outline, but not its copper."
+    : without ? `Not filled${items.length > 1 && without < items.length ? `: ${without} of them` : ""}. KiCad makes the copper.`
     : items.some((i) => controller.live.leftEmpty.has(i)) ? "KiCad filled it, and no copper was left. Either nothing of its net is in it, or it is too narrow."
     : outdated ? "Filled before the last edits: the copper around them may be different now."
     : by ? `Filled by KiCad ${by.kicad_version}, ${RULES_USED[by.rules]}.` : "Filled as in the file.";
@@ -255,8 +256,9 @@ function Shape({ index }: { index: number }) {
   const [a, b, c] = g.points as [Corner, Corner, Corner];
   const can = free && !g.rounded;
   const at = (label: string, mm: number, onSet: (mm: number) => void) => <LengthField key={label} label={label} value={mm} editable={can} check={positionProblem} onSet={onSet} />;
+  const atY = (label: string, mm: number, onSet: (mm: number) => void) => at(label, live.yShown(mm), onSet);
   const size = (label: string, mm: number, onSet: (mm: number) => void) => <LengthField key={label} label={label} value={mm} editable={can} check={sizeProblem} onSet={onSet} />;
-  const corner = (name: string, k: number) => [at(`${name} X`, g.points[k]![0], (x) => editor.moveCorner(index, k, { x })), at(`${name} Y`, g.points[k]![1], (y) => editor.moveCorner(index, k, { y }))];
+  const corner = (name: string, k: number) => [at(`${name} X`, g.points[k]![0], (x) => editor.moveCorner(index, k, { x })), atY(`${name} Y`, g.points[k]![1], (y) => editor.moveCorner(index, k, { y }))];
   const reshape = (points: Ring) => set({ points: points.map(([x, y]) => [round6(x), round6(y)] as const) }, "size and place");
   const rows = (): ReactNode => {
     switch (g.shape) {
@@ -267,12 +269,12 @@ function Shape({ index }: { index: number }) {
       case "circle": {
         const r = Math.hypot(b[0] - a[0], b[1] - a[1]);
         const move = (x: number, y: number) => reshape([[x, y], [b[0] + x - a[0], b[1] + y - a[1]]]);
-        return [at("Centre X", a[0], (x) => move(x, a[1])), at("Centre Y", a[1], (y) => move(a[0], y)), size("Diameter", round6(2 * r), (d) => reshape([a, [a[0] + ((b[0] - a[0]) * d) / (2 * r), a[1] + ((b[1] - a[1]) * d) / (2 * r)]]))];
+        return [at("Centre X", a[0], (x) => move(x, a[1])), atY("Centre Y", a[1], (y) => move(a[0], y)), size("Diameter", round6(2 * r), (d) => reshape([a, [a[0] + ((b[0] - a[0]) * d) / (2 * r), a[1] + ((b[1] - a[1]) * d) / (2 * r)]]))];
       }
       case "rect": {
         const [x, y, w, h] = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])];
         const box = (x: number, y: number, w: number, h: number) => reshape([[x, y], [x + w, y + h]]);
-        return [at("Left", x, (v) => box(v, y, w, h)), at("Top", y, (v) => box(x, v, w, h)), size("Width", round6(w), (v) => box(x, y, v, h)), size("Height", round6(h), (v) => box(x, y, w, v))];
+        return [at("Left", x, (v) => box(v, y, w, h)), atY("Top", y, (v) => box(x, v, w, h)), size("Width", round6(w), (v) => box(x, y, v, h)), size("Height", round6(h), (v) => box(x, y, w, v))];
       }
       default:
         return <Prop label="Area" value={formatArea(ringArea(g.points), units)} />;
@@ -292,7 +294,7 @@ function Corners({ index, points }: { index: number; points: Ring }) {
   const { editor, live, units, free } = useObjects<ZoneNow | GraphicNow, never>([index]);
   const own = live.ownAt(index)!;
   const grips = gripsOf(own).filter((g) => g.what === "corner" && !g.ring);
-  if (own.kind !== "text" && own.now.rounded) return <p className="px-3 text-[11px] leading-relaxed text-subtle">Its edges are rounded. VIA can move it, but not turn or reshape it yet.</p>;
+  if (free && own.kind !== "text" && own.now.rounded) return <p className="px-3 text-[11px] leading-relaxed text-subtle">Its edges are rounded. VIA can move it, but not turn or reshape it yet.</p>;
   if (!free || !grips.length || grips.length > MAX_LISTED) return <dl><Prop label="Corners" value={points.length} /></dl>;
   const check = (t: string) => positionProblem(parseLength(t, units));
   const field = (k: number, axis: "x" | "y", mm: number) => (
@@ -320,7 +322,8 @@ function TextProperties({ items }: { items: readonly number[] }) {
     return t.mirrored ? side === "top" : side === "bottom";
   });
   const size = (label: string, key: "width" | "height" | "thickness") => <LengthField label={label} value={has(key)} editable={editable} check={sizeProblem} onSet={(mm) => set({ [key]: mm }, label.toLowerCase())} />;
-  const place = (label: string, key: "x" | "y") => <LengthField label={label} value={has(key)} editable={free} check={positionProblem} onSet={(mm) => set({ [key]: mm }, "place")} />;
+  const y = has("y");
+  const place = (label: string, key: "x" | "y") => <LengthField label={label} value={key === "y" && y !== undefined ? live.yShown(y) : has(key)} editable={free} check={positionProblem} onSet={(mm) => set({ [key]: mm }, "place")} />;
   const rotation = has("rotation");
   const font = single === null ? null : live.text(single).font;
   return (

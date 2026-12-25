@@ -24,12 +24,14 @@ const STATUS: Record<ChangeSet["status"], { label: string; tone: "neutral" | "ac
 interface Props {
   designId: string;
   currentRevisionId: string | null;
+  /** Why the current revision's board can't be changed, or null when it can. */
+  readOnly: string | null;
   canEdit: boolean;
   /** The design's current revision changed (applied or rolled back). */
   onRevisionChanged: () => void;
 }
 
-export function ChangesPanel({ designId, currentRevisionId, canEdit, onRevisionChanged }: Props) {
+export function ChangesPanel({ designId, currentRevisionId, readOnly, canEdit, onRevisionChanged }: Props) {
   const client = useApi();
   const sets = useAsync((s) => client.changes.list(designId, s), [client, designId]);
   const applying = sets.data?.some((cs) => cs.status === "applying") ?? false;
@@ -49,12 +51,12 @@ export function ChangesPanel({ designId, currentRevisionId, canEdit, onRevisionC
           <div>
             <CardTitle>Changes</CardTitle>
             <p className="text-xs text-muted">
-              Applying a change set edits only the changed objects in your original KiCad file, verifies the result by re-reading it, and adds it as a new revision. Rolling back makes the previous revision current again; nothing is deleted.
+              Applying a change set edits only the changed objects in your original board file, verifies the result by re-reading it, and adds it as a new revision. Rolling back makes the previous revision current again; nothing is deleted.
             </p>
           </div>
         </CardHeader>
         {sets.data.length === 0 ? (
-          <EmptyState icon={<GitBranch />} title="No change sets yet" description="Edit the board in Studio, or accept optimization candidates and create a change set from the Optimize tab." />
+          <EmptyState icon={<GitBranch />} title="No change sets yet" description={readOnly ?? "Edit the board in Studio, or accept optimization candidates and create a change set from the Optimize tab."} />
         ) : null}
       </Card>
       {sets.data.map((cs) => (

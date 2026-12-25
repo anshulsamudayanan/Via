@@ -75,6 +75,7 @@ def start(
     )
     access.ensure_active(project)
     revision = design_svc.resolve_parsed_revision(db, design, None)
+    design_svc.require_writable(revision)
     config = configuration(db, project.id, objectives, constraints, options, weights)
     if build_quantity is not None:
         if consent.active_consent(db, project.id, ConsentScope.SUPPLIER_LOOKUP) is None:

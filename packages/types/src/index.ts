@@ -226,6 +226,9 @@ export interface KiCadReading {
   differences: { what: "components" | "pads" | "tracks" | "vias" | "zones" | "nets" | "copper_layers"; kicad: number; via: number | null }[];
 }
 
+/** Which way Y counts in a board's own tool. VIA's coordinates always count it down. */
+export type YAxis = "down" | "up";
+
 export interface Revision {
   id: string;
   design_id: string;
@@ -237,6 +240,11 @@ export interface Revision {
   parent_revision_id: string | null;
   status: RevisionStatus;
   source_format: string;
+  /** What people call that format, e.g. "EAGLE board". */
+  format_name: string;
+  /** Whether VIA can change boards of this format. The others can be looked at, compared and analysed. */
+  writable: boolean;
+  y_axis: YAxis;
   source_sha256: string;
   parser_version: string | null;
   schema_version: string | null;
@@ -307,7 +315,7 @@ export interface ImportResponse {
 
 export interface UploadLimits {
   max_upload_bytes: number;
-  formats: { id: string; name: string; extensions: string[] }[];
+  formats: { id: string; name: string; extensions: string[]; writable: boolean }[];
 }
 
 export interface BoardGeometry {
@@ -591,7 +599,7 @@ export interface StackupLayer {
 export interface PCBDesign {
   schema_version: string;
   engine_version: string;
-  source: { format: string; filename: string | null; sha256: string; size_bytes: number; y_axis: string; [k: string]: unknown };
+  source: { format: string; filename: string | null; sha256: string; size_bytes: number; y_axis: YAxis; [k: string]: unknown };
   title: string | null;
   layers: PcbLayerDef[];
   nets: { code: number; name: string }[];
@@ -701,6 +709,8 @@ export interface Finding {
 }
 
 export interface FindingDetail extends Finding {
+  /** For showing `region`, which counts Y down like all of VIA's coordinates. */
+  y_axis: YAxis;
   evidence: {
     kind: string;
     label: string;
@@ -720,7 +730,7 @@ export interface FindingDetail extends Finding {
 }
 
 /** A finding about the board as it is on someone's screen. */
-export interface BoardFinding extends Omit<FindingDetail, "run_id" | "project_id" | "design_id" | "revision_id" | "check_version" | "status_changed_at" | "inherited" | "created_at" | "history"> {
+export interface BoardFinding extends Omit<FindingDetail, "y_axis" | "run_id" | "project_id" | "design_id" | "revision_id" | "check_version" | "status_changed_at" | "inherited" | "created_at" | "history"> {
   /** The same finding in the revision's own analysis, where it can be reviewed. */
   stored_id: string | null;
   /** Whether the unsaved edits brought it. Null: nobody knows. */

@@ -73,7 +73,7 @@ function Many() {
         {b ? (
           <>
             <Prop label="Extent" value={`${formatLength(b.maxX - b.minX, state.units)} × ${len(b.maxY - b.minY)}`} />
-            <Prop label="Centre" value={`${formatLength((b.minX + b.maxX) / 2, state.units)}, ${formatLength((b.minY + b.maxY) / 2, state.units)}`} />
+            <Prop label="Centre" value={`${formatLength((b.minX + b.maxX) / 2, state.units)}, ${formatLength(controller.live.yShown((b.minY + b.maxY) / 2), state.units)}`} />
           </>
         ) : null}
       </dl>
@@ -121,7 +121,7 @@ function NetFacts({ net }: { net: number }) {
         <Prop label="Vias" value={n.vias} />
         {n.zones ? <Prop label="Zones" value={n.zones} /> : null}
         <Prop label="Track length" value={len(n.length)} />
-        <Prop label="Missing" value={missing === null ? "Unknown: this revision was stored without the copper of its pours" : missing ? `${missing} connection${missing === 1 ? "" : "s"}` : "Nothing"} mono={false} />
+        <Prop label="Missing" value={missing === null ? (controller.live.isKicad ? "Unknown: this revision was stored without the copper of its pours" : "Unknown: the file doesn't hold the copper of its zones") : missing ? `${missing} connection${missing === 1 ? "" : "s"}` : "Nothing"} mono={false} />
       </dl>
       <SectionTitle>Constraints</SectionTitle>
       {classes.length ? classes.map((c) => <ClassFacts key={c.name} c={c} />) : <p className="px-3 py-2 text-xs text-muted">This revision has no net class for this net.</p>}
@@ -177,7 +177,7 @@ function OpenOutline() {
     <>
       <span className="text-warning">Open at</span>
       {gaps.slice(0, MAX_GAPS).map(([x, y], k) => (
-        <button key={k} type="button" onClick={() => controller.goTo(x, y)} title="Show this place" className="block font-mono text-accent hover:underline">{formatLength(x, state.units)}, {formatLength(y, state.units)}</button>
+        <button key={k} type="button" onClick={() => controller.goTo(x, y)} title="Show this place" className="block font-mono text-accent hover:underline">{formatLength(x, state.units)}, {formatLength(controller.live.yShown(y), state.units)}</button>
       ))}
       {gaps.length > MAX_GAPS ? <span className="block text-muted">and {gaps.length - MAX_GAPS} more</span> : null}
     </>

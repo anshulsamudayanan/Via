@@ -22,7 +22,7 @@ import { Leftovers } from "@/lib/studio/leftovers";
 import { clampPanel, loadPanels, loadPrefs, PANEL_LIMITS, type PanelPrefs, savePanels, savePrefs } from "@/lib/studio/preferences";
 import { Proposals } from "@/lib/studio/proposals";
 import { UnsentEdits } from "@/lib/studio/unsent";
-import { kicadSays, POLL_MS, readAgain } from "@/lib/revisions";
+import { cantWrite, kicadSays, POLL_MS, readAgain } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 import { BottomPanel } from "./bottom-panel";
@@ -188,6 +188,8 @@ function BoardGate(props: OpenProps) {
 function whyReadOnly({ project, design, revision }: OpenProps, board: StudioBoard): string | null {
   if (project.my_role === "viewer") return "You can view this project, but not edit it.";
   if (project.archived_at) return "This project is archived.";
+  const cant = cantWrite(revision);
+  if (cant) return cant;
   if (revision.id !== design.current_revision?.id) return "Only the current revision can be edited.";
   if (!board.scene.stableIds) return "An older version of VIA has read this file, and reading it again didn't work. Upload the board again to edit it.";
   return null;
@@ -225,7 +227,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
     const checks = new Checks(...about, finding);
     const proposals = new Proposals(...about);
     const comparison = new Comparison(client, design.id, revision, controller, sync !== null, other);
-    return { controller, sync, checks, proposals, assistant: new Assistant(...about, checks, proposals), comparison, leftovers };
+    return { controller, sync, checks, proposals, assistant: new Assistant(client, design.id, revision.id, controller, revision.writable ? sync : null, checks, proposals), comparison, leftovers };
   });
   const [panels, setPanels] = useState<PanelPrefs>(() => {
     const last = loadPanels(window.matchMedia("(max-width: 1023px)").matches);

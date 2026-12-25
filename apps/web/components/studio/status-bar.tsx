@@ -41,9 +41,9 @@ export function StatusBar() {
   const wrong = tool && drawing.problem;
   return (
     <section aria-label="Status" className="flex h-6 shrink-0 items-center gap-4 overflow-hidden border-t border-border px-3 text-[11px] whitespace-nowrap text-muted">
-      <span className="font-mono tabular-nums" title="Position in the board file's coordinates. Y increases downwards, as in KiCad.">
+      <span className="font-mono tabular-nums" title={`Position as the board's own tool shows it. Y increases ${controller.live.yShown(1) < 0 ? "upwards" : "downwards"}.`}>
         <span className="text-subtle">X</span> <span className="inline-block w-[4.5rem] text-right">{at ? length(at[0]) : "-"}</span>
-        <span className="ml-3 text-subtle">Y</span> <span className="inline-block w-[4.5rem] text-right">{at ? length(at[1]) : "-"}</span>
+        <span className="ml-3 text-subtle">Y</span> <span className="inline-block w-[4.5rem] text-right">{at ? length(controller.live.yShown(at[1])) : "-"}</span>
         <span className="ml-1.5">{state.units}</span>
       </span>
       {move ? (
@@ -90,8 +90,9 @@ const Problem = ({ text }: { text: string }) => (
 
 /** Zones whose copper isn't what KiCad would make of them now, and the way to have it make that. */
 function ZoneStatus(): ReactNode {
-  const { sync, state } = useStudio();
+  const { controller, sync, state } = useStudio();
   const { filling, why, outdated, unfilled } = useFilling();
+  if (!controller.live.isKicad) return null; // no zone has copper in its file, and nothing here can give it any
   if (filling) return <span className="flex items-center gap-1.5"><Spinner label="" />Filling zones</span>;
   const text = outdated ? "Zones out of date" : unfilled.length ? `${unfilled.length} zone${unfilled.length === 1 ? "" : "s"} without copper` : null;
   if (!text) return null;

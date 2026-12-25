@@ -108,17 +108,23 @@ class DetourCheck(Check):
 
 class NetClassWidthCheck(Check):
     id = "netclass_track_width"
-    version = "1.0.0"
+    version = "1.1.0"
     category = Category.DESIGN_RULES
     title = "Tracks narrower than their net class"
-    description = "Tracks narrower than their net class's track width (needs the project's .kicad_pro)."
+    description = "Tracks narrower than their net class's track width (which KiCad keeps in the project's .kicad_pro)."
 
     def skip_reason(self, ctx: AnalysisContext) -> str | None:
-        if ctx.design.constraints.rules_source != "project_file":
+        if ctx.design.source.format == "kicad" and ctx.design.constraints.rules_source != "project_file":
             return "Needs the project's net classes; upload the KiCad project as a .zip."
         return None
 
     def run(self, ctx: AnalysisContext) -> Iterable[Finding]:
+        rule = ctx.design.source.format == "eagle"
+        meaning = (
+            "EAGLE takes a net class's width as the least that is allowed on its nets, so its own design rule check reports these tracks as well."
+            if rule
+            else "A net class's track width is the designer's intended width (for current or impedance). KiCad uses it as the default, not a minimum, so narrower segments are allowed, often to neck down into fine-pitch pads, but on power nets they can be bottlenecks."
+        )
         width_of: dict[str, tuple[str, float]] = {}
         for nc in ctx.design.constraints.net_classes:
             if nc.track_width:
@@ -132,12 +138,14 @@ class NetClassWidthCheck(Check):
             cls, width = width_of[net]
             worst = min(t.width for t in ts)
             yield Finding(
-                check_id=self.id, rule="narrower_than_netclass", category=self.category, severity=Severity.LOW,
+                check_id=self.id, rule="narrower_than_netclass", category=self.category,
+                severity=Severity.MEDIUM if rule else Severity.LOW,
                 title=f"{net}: tracks narrower than net class {cls} ({width:g} mm)",
                 description=f"{len(ts)} track segment(s) on {net} are narrower than the {width:g} mm of net class {cls}; the narrowest is {worst:g} mm.",
-                explanation="A net class's track width is the designer's intended width (for current or impedance). KiCad uses it as the default, not a minimum, so narrower segments are allowed, often to neck down into fine-pitch pads, but on power nets they can be bottlenecks.",
+                explanation=meaning,
                 objects=[ObjectRef(kind=ObjectKind.NET, id=net, label=net), *_track_refs(ts)],
-                nets=[net], region=_region(ts), verification=Verification.HEURISTIC, confidence=0.7,
+                nets=[net], region=_region(ts),
+                verification=Verification.VERIFIED if rule else Verification.HEURISTIC, confidence=0.95 if rule else 0.7,
                 evidence=[Evidence(kind="measurement", label="Narrowest track", value=f"{worst:g} mm", numeric_value=worst, unit="mm", expected=f">= {width:g} mm"),
                           Evidence(kind="rule", label=f"Net class {cls} track width", value=f"{width:g} mm", numeric_value=width, unit="mm")],
             ).with_fingerprint(net)  # fmt: skip

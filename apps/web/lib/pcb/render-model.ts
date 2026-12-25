@@ -14,9 +14,9 @@
  * in the model, which is how the renderer knows what to trace again.
  */
 
-import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, PcbLayerDef, Side, ZoneFill } from "@via/types";
+import type { Footprint, Graphic, LayerKind, Pad, PCBDesign, PcbLayerDef, Side, YAxis, ZoneFill } from "@via/types";
 
-import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, rectPolygon, rotate, roundRectPolygon, stadiumPolygon } from "./geometry";
+import { arcPolyline, type Bounds, emptyBounds, extend, extendFlat, isEmpty, octagonPolygon, rectPolygon, rotate, roundRectPolygon, stadiumPolygon } from "./geometry";
 import type { TextPlace } from "./text-size";
 
 export interface StrokeGroup {
@@ -118,6 +118,8 @@ export interface RenderModel {
   holes: Holes;
   components: RenderComponent[];
   counts: { tracks: number; pads: number; vias: number; zones: number; components: number };
+  /** Which way Y counts in the board's own tool. Everything drawn counts it down. */
+  yAxis: YAxis;
 }
 
 // ------------------------------------------------------------------ layer order
@@ -172,6 +174,7 @@ export function padOutline(pad: Pad): PadOutline {
   if (pad.shape === "circle" || (pad.shape === "oval" && Math.abs(w - h) < 1e-9)) return { circle: { x, y, r: w / 2, width: 0 } };
   if (pad.shape === "oval") return { polygon: stadiumPolygon(x, y, w, h, pad.rotation) };
   if (pad.shape === "roundrect" && pad.roundrect_ratio) return { polygon: roundRectPolygon(x, y, w, h, pad.roundrect_ratio, pad.rotation) };
+  if (pad.shape === "octagon") return { polygon: octagonPolygon(x, y, w, pad.rotation) };
   // rect; and trapezoid, chamfered_rect, custom: drawn as their (rotated) bounding rectangle.
   return { polygon: rectPolygon(x, y, w, h, pad.rotation) };
 }
@@ -403,6 +406,7 @@ export function buildRenderModel(design: PCBDesign, alsoLayers: (used: string[])
     holes: parts.holes,
     components,
     counts: { tracks: design.tracks.length, pads: components.reduce((n, c) => n + c.pads.length, 0), vias: vias.length, zones: zoneCount, components: components.length },
+    yAxis: design.source.y_axis,
   };
 }
 

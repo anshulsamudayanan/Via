@@ -119,7 +119,7 @@ export function UploadPanel({ projectId, designId, onUploaded, onSettled }: Prop
   }
 
   const busy = stage.kind === "uploading";
-  const accept = limits.data?.formats.flatMap((f) => f.extensions).join(",") ?? ".kicad_pcb";
+  const accept = limits.data?.formats.flatMap((f) => f.extensions).join(",");
 
   return (
     <Card>
@@ -138,7 +138,7 @@ export function UploadPanel({ projectId, designId, onUploaded, onSettled }: Prop
         >
           <UploadCloud className="size-6 text-subtle" aria-hidden="true" />
           <p className="text-sm">
-            {designId ? "Drop a new revision here" : "Drop a KiCad project (.zip) or board file here"}, or{" "}
+            {designId ? "Drop a new revision here" : "Drop a KiCad project (.zip), a KiCad board or an EAGLE board here"}, or{" "}
             <button
               type="button"
               className="text-accent hover:underline disabled:opacity-50"

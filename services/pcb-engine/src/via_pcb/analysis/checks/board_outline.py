@@ -19,10 +19,11 @@ class BoardOutlineCheck(Check):
     version = "1.0.0"
     category = Category.BOARD_OUTLINE
     title = "Board outline"
-    description = "The board needs one closed outline on Edge.Cuts: it defines the shape the fabricator cuts."
+    description = "The board needs one closed outline: it defines the shape the fabricator cuts."
 
     def run(self, ctx: AnalysisContext) -> Iterable[Finding]:
         outline = ctx.design.outline
+        edge = ctx.layer_label("Edge.Cuts")
         if not outline.graphics:
             bbox = ctx.design.bbox
             yield Finding(
@@ -31,15 +32,15 @@ class BoardOutlineCheck(Check):
                 category=self.category,
                 severity=Severity.HIGH,
                 title="No board outline",
-                description="The design has no graphics on the Edge.Cuts layer.",
+                description=f"The design has no graphics on the {edge} layer.",
                 explanation=(
-                    "Fabricators cut the board along the Edge.Cuts outline. Without it the board size and "
+                    f"Fabricators cut the board along the {edge} outline. Without it the board size and "
                     "shape are undefined, and copper-to-edge clearance can't be checked."
                 ),
-                objects=[ObjectRef(kind=ObjectKind.OUTLINE, id="Edge.Cuts", label="Edge.Cuts")],
+                objects=[ObjectRef(kind=ObjectKind.OUTLINE, id="Edge.Cuts", label=edge)],
                 region=Region(bbox=bbox) if bbox else None,
-                evidence=[Evidence(kind="source_data", label="Edge.Cuts graphics", value="0", numeric_value=0)],
-                suggested_resolution="Draw a closed board outline on Edge.Cuts.",
+                evidence=[Evidence(kind="source_data", label=f"{edge} graphics", value="0", numeric_value=0)],
+                suggested_resolution=f"Draw a closed board outline on {edge}.",
             ).with_fingerprint()
             return
         if outline.closed:
@@ -47,7 +48,7 @@ class BoardOutlineCheck(Check):
         dangling = _dangling_endpoints(outline.graphics)
         evidence = [
             Evidence(
-                kind="source_data", label="Edge.Cuts graphics", value=str(len(outline.graphics)),
+                kind="source_data", label=f"{edge} graphics", value=str(len(outline.graphics)),
                 numeric_value=len(outline.graphics),
             ),
             Evidence(
@@ -67,14 +68,14 @@ class BoardOutlineCheck(Check):
             severity=Severity.HIGH,
             title="Board outline is not closed",
             description=(
-                f"The Edge.Cuts outline has {len(dangling)} endpoint(s) that don't meet another outline "
+                f"The {edge} outline has {len(dangling)} endpoint(s) that don't meet another outline "
                 "segment, so it doesn't enclose an area."
             ),
             explanation=(
                 "An open outline has no defined inside: fabrication tools may reject it or cut the wrong shape, "
                 "and board area and edge clearances can't be computed."
             ),
-            objects=[ObjectRef(kind=ObjectKind.OUTLINE, id="Edge.Cuts", label="Edge.Cuts")],
+            objects=[ObjectRef(kind=ObjectKind.OUTLINE, id="Edge.Cuts", label=edge)],
             region=Region(bbox=outline.bbox, points=dangling, layers=["Edge.Cuts"]) if outline.bbox else None,
             evidence=evidence,
             suggested_resolution="Join the marked endpoints so the outline forms closed loops.",

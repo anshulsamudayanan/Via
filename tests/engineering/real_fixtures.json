@@ -1,5 +1,5 @@
 {
-  "description": "Real KiCad-generated boards and project files (.kicad_pro, from KiCad 6 on) used for internal validation. Downloaded by scripts/fetch_real_fixtures.py into tests/engineering/real/ (git-ignored). Not redistributed with VIA.",
+  "description": "Real KiCad-generated boards and project files (.kicad_pro, from KiCad 6 on), and a real EAGLE board, used for internal validation. Downloaded by scripts/fetch_real_fixtures.py into tests/engineering/real/ (git-ignored). Not redistributed with VIA.",
   "fixtures": [
     {
       "file": "pic_programmer_5.1.12.kicad_pcb",
@@ -116,6 +116,15 @@
       "kicad_tag": "9.0.0",
       "source_ext": ".kicad_pro",
       "sha256": "bf1334e9a914a6f633f7e546394eb3134e3e4d38756f4fa8cce70ab912e7f15a"
+    },
+    {
+      "file": "adafruit_aht20.brd",
+      "project": "adafruit_aht20",
+      "kicad_tag": "9.0.0",
+      "source_ext": ".brd",
+      "path": "qa/data/pcbnew/plugins/eagle/Adafruit-AHT20-PCB/Adafruit AHT20 Temperature & Humidity.brd",
+      "sha256": "e62842f51add3bb27446ef5ceb85fb929e1063e842dc5c9f1e9974b1be3482d2",
+      "license": "CC BY-SA 3.0 Unported, Adafruit (license.txt beside the board)"
     }
   ],
   "source": "https://gitlab.com/kicad/code/kicad (demos/<project>/<project>.kicad_pcb at the given tag)",

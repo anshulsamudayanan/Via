@@ -127,6 +127,18 @@ def resolve_parsed_revision(db: Session, design: Design, revision_id: uuid.UUID 
     return revision
 
 
+def require_writable(revision: DesignRevision) -> None:
+    """Refuse to change a board that VIA couldn't write back into its file."""
+    adapter = get_registry().get(revision.source_format)
+    if not adapter.writable:
+        raise APIError(
+            409,
+            "format_read_only",
+            f"VIA reads and analyses this {adapter.display_name}, but can't write the format yet, so the board can't "
+            "be changed here.",
+        )
+
+
 # ----------------------------------------------------------------- serialization
 
 
@@ -139,6 +151,7 @@ def revision_out(db: Session, revision: DesignRevision) -> RevisionOut:
     source = db.scalar(
         select(DesignFile).where(DesignFile.revision_id == revision.id, DesignFile.kind == DesignFileKind.SOURCE)
     )
+    adapter = get_registry().get(revision.source_format)
     return RevisionOut(
         id=revision.id,
         design_id=revision.design_id,
@@ -148,6 +161,9 @@ def revision_out(db: Session, revision: DesignRevision) -> RevisionOut:
         parent_revision_id=revision.parent_revision_id,
         status=revision.status,
         source_format=revision.source_format,
+        format_name=adapter.display_name,
+        writable=adapter.writable,
+        y_axis=adapter.y_axis,
         source_sha256=revision.source_sha256,
         parser_version=revision.parser_version,
         schema_version=revision.schema_version,

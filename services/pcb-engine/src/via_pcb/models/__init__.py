@@ -7,9 +7,10 @@ this model, never vendor formats.
 Conventions
 -----------
 * Units: millimetres for lengths, mm² for areas, degrees for angles.
-* Coordinates: board space, origin and axis direction as in the source tool
-  (KiCad: +X right, +Y down). ``source.y_axis`` records the direction so
-  consumers can flip if needed.
+* Coordinates: board space, origin as in the source tool, always +X right and
+  +Y down. ``source.y_axis`` says which way Y counts in the source: with "up"
+  (EAGLE) the source's Y is minus the model's, which is for showing coordinates
+  the way the tool does.
 * All positions are *absolute* (footprint-local coordinates are resolved by the
   adapter).
 * Object identity (schema 1.1+): components, pads, tracks, vias and zones, and the
@@ -108,7 +109,12 @@ class Drill(_Model):
 class Pad(_Model):
     number: str
     type: PadType
-    shape: str
+    shape: str = Field(
+        description=(
+            "circle | oval | rect | roundrect | octagon (regular, as wide as size.x; EAGLE) | trapezoid | "
+            "chamfered_rect | custom"
+        )
+    )
     position: Point
     rotation: float = 0.0
     size: Point
@@ -258,7 +264,9 @@ class Zone(_Model):
     layers: list[str]
     outline: list[Point]
     area: float = Field(description="Area of the outline polygon in mm²")
-    filled: bool = False
+    filled: bool = Field(
+        default=False, description="Whether it is meant to hold copper: see ``fills`` for what is there"
+    )
     keepout: bool = False
     name: str | None = None
     id: str | None = Field(default=None, description="Stable reference (schema 1.1+)")
@@ -283,7 +291,11 @@ class Zone(_Model):
     smoothing_radius: float | None = None
     hatched: bool = Field(default=False, description="Filled with a grid instead of solid copper (1.3+)")
     fills: list[ZoneFill] | None = Field(
-        default=None, description="The zone's copper; empty when it isn't filled, None when not recorded (schema < 1.2)"
+        default=None,
+        description=(
+            "The zone's copper; empty when it isn't filled, None when not recorded (schema < 1.2, or a format that "
+            "doesn't store it, such as EAGLE's)"
+        ),
     )
 
 
@@ -302,7 +314,7 @@ class SourceInfo(_Model):
     filename: str | None = None
     sha256: str = Field(description="SHA-256 of the exact source bytes")
     size_bytes: int
-    y_axis: str = "down"
+    y_axis: str = Field(default="down", description="down | up: which way Y counts in the source")
     board_file: str | None = Field(default=None, description="Board file inside a project archive (schema 1.1+)")
     project_files: list[str] = Field(
         default_factory=list, description="Other project files used, e.g. the .kicad_pro (schema 1.1+)"
@@ -330,7 +342,9 @@ class Stackup(_Model):
 
 
 class NetClass(_Model):
-    """A net class from the board file (KiCad 5) or the project file (KiCad 6+)."""
+    """A net class from the board file (KiCad 5, EAGLE) or the project file (KiCad 6+).
+
+    KiCad takes its widths and drills as defaults for new tracks and vias, EAGLE as the least it allows."""
 
     name: str
     clearance: float | None = None
@@ -346,7 +360,7 @@ class NetClass(_Model):
 
 
 class DesignRules(_Model):
-    """Board-wide minimums from the KiCad project file (``board.design_settings.rules``), in mm."""
+    """Board-wide minimums in mm: from the KiCad project file (``board.design_settings.rules``) or EAGLE's own rules."""
 
     min_clearance: float | None = None
     min_track_width: float | None = None
@@ -391,8 +405,9 @@ class DesignConstraints(_Model):
     Only fields actually found are set; ``None`` means "not present in this source",
     never "zero". KiCad 6+ keeps most rules in the ``.kicad_pro`` project file (and custom
     rules in ``.kicad_dru``); those are only available when a project archive is imported.
-    ``rules_source`` says where the rules came from: ``board_file`` (board file only, so
-    KiCad's defaults apply to anything else) or ``project_file``.
+    ``rules_source`` says where the rules came from: ``board_file`` (for a KiCad board
+    KiCad's defaults then apply to anything else; an EAGLE board has all its rules in
+    itself) or ``project_file``.
     """
 
     board_thickness: float | None = None

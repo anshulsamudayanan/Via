@@ -73,7 +73,7 @@ class PadsWithoutNetCheck(Check):
 
 class CopperIslandsCheck(Check):
     id = "copper_islands"
-    version = "1.1.0"
+    version = "1.2.0"
     category = Category.CONNECTIVITY
     title = "Unrouted connections"
     description = (
@@ -100,20 +100,28 @@ class CopperIslandsCheck(Check):
             ends = [Point(x=x, y=y) for _, *line in gaps for x, y in line]
             doubt = ""
             if copper.unknown:
-                doubt = " This net has a filled zone whose copper VIA hasn't stored, so some of it may be joined."
+                doubt = " This net has a filled zone whose copper isn't stored, so all of it may be joined already."
             elif net in unfilled:
                 doubt = " This net has a zone that isn't filled in this file. Filling it may join some of it."
             elif any(p.id in approx_pads for _, p in all_pads):
-                doubt = " A pad of this net has a shape VIA only knows roughly, so check it in KiCad."
+                doubt = " A pad of this net has a shape VIA only knows roughly, so check it in your PCB tool."
             yield Finding(
                 check_id=self.id,
-                rule="net_not_connected",
+                rule="net_depends_on_zones" if copper.unknown else "net_not_connected",
                 category=self.category,
-                severity=Severity.MEDIUM if doubt else Severity.HIGH,
-                title=f"Net {net} isn't fully connected",
+                severity=Severity.INFO if copper.unknown else Severity.MEDIUM if doubt else Severity.HIGH,
+                title=(
+                    f"Net {net} depends on its zones to be connected"
+                    if copper.unknown
+                    else f"Net {net} isn't fully connected"
+                ),
                 description=(
                     f"The copper of net {net} ({len(all_pads)} pads) is in {len(groups)} separate groups; "
-                    f"{copper.missing} connection(s) are missing."
+                    + (
+                        f"VIA can't tell which of the {copper.missing} connection(s) between them its zones make."
+                        if copper.unknown
+                        else f"{copper.missing} connection(s) are missing."
+                    )
                 ),
                 explanation=(
                     "Everything on one net must be joined by copper. Unjoined groups mean the board doesn't "
@@ -138,7 +146,7 @@ class CopperIslandsCheck(Check):
                     points=ends,
                 ),
                 verification=Verification.HEURISTIC if doubt else Verification.VERIFIED,
-                confidence=0.6 if doubt else 0.95,
+                confidence=0.4 if copper.unknown else 0.6 if doubt else 0.95,
                 evidence=[
                     Evidence(
                         kind="measurement",
@@ -156,7 +164,11 @@ class CopperIslandsCheck(Check):
                         unit="mm",
                     ),
                 ],
-                suggested_resolution="Route the missing connections (the markers show where they are shortest).",
+                suggested_resolution=(
+                    "Fill the zones in your PCB tool and look for airwires that are left."
+                    if copper.unknown
+                    else "Route the missing connections (the markers show where they are shortest)."
+                ),
             ).with_fingerprint(net)
 
 

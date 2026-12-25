@@ -31,6 +31,7 @@ from via_api.models.enums import RevisionStatus
 from via_api.parsing.importer import source_file
 from via_api.parsing.sandbox import SandboxLimits, run_bundler, run_filler
 from via_api.storage import ObjectNotFoundError, StorageBackend, StorageError
+from via_pcb.adapters import KiCadAdapter
 
 logger = logging.getLogger("via_api.eda")
 
@@ -38,6 +39,7 @@ logger = logging.getLogger("via_api.eda")
 #: More than this is no answer to a board VIA accepts (118,000 corners of copper are 4 MB).
 MAX_ANSWER_BYTES = 128 * 1024 * 1024
 BUSY_WAIT_SECONDS = 60
+NOT_KICAD = {"error": "KiCad's design rule check needs a KiCad board. VIA's own checks ran on this one."}
 NO_DRC = {"error": "KiCad DRC isn't configured on this server (VIA_EDA_URL is not set)."}
 
 
@@ -180,6 +182,8 @@ def open_revision(
     """Have KiCad open the file of an uploaded revision, and keep the answer. Commits."""
     if revision.status != RevisionStatus.READY or revision.kicad is not None:
         return
+    if revision.source_format != KiCadAdapter.format_id:
+        return
     try:
         revision.kicad = open_board(*_file_of(db, storage, revision), settings, limits)
     except LookupError as exc:
@@ -205,6 +209,8 @@ def kicad_drc_input(
     db: Session, storage: StorageBackend, revision: DesignRevision, settings: Settings, limits: SandboxLimits
 ) -> dict[str, Any]:
     """What the ``kicad_drc`` check needs: ``{report, rules, kicad_version, duration_seconds}`` or ``{error}``."""
+    if revision.source_format != KiCadAdapter.format_id:
+        return NOT_KICAD
     if not settings.eda_url:
         return NO_DRC
     try:

@@ -39,12 +39,13 @@ export function ProjectComponentsSection({ project }: { project: Project }) {
   const designs = useAsync((s) => client.designs.list(project.id, s), [client, project.id]);
   const parsed = (designs.data ?? []).filter((d) => d.current_revision);
   const [selected, setSelected] = useState<string | null>(null);
-  const designId = selected ?? parsed[0]?.id ?? null;
+  const design = parsed.find((d) => d.id === selected) ?? parsed[0];
+  const designId = design?.id;
 
   if (designs.error) return <ErrorState title="Couldn't load designs" description={errorMessage(designs.error)} />;
   if (!designs.data) return <Skeleton className="h-32 w-full" />;
   if (!designId) {
-    return <EmptyState icon={<Cpu />} title="No parsed designs yet" description="Components appear here after a KiCad board in this project has been parsed." />;
+    return <EmptyState icon={<Cpu />} title="No parsed designs yet" description="Components appear here after a board in this project has been parsed." />;
   }
   return (
     <div className="space-y-3">
@@ -61,7 +62,7 @@ export function ProjectComponentsSection({ project }: { project: Project }) {
           )}
         </Field>
       ) : null}
-      <ComponentsTable key={designId} designId={designId} />
+      <ComponentsTable key={designId} designId={designId} yAxis={design.current_revision!.y_axis} />
     </div>
   );
 }

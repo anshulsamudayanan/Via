@@ -102,9 +102,9 @@ export function FirstRun({ newProject }: { newProject: (trigger: ReactNode) => R
             <Step n={1} title="Create a project">
               A workspace for one board or product.
             </Step>
-            <Step n={2} title="Upload a KiCad board">
-              A <code className="font-mono text-foreground">.kicad_pcb</code> file, or a zipped project with its <code className="font-mono text-foreground">.kicad_pro</code>{" "}
-              design rules.
+            <Step n={2} title="Upload a KiCad or EAGLE board">
+              A <code className="font-mono text-foreground">.kicad_pcb</code> file, a zipped project with its <code className="font-mono text-foreground">.kicad_pro</code>{" "}
+              design rules, or an EAGLE <code className="font-mono text-foreground">.brd</code>.
             </Step>
             <Step n={3} title="Run an analysis">
               Deterministic checks that name the exact objects, the measured value and the rule.

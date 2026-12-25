@@ -85,6 +85,7 @@ def _open(
     design, project, _ = design_svc.get_design(db, ctx.user.id, design_id, ProjectRole.EDITOR, action="edit designs")
     access.ensure_active(project)
     revision = design_svc.resolve_parsed_revision(db, design, revision_id)
+    design_svc.require_writable(revision)
     draft = find(db, ctx.user.id, revision.id, lock=True)
     if draft is not None and draft.change_set_id is not None:
         cs = db.get(ChangeSet, draft.change_set_id)

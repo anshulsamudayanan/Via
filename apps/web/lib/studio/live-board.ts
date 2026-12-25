@@ -12,6 +12,7 @@
 import type { DraftFill, Footprint, Pad, PcbLayerDef, Point } from "@via/types";
 
 import type { StudioBoard } from "@/lib/pcb/board-loader";
+import { yShown } from "@/lib/pcb/coordinates";
 import { circleThrough } from "@/lib/pcb/geometry";
 import {
   addGraphic, addStroke, type Circle, emptyLayer, fillCorners, finished, inOrder, type KindOf, layerKinds, type LayerPrims, NO_PARTS, NO_ZONES, partShapes, type RenderComponent,
@@ -115,6 +116,16 @@ export class LiveBoard {
     this.nowhere = this.writer.layerSet([]);
     this.copper = new Copper(scene, info.layers, this.pad);
     for (let i = 0; i < scene.count; i++) if (scene.kind[i] === KIND.component) this.partAt[scene.source[i]!] = i;
+  }
+
+  /** Whether it is a KiCad board. Others can only be looked at, and their files hold no copper for zones. */
+  get isKicad(): boolean {
+    return this.board.info.source.format === "kicad";
+  }
+
+  /** Y as the board's own tool counts it, for showing. Only boards that count it down like VIA can be edited. */
+  yShown(y: number): number {
+    return yShown(y, this.board.info.source.y_axis);
   }
 
   /** The scene as the revision has it, for comparing. */

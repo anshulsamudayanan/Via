@@ -153,6 +153,12 @@ class AnalysisContext:
             return ManufacturingProfile.model_validate(raw)
         return BUILTIN[DEFAULT_PROFILE]
 
+    def layer_label(self, name: str) -> str:
+        """What the board's own tool calls a layer. In KiCad that is the model's name for it."""
+        if self.design.source.format == "kicad":
+            return name
+        return next((la.user_name for la in self.design.layers if la.name == name and la.user_name), name)
+
     @property
     def kicad_file_version(self) -> int | None:
         v = self.design.source.format_version

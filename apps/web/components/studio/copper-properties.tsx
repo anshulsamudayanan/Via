@@ -67,9 +67,9 @@ export function CopperProperties({ items }: { items: readonly number[] }) {
       />
     );
   };
-  const position = (label: string, mm: number, free: boolean, onSet: (mm: number) => void) => (
+  const position = (label: string, axis: "x" | "y", mm: number, free: boolean, onSet: (mm: number) => void) => (
     <TextField
-      key={label} label={label} unit={units} editable={editable && free && !locked} value={exactLength(mm, units)} shown={`${formatLength(mm, units)} ${units}`}
+      key={label} label={label} unit={units} editable={editable && free && !locked} value={exactLength(mm, units)} shown={`${formatLength(axis === "y" ? controller.live.yShown(mm) : mm, units)} ${units}`}
       check={(t) => positionProblem(parseLength(t, units))} onCommit={(t) => onSet(parseLength(t, units)!)}
     />
   );
@@ -125,8 +125,8 @@ export function CopperProperties({ items }: { items: readonly number[] }) {
         <>
           <SectionTitle>Placement</SectionTitle>
           <dl className="py-1">
-            {vias.map((v) => (["x", "y"] as const).map((axis) => position(axis.toUpperCase(), v[axis], true, (mm) => editor.moveTo(single, { [axis]: mm }))))}
-            {tracks.map((t) => (["start", "end"] as const).map((which: TrackEnd) => (["x", "y"] as const).map((axis: keyof Point) => position(`${words(which)} ${axis.toUpperCase()}`, t[which][axis], !arcs, (mm) => editor.moveEnd(single, which, { [axis]: mm })))))}
+            {vias.map((v) => (["x", "y"] as const).map((axis) => position(axis.toUpperCase(), axis, v[axis], true, (mm) => editor.moveTo(single, { [axis]: mm }))))}
+            {tracks.map((t) => (["start", "end"] as const).map((which: TrackEnd) => (["x", "y"] as const).map((axis: keyof Point) => position(`${words(which)} ${axis.toUpperCase()}`, axis, t[which][axis], !arcs, (mm) => editor.moveEnd(single, which, { [axis]: mm })))))}
           </dl>
           {arcs && editable ? <p className="px-3 text-[11px] leading-relaxed text-subtle">Arcs stay where they are: VIA can&apos;t reshape them yet.</p> : null}
           <button type="button" onClick={() => controller.selectChain(single)} className="mx-3 my-1 text-xs text-accent hover:underline">Select all of it, up to its pads</button>

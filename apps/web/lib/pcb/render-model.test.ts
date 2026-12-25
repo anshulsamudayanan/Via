@@ -68,6 +68,14 @@ describe("buildRenderModel (reference board)", () => {
     expect(model.holes.circles.map((h) => h.r).sort()).toEqual([0.5, 0.5, 1.6]);
   });
 
+  it("draws octagonal pads by what they measure across their flat sides", () => {
+    const eight = { ...design.components[0]!.pads[0]!, shape: "octagon", position: { x: 10, y: 20 }, size: { x: 2, y: 2 }, rotation: 0 };
+    const at = (rotation: number) => padOutline({ ...eight, rotation }).polygon!.map((v) => Number(v.toFixed(3)));
+    // Half a side is tan(22.5°) = 0.414 of the 1 mm from the middle to a flat side.
+    expect(at(0)).toEqual([11, 20.414, 10.414, 21, 9.586, 21, 9, 20.414, 9, 19.586, 9.586, 19, 10.414, 19, 11, 19.586]);
+    expect(at(90).slice(0, 4)).toEqual([10.414, 19, 11, 19.586]); // a quarter turn puts it onto itself
+  });
+
   it("moves the copper by a drill offset, not the hole", () => {
     // KiCad: at 90 degrees the offset (0.5, 0.1) points to (0.1, -0.5) on the board.
     const d = structuredClone(design);

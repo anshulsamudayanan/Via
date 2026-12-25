@@ -2,13 +2,13 @@
  * Exact shapes: what touches what, and how far things are apart.
  *
  * A shape is a line and how far copper reaches around it, as in via_pcb/analysis/shapes.py. That is exact for
- * tracks, vias, and round, oval, rectangular and rounded pads; arcs are cut into straight pieces that stray by 2 µm at
+ * tracks, vias, and round, oval, rectangular, rounded and octagonal pads; arcs are cut into straight pieces that stray by 2 µm at
  * most. Trapezoid, chamfered and custom pads count as their bounding rectangle, which is all VIA reads of them.
  */
 
 import type { Pad } from "@via/types";
 
-import { type Bounds, emptyBounds, extendFlat, rotate, type Vec } from "@/lib/pcb/geometry";
+import { type Bounds, emptyBounds, extendFlat, octagonPolygon, rotate, type Vec } from "@/lib/pcb/geometry";
 
 export interface Shape {
   /** x and y of each of its points. A round pad is a line without length. */
@@ -25,11 +25,18 @@ const NM = 1e-6;
 export const segment = (x1: number, y1: number, x2: number, y2: number, reach: number): Shape => ({ line: [x1, y1, x2, y2], reach, filled: false });
 export const disc = (x: number, y: number, reach: number): Shape => segment(x, y, x, y, reach);
 
-/** Every pad VIA knows exactly is a rectangle with its corners rounded: by nothing, by half its width, or in between. */
+/**
+ * Every pad VIA knows exactly is a rectangle with its corners rounded (by nothing, by half its width, or in between),
+ * or an octagon.
+ */
 export function padShape(p: Pad): Shape {
   // KiCad's drill offset moves the copper, along the pad's own axes; the hole stays at the pad's position.
   const [dx, dy] = rotate([p.drill?.offset?.x ?? 0, p.drill?.offset?.y ?? 0], p.rotation);
   const w = p.size.x;
+  if (p.shape === "octagon") {
+    const line = octagonPolygon(p.position.x + dx, p.position.y + dy, w, p.rotation);
+    return { line: [...line, line[0]!, line[1]!], reach: 0, filled: true };
+  }
   const h = p.shape === "circle" ? w : p.size.y;
   const ratio = p.shape === "circle" || p.shape === "oval" ? 0.5 : p.shape === "roundrect" ? Math.min(Math.max(p.roundrect_ratio ?? 0, 0), 0.5) : 0;
   const reach = ratio * Math.min(w, h);

@@ -82,7 +82,7 @@ via/
     types/                        ✅ TS mirror of API schemas
     api-client/                   ✅ typed fetch client (error envelope, CSRF header)
   services/
-    pcb-engine/                   ✅ parser, normalized model, geometry, KiCad adapter
+    pcb-engine/                   ✅ parsers, normalized model, geometry, KiCad and EAGLE adapters
       src/via_pcb/{parser,models,geometry,adapters}
     ai-engine/                    ✅ provider interface, routing, context schema (no AI features yet)
       src/via_ai/{providers/, routing.py, context.py}
@@ -91,7 +91,7 @@ via/
     database/                     ✅ Postgres init (creates the integration-test database)
   tests/
     unit/                         ✅ engine + API units
-    engineering/                  ✅ hand-computed fixtures + real KiCad 5.1-9.0 boards
+    engineering/                  ✅ hand-computed fixtures + real KiCad 5.1-9.0 and EAGLE boards
     integration/                  ✅ real Postgres, Redis, MinIO
   scripts/                        ✅ fetch_real_fixtures.py
   docs/                           PRD, ARCHITECTURE, DATABASE, API_SPEC, ENGINEERING, SECURITY, ROADMAP
@@ -117,7 +117,7 @@ via/
 |---|---|---|
 | Monorepo tooling | pnpm workspaces (TS) + uv (Python); no Turborepo/Nx yet | Turborepo — unnecessary for one app. |
 | Normalized PCB model | Pydantic v2 models in `via_pcb.models`, mm units, absolute coordinates, semver `SCHEMA_VERSION` | Protobuf/JSON Schema first — more ceremony; we export JSON Schema from Pydantic when needed. |
-| Format support | Adapter registry (`PCBAdapter`): sniff + parse → `PCBDesign` | Using KiCad's own Python API (`pcbnew`) — needs a full KiCad install and executes native code against untrusted input. A pure-Python parser is portable and safer. |
+| Format support | Adapter registry (`PCBAdapter`): sniff + parse → `PCBDesign`. An adapter says whether VIA can also write its format; if not, the service layer refuses every change to such boards ([CONNECT_ARCHITECTURE.md](CONNECT_ARCHITECTURE.md)) | Using KiCad's own Python API (`pcbnew`) — needs a full KiCad install and executes native code against untrusted input. A pure-Python parser is portable and safer. |
 | Parsed data persistence | Full normalized JSON in object storage (one per revision) **plus** queryable rows (`pcb_components`, `pcb_nets`, `pcb_layers`, `pcb_geometry` summary) | Every track/pad as a row — huge tables for no Stage 1 query need. JSON-only — no pagination/search for components & nets. |
 | Background parsing | RQ 2.12 (Redis) worker, fork per job; parser in a **subprocess** with rlimits + timeout + empty env | FastAPI `BackgroundTasks` — runs in the API process (violates isolation). Celery — heavier. RQ 3.0 — new major, not yet needed. A separate no-network parser container — stronger, but premature; documented as future hardening. |
 | Parsed data in storage | Normalized `PCBDesign` stored gzipped (`normalized.json.gz`), served with `Content-Encoding: gzip` without re-encoding | Storing the JSON in Postgres JSONB: multi-MB rows for data that's only read whole. |
@@ -190,6 +190,8 @@ How a DRC request flows:
 Since Studio 5.4 the service also fills copper zones (`/fill`), with the same bundle, limits and slots. `fill_zones.py` is a program of its own that uses KiCad's Python module and is therefore under KiCad's GPL-3.0-or-later; the service starts it like `kicad-cli` and reads the JSON file it writes. What happens with the copper is in [CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#filling-zones).
 
 Since 5.6 it also opens boards (`/open`): every uploaded and every saved file once, to say whether KiCad can read it and what it counts ([CHANGE_MANAGEMENT.md](CHANGE_MANAGEMENT.md#opened-by-kicad)). `open_board.py` is a program of its own for the same reason as `fill_zones.py`, under the same licence.
+
+It only gets KiCad boards: for others, DRC is skipped with the reason and KiCad isn't asked to open them.
 
 The service is optional: without it, KiCad DRC is skipped with the reason, zones aren't filled and revisions say that KiCad hasn't opened them. Milestone 6 reuses it through the follow-up analysis on an exported revision. That analysis repeats the base revision's configuration, including KiCad DRC when it ran, so DRC results can be compared before and after.
 

@@ -179,6 +179,7 @@ class ReviewEventOut(APIModel):
 
 
 class FindingDetail(FindingOut):
+    y_axis: str = Field(description="down | up: which way Y counts in the board's own tool. `region` counts it down")
     evidence: list[EvidenceOut]
     history: list[ReviewEventOut]
 

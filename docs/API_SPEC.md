@@ -29,6 +29,7 @@ Every non-2xx response:
 | 404 | `not_found` | Unknown route or resource, **or** a resource the caller may not see |
 | 405 | `method_not_allowed` | |
 | 409 | `conflict` / `duplicate_file` / `not_parsed` / `project_archived` | State conflicts |
+| 409 | `format_read_only` | Drafts, change sets and optimization runs on a board in a format that VIA can read but not write (`writable: false`) |
 | 411 | `length_required` | Upload without Content-Length |
 | 413 | `payload_too_large` | Upload over `VIA_MAX_UPLOAD_BYTES` |
 | 415 | `unsupported_file_type` | Not a supported PCB file |
@@ -105,7 +106,7 @@ Invitations and organization role management are not part of Stage 1.
 ### PCB upload and parsed data (`/api/v1/pcb`)
 | Method | Path | Role | Description |
 |---|---|---|---|
-| GET | `/limits` | any | `{max_upload_bytes, formats[{id, name, extensions}]}` for client-side validation. Since Stage 2: includes `{id: "kicad_project", name: "KiCad project (.zip)", extensions: [".zip"]}` |
+| GET | `/limits` | any | `{max_upload_bytes, formats[{id, name, extensions, writable}]}` for client-side validation: `kicad`, `eagle` and `kicad_project` (a `.zip`). `writable` says whether VIA can change boards of the format or only read them |
 | POST | `/import` | editor (60/h) | `multipart/form-data`: `project_id`, `file`, optional `design_id` (new revision) or `name` (new design). Stores the file and returns **`202`** `{design, revision}` with `revision.status = pending`; parsing runs in the worker. Errors: `411 length_required` (no Content-Length), `413 payload_too_large` (checked before and while reading), `415 unsupported_file_type` (extension + header sniff), `422 empty_file`, `422 invalid_project_archive` (a `.zip` that isn't a usable KiCad project: no board, several boards, unsafe paths, zip bomb, board over the size limit; the message says which), `409 duplicate_file` (same SHA-256 already in the project and not failed; `details` has the existing `design_id`/`revision_id`), `409 project_archived`, `503 storage_unavailable` / `queue_unavailable` (revision marked failed) |
 | GET | `/{design_id}` | viewer | Board summary of the current parsed revision (`?revision_id=` for another): source info (incl. `board_file`/`project_files` for archives), title, constraints (incl. `rules_source`, `rules`, `net_classes`, `custom_rules`), geometry (bbox, size, area, thickness, copper layers), stats, warnings. `409 not_parsed` if no parsed revision |
 | GET | `/{design_id}/normalized` | viewer | The complete normalized `PCBDesign` JSON (`Content-Encoding: gzip`) |
@@ -124,7 +125,7 @@ Invitations and organization role management are not part of Stage 1.
 | GET | `/api/v1/designs/{id}` | viewer | Plus all `revisions` (newest first) |
 | PATCH | `/api/v1/designs/{id}` | editor | `{name?, description?}` |
 | DELETE | `/api/v1/designs/{id}` | editor | Deletes revisions, parsed rows **and stored objects** → `204` |
-| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `imported_at`, source file metadata, `name`, `parent_revision_id`, and `kicad`: `{version, opens, differences[{what, kicad, via}]}`, or null when KiCad wasn't asked |
+| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `source_format`, `format_name` (for people, e.g. "EAGLE board"), `writable`, `y_axis` (`down` or `up`: how the tool that made the file counts Y; coordinates in the API always count down), `imported_at`, source file metadata, `name`, `parent_revision_id`, and `kicad`: `{version, opens, differences[{what, kicad, via}]}`, or null when KiCad wasn't asked |
 | PATCH | `/api/v1/revisions/{id}` | editor | `{name}`: up to 120 characters, or null for none. `409 project_archived` |
 | POST | `/api/v1/revisions/{id}/restore` | editor | Makes a parsed revision the current one again; nothing is deleted. `409 not_parsed / already_current / apply_in_progress / project_archived` |
 | POST | `/api/v1/revisions/{id}/reimport` | editor | Reads the stored file of an `outdated` revision (one that an older version of VIA has parsed) again with the current parser → `202`; follow it with `GET`. The board, its number and the ids of its objects stay the same, and what older versions didn't read is added. When it fails the revision stays as it was, still `outdated`. Does nothing for a revision that isn't, or is being read already. `409 project_archived`, `429`, `503 queue_unavailable` |
@@ -153,7 +154,7 @@ See docs/FINDINGS_SYSTEM.md for the finding contract. Reading needs viewer acces
 | GET | `/designs/{design_id}/analysis-runs` | viewer | Paginated run history across revisions, newest first |
 | GET | `/analysis-runs/{run_id}` | viewer | Status (`queued`/`running`/`succeeded`/`failed`), attempt, config, per-check results `[{check_id, version, status, finding_count, duration_ms, message}]`, summary `{finding_count, by_severity, checks, duration_seconds}`, analysis/engine/parser/schema versions, safe error |
 | GET | `/analysis-runs/{run_id}/findings` | viewer | Filters (comma-separated lists): `severity`, `category`, `source`, `verification`, `status`; plus `check_id`, `component`, `net`, `q` (title, description, components, nets; LIKE metacharacters literal). `sort` = `severity` (default) \| `category` \| `title` \| `check` \| `status` \| `confidence`, `order`, `limit` ≤ 200, `offset`. Returns `{items, total, limit, offset, facets}` with counts per severity/status/category/source for the whole run. `422 invalid_filter` for unknown values |
-| GET | `/findings/{finding_id}` | viewer | Finding with `evidence[]` and review `history[]` |
+| GET | `/findings/{finding_id}` | viewer | Finding with `evidence[]`, review `history[]` and the board's `y_axis` |
 | POST | `/findings/{finding_id}/review` | editor | `{status: open\|reviewed\|dismissed, reason?}`; `422 reason_required` when dismissing without a reason. Appends to the history |
 | GET | `/designs/{design_id}/analysis-compare?base_run_id=&target_run_id=` | viewer | `{base_run, target_run, new, resolved, persisting}` by fingerprint. Both runs must be finished runs of this design (`404` otherwise; `409 run_not_finished`) |
 

@@ -149,6 +149,7 @@ def create(
     design, project, _ = design_svc.get_design(db, ctx.user.id, design_id, ProjectRole.EDITOR, action="change designs")
     access.ensure_active(project)
     revision = design_svc.resolve_parsed_revision(db, design, None)
+    design_svc.require_writable(revision)
     collected: list[tuple[Change, uuid.UUID | None]] = []
     for cid in dict.fromkeys(candidate_ids):
         cand = db.get(OptimizationCandidate, cid)

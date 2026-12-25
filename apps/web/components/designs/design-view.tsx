@@ -35,7 +35,7 @@ import { BoardViewer } from "@/components/viewer/board-viewer";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatDateTime, mm } from "@/lib/format";
 import type { Highlight } from "@/lib/pcb/overlay";
-import { kicadSays, madeFrom } from "@/lib/revisions";
+import { cantWrite, kicadOn, madeFrom } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 const TABS = [
@@ -193,6 +193,8 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
   if (!summary.data) return <Skeleton className="h-48 w-full" />;
   const s = summary.data;
   const rev = s.revision;
+  const kicad = kicadOn(rev);
+  const readOnly = cantWrite(rev);
   const query = (t: string) => {
     const next = new URLSearchParams(params.toString());
     next.set("tab", t);
@@ -239,7 +241,7 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
               ...(s.source.board_file ? [["Board file", s.source.board_file]] : []),
               ["Size", rev.source_file ? formatBytes(rev.source_file.size_bytes) : "-"],
               ["Design rules", designRulesLabel(s)],
-              ["Format", `KiCad ${s.source.format_version ?? ""}`.trim()],
+              ["Format", `${rev.format_name} ${s.source.format_version ?? ""}`.trim()],
               ["Generator", [s.source.generator, s.source.generator_version].filter(Boolean).join(" ") || "-"],
               ["Revision", `${rev.revision_number}`],
               ["Parsed", rev.imported_at ? formatDateTime(rev.imported_at) : "-"],
@@ -250,10 +252,18 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
                 <dd className="truncate text-right" title={v}>{v}</dd>
               </div>
             ))}
-            <div className="px-4 py-1.5">
-              <dt className="text-muted">Checked with KiCad</dt>
-              <dd className={rev.kicad && !kicadSays(rev.kicad).ok ? "text-warning" : undefined}>{rev.kicad ? kicadSays(rev.kicad).text : "KiCad hasn't opened this file."}</dd>
-            </div>
+            {kicad ? (
+              <div className="px-4 py-1.5">
+                <dt className="text-muted">Checked with KiCad</dt>
+                <dd className={kicad.ok ? undefined : "text-warning"}>{kicad.text}</dd>
+              </div>
+            ) : null}
+            {readOnly ? (
+              <div className="px-4 py-1.5">
+                <dt className="text-muted">View only</dt>
+                <dd>{readOnly}</dd>
+              </div>
+            ) : null}
             <div className="px-4 py-1.5">
               <dt className="text-muted">SHA-256</dt>
               <dd className="font-mono text-[11px] break-all text-muted">{rev.source_sha256}</dd>
@@ -293,20 +303,21 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
           </Link>
         ))}
       </nav>
-      {tab === "components" ? <ComponentsTable designId={design.id} revisionId={isCurrent ? undefined : revisionId} /> : null}
+      {tab === "components" ? <ComponentsTable designId={design.id} revisionId={isCurrent ? undefined : revisionId} yAxis={rev.y_axis} /> : null}
       {tab === "nets" ? <NetsTable designId={design.id} revisionId={isCurrent ? undefined : revisionId} /> : null}
       {tab === "layers" ? <LayersTable designId={design.id} revisionId={isCurrent ? undefined : revisionId} /> : null}
       {tab === "analysis" ? (
         <AnalysisPanel projectId={projectId} designId={design.id} revisionId={revisionId} canEdit={canEdit} isOwner={isOwner} onHighlight={setHighlight} />
       ) : null}
       {tab === "optimize" ? (
-        isCurrent ? (
+        readOnly ? <EmptyState title="This board can't be optimized" description={`${readOnly} Optimization needs a board that VIA can change.`} />
+        : isCurrent ? (
           <OptimizePanel projectId={projectId} isOwner={isOwner} designId={design.id} revisionId={revisionId} canEdit={canEdit} onHighlight={setHighlight}
             onChangeSetCreated={() => router.push(query("changes"))} />
         ) : <EmptyState title="Optimization works on the current revision" description="Switch to the current revision to optimize it." />
       ) : null}
       {tab === "changes" ? (
-        <ChangesPanel designId={design.id} currentRevisionId={design.current_revision?.id ?? null} canEdit={canEdit} onRevisionChanged={onDesignChanged} />
+        <ChangesPanel designId={design.id} currentRevisionId={design.current_revision?.id ?? null} readOnly={design.current_revision && cantWrite(design.current_revision)} canEdit={canEdit} onRevisionChanged={onDesignChanged} />
       ) : null}
       {tab === "revisions" ? <Revisions design={design} viewing={revisionId} canEdit={canEdit} onChanged={onDesignChanged} /> : null}
     </div>
@@ -321,7 +332,7 @@ export function designRulesLabel(s: BoardSummary): string {
     const custom = c.custom_rules?.length ?? 0;
     return `Project file · ${classes} net class${classes === 1 ? "" : "es"}${custom ? ` · ${custom} custom rule${custom === 1 ? "" : "s"}` : ""}`;
   }
-  return "Board file only (upload the project .zip for its rules)";
+  return s.source.format === "kicad" ? "Board file only (upload the project .zip for its rules)" : "Board file";
 }
 
 function Warnings({ summary }: { summary: BoardSummary }) {
@@ -369,7 +380,7 @@ function Revisions({ design, viewing, canEdit, onChanged }: { design: DesignDeta
         {design.revisions.map((r) => {
           const from = madeFrom(r, design.revisions, lineage.data);
           const findings = lineage.data?.find((l) => l.revision_id === r.id)?.finding_count;
-          const says = r.kicad && kicadSays(r.kicad);
+          const says = kicadOn(r);
           const current = r.id === design.current_revision?.id;
           return (
             <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-sm">
@@ -387,7 +398,7 @@ function Revisions({ design, viewing, canEdit, onChanged }: { design: DesignDeta
                   {!current && design.current_revision?.status === "ready" ? <Link href={`${pathname}/studio?compare=${r.id}`} aria-label={`Compare revision ${r.revision_number} with the current one in Studio`} className="text-xs text-accent hover:underline">Compare</Link> : null}
                   {canEdit && !current ? <button type="button" disabled={busy} onClick={() => void restore(r.id)} aria-label={`Make revision ${r.revision_number} current`} className="text-xs text-accent hover:underline disabled:text-subtle">Make current</button> : null}
                   <span className="w-full text-xs text-muted">
-                    <span className={says?.ok === false ? "text-warning" : undefined}>{says?.text ?? "KiCad hasn't opened this file."}</span>
+                    <span className={says?.ok === false ? "text-warning" : undefined}>{says?.text ?? `${r.format_name}, view only.`}</span>
                     {findings === undefined ? "" : findings === null ? " Not analysed yet." : ` ${findings} finding${findings === 1 ? "" : "s"} in the last analysis.`}
                   </span>
                 </>

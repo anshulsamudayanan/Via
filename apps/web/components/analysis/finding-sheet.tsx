@@ -10,6 +10,7 @@ import { useApi } from "@/components/api-context";
 import { BoardViewer } from "@/components/viewer/board-viewer";
 import { errorMessage } from "@/lib/errors";
 import { findingHighlight, SOURCE_LABEL, severityTone, VERIFICATION_LABEL } from "@/lib/findings";
+import { yShown } from "@/lib/pcb/coordinates";
 import { useAsync } from "@/lib/use-async";
 
 const mm = (n: number) => `${Number(n.toFixed(3))}`;
@@ -19,6 +20,7 @@ function Body({ item }: { item: FindingListItem }) {
   const detail = useAsync((s) => client.analysis.finding(item.id, s), [client, item.id]);
   const f = detail.data;
   const highlight = useMemo(() => (f ? findingHighlight(f) : undefined), [f]);
+  const rows = f?.region ? [f.region.bbox.min_y, f.region.bbox.max_y].map((y) => yShown(y, f.y_axis)) : [];
   const base = `/projects/${item.project.id}/designs/${item.design.id}`;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
@@ -62,7 +64,7 @@ function Body({ item }: { item: FindingListItem }) {
             <h3 id="loc" className="text-[13px] font-medium">Location</h3>
             {f.region ? (
               <p className="text-[13px] text-muted">
-                <Mono>x {mm(f.region.bbox.min_x)} to {mm(f.region.bbox.max_x)} mm, y {mm(f.region.bbox.min_y)} to {mm(f.region.bbox.max_y)} mm</Mono>
+                <Mono>x {mm(f.region.bbox.min_x)} to {mm(f.region.bbox.max_x)} mm, y {mm(Math.min(...rows))} to {mm(Math.max(...rows))} mm</Mono>
                 {f.region.layers.length ? <> on <Mono>{f.region.layers.join(", ")}</Mono></> : null}
               </p>
             ) : <p className="text-[13px] text-muted">This finding has no single location on the board.</p>}

@@ -28,7 +28,7 @@ const finding: Finding = {
   fingerprint: "x", status: "open", status_reason: null, status_changed_at: null, inherited: false, created_at: "2026-11-26T10:00:05Z",
 };
 const detail: FindingDetail = {
-  ...finding,
+  ...finding, y_axis: "down",
   evidence: [{ kind: "measurement", label: "Smallest gap", value: "0 mm", numeric_value: 0, unit: "mm", expected: "≥ 0.2 mm" }],
   history: [],
 };
@@ -103,7 +103,7 @@ describe("ChangesPanel", () => {
   it("applies a draft change set", async () => {
     const apply = vi.fn().mockResolvedValue(changeSet({ status: "applying" }));
     const client = mockClient({ changes: { list: vi.fn().mockResolvedValue([changeSet()]), apply } });
-    renderWith(<ChangesPanel designId="d1" currentRevisionId="r1" canEdit onRevisionChanged={vi.fn()} />, client);
+    renderWith(<ChangesPanel designId="d1" currentRevisionId="r1" readOnly={null} canEdit onRevisionChanged={vi.fn()} />, client);
     expect(await screen.findByText("20 × 10 mm")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: /Apply/ }));
     expect(apply).toHaveBeenCalledWith("cs1");
@@ -118,7 +118,7 @@ describe("ChangesPanel", () => {
       object_counts: {}, findings: { introduced: [], resolved: [{ id: "x", rule: "track_too_narrow", severity: "medium", title: "Narrow track", source: "via_deterministic" }], persisting: 3, base_total: 4, head_total: 3 },
     });
     const client = mockClient({ changes: { list: vi.fn().mockResolvedValue([applied]), rollback, compare } });
-    renderWith(<ChangesPanel designId="d1" currentRevisionId="r2" canEdit onRevisionChanged={onRevisionChanged} />, client);
+    renderWith(<ChangesPanel designId="d1" currentRevisionId="r2" readOnly={null} canEdit onRevisionChanged={onRevisionChanged} />, client);
     expect((await screen.findByRole("link", { name: /Download file/ })).getAttribute("href")).toBe("/api/v1/change-sets/cs1/download");
     expect(await screen.findByText(/1 resolved/)).toBeTruthy();
     expect(screen.getByText("Narrow track")).toBeTruthy();

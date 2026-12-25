@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Download the pinned real KiCad boards (and their project files) listed in tests/engineering/real_fixtures.json.
+"""Download the pinned real boards listed in tests/engineering/real_fixtures.json: KiCad's, with their
+project files, and one from EAGLE.
 
-The files are CC BY-SA 4.0 (KiCad demo projects). They are used only for internal
-validation, stored in the git-ignored tests/engineering/real/ folder and never committed.
+The files are CC BY-SA (tests/engineering/fixtures/README.md says whose they are). They are used only
+for internal validation, stored in the git-ignored tests/engineering/real/ folder and never committed.
 Each download is checked against its pinned SHA-256.
 
 Usage: python scripts/fetch_real_fixtures.py
@@ -33,7 +34,7 @@ def main() -> int:
             print(f"ok      {fx['file']}")
             continue
         ext = fx.get("source_ext", ".kicad_pcb")
-        path = urllib.parse.quote(f"demos/{fx['project']}/{fx['project']}{ext}", safe="")
+        path = urllib.parse.quote(fx.get("path", f"demos/{fx['project']}/{fx['project']}{ext}"), safe="")
         url = API.format(path=path, ref=urllib.parse.quote(fx["kicad_tag"]))
         with urllib.request.urlopen(url, timeout=60) as resp:  # noqa: S310 - fixed https URL
             data = resp.read()

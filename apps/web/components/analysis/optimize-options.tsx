@@ -85,7 +85,7 @@ function ConstraintsForm({ value, onChange }: { value: ConstraintsInput; onChang
         </div>
         <div className="flex flex-wrap gap-x-4 gap-y-1.5">
           <Check label="Keep the outline" checked={value.outline_fixed} onChange={(v) => set("outline_fixed", v)} hint="The board outline must not change" />
-          <Check label="Keep locked parts" checked={value.keep_locked_fixed} onChange={(v) => set("keep_locked_fixed", v)} hint="Parts locked in KiCad don't move" />
+          <Check label="Keep locked parts" checked={value.keep_locked_fixed} onChange={(v) => set("keep_locked_fixed", v)} hint="Locked parts don't move" />
           <Check label="Keep connectors and mounting holes" checked={value.keep_connectors_fixed} onChange={(v) => set("keep_connectors_fixed", v)} />
           <Check label="Allow rotating parts" checked={value.allow_rotation} onChange={(v) => set("allow_rotation", v)} hint="Placement may turn unlocked top-side parts by quarter turns" />
         </div>

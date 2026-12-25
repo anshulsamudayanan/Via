@@ -46,7 +46,7 @@ export function ComponentProperties({ index }: { index: number }) {
     !name ? "Give it a name." : !isEditableField(name) ? `KiCad uses ${name} itself.` : name in c.properties ? `There is a field ${name} already.` : isText("A name", 128)(name);
   const position = (label: string, axis: "x" | "y") => (
     <TextField
-      label={label} value={exactLength(c.position[axis], units)} shown={`${formatLength(c.position[axis], units)} ${units}`} unit={units}
+      label={label} value={exactLength(c.position[axis], units)} shown={`${formatLength(axis === "y" ? live.yShown(c.position.y) : c.position.x, units)} ${units}`} unit={units}
       editable={loose} check={(t) => positionProblem(parseLength(t, units))} onCommit={(t) => place({ [axis]: parseLength(t, units)! })}
     />
   );
@@ -156,7 +156,7 @@ export function PadProperties({ index }: { index: number }) {
       <SectionTitle>Placement</SectionTitle>
       <dl className="py-1">
         <Prop label="X" value={len(pad.position.x)} />
-        <Prop label="Y" value={len(pad.position.y)} />
+        <Prop label="Y" value={len(controller.live.yShown(pad.position.y))} />
         <Prop label="Rotation" value={`${Number(pad.rotation.toFixed(3))}°`} />
       </dl>
       {pad.clearance != null || pad.solder_mask_margin != null || pad.solder_paste_margin != null || pad.zone_connection ? (

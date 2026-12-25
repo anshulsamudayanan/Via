@@ -61,6 +61,12 @@ class RevisionOut(APIModel):
     parent_revision_id: uuid.UUID | None
     status: RevisionStatus
     source_format: str
+    #: What people call that format, e.g. "EAGLE board".
+    format_name: str
+    #: Whether VIA can change boards of this format. If not, drafts, change sets and optimization answer 409.
+    writable: bool
+    #: "down" or "up": which way Y counts in the board's own tool. VIA's coordinates always count it down.
+    y_axis: str
     source_sha256: str
     parser_version: str | None
     schema_version: str | None
@@ -115,6 +121,8 @@ class FormatInfo(BaseModel):
     id: str
     name: str
     extensions: list[str]
+    #: Whether VIA can change boards of this format, or only show and analyse them.
+    writable: bool
 
 
 class UploadLimits(BaseModel):

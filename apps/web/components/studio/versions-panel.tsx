@@ -11,7 +11,7 @@ import { useState } from "react";
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { formatDateTime } from "@/lib/format";
-import { kicadSays, madeFrom } from "@/lib/revisions";
+import { kicadOn, madeFrom } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 import { useStore, useStudio } from "./context";
@@ -52,7 +52,7 @@ interface Props {
 
 function VersionRow({ r, made, selected, onClick }: Props & { selected: boolean; onClick: () => void }) {
   const { design, revision } = useStudio();
-  const wrong = r.status === "failed" ? "VIA couldn't read it." : r.kicad && !kicadSays(r.kicad).ok ? kicadSays(r.kicad).text : null;
+  const wrong = r.status === "failed" ? "VIA couldn't read it." : kicadOn(r)?.ok === false ? kicadOn(r)!.text : null;
   return (
     <Row selected={selected} onClick={onClick}>
       <span className="w-8 shrink-0 font-mono tabular-nums">r{r.revision_number}</span>
@@ -77,6 +77,7 @@ function Version({ r, made }: Props) {
   const current = r.id === now?.id;
   const ready = r.status === "ready";
   const from = madeFrom(r, design.revisions, made);
+  const says = kicadOn(r);
   const findings = made?.find((l) => l.revision_id === r.id)?.finding_count;
   const edits = controller.editor.history.cursor;
   const here = r.id === revision.id;
@@ -130,7 +131,7 @@ function Version({ r, made }: Props) {
         <Prop label="By" mono={false} value={[r.created_by?.display_name, formatDateTime(r.created_at)].filter(Boolean).join(", ")} />
         {ready ? (
           <>
-            <Prop label="KiCad" mono={false} value={r.kicad ? kicadSays(r.kicad).text : "KiCad hasn't opened this file."} />
+            {says ? <Prop label="KiCad" mono={false} value={says.text} /> : <Prop label="Format" mono={false} value={r.format_name} />}
             {findings === undefined ? null : <Prop label="Checks" mono={false} value={findings === null ? "Not analysed yet" : `${plural(findings, "finding")} in the last analysis`} />}
             <Prop
               label="On the board" mono={false}

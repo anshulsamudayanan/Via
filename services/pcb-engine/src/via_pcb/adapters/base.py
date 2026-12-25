@@ -1,9 +1,10 @@
 """Adapter contract and registry.
 
 An adapter turns one vendor format into a :class:`~via_pcb.models.PCBDesign`.
-Adding a format (Altium, Eagle, ODB++, IPC-2581...) means writing one class
-that implements :class:`PCBAdapter` and registering it; nothing else in VIA
-needs to change.
+Adding a format (Altium, ODB++, IPC-2581...) means writing one class that
+implements :class:`PCBAdapter` and registering it. What is shown, analysed and
+searched follows from the model; changing a board needs a format that VIA can
+write as well (``writable``).
 """
 
 from __future__ import annotations
@@ -30,6 +31,10 @@ class PCBAdapter(ABC):
     display_name: ClassVar[str]
     #: Lower-case file extensions, including the dot.
     extensions: ClassVar[tuple[str, ...]]
+    #: Whether VIA can write changes into files of this format. Edits, change sets and Optimize need that.
+    writable: ClassVar[bool] = False
+    #: "down" or "up": which way Y counts in the tool. The model always counts it down.
+    y_axis: ClassVar[str] = "down"
 
     @abstractmethod
     def sniff(self, head: bytes) -> bool:

@@ -1,6 +1,6 @@
 "use client";
 
-import type { PcbComponent } from "@via/types";
+import type { PcbComponent, YAxis } from "@via/types";
 import { Badge, Button, Card, EmptyState, ErrorState, Input, Select, Skeleton, Table, TBody, TD, TH, THead, TR } from "@via/ui";
 import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { useSearchParams } from "next/navigation";
@@ -9,6 +9,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { mm } from "@/lib/format";
+import { yShown } from "@/lib/pcb/coordinates";
 import { useAsync } from "@/lib/use-async";
 
 const PAGE = 50;
@@ -50,7 +51,7 @@ function SearchBox({ label, value, onChange, children }: { label: string; value:
   );
 }
 
-export function ComponentsTable({ designId, revisionId, onSelect }: { designId: string; revisionId?: string; onSelect?: (c: PcbComponent) => void }) {
+export function ComponentsTable({ designId, revisionId, yAxis, onSelect }: { designId: string; revisionId?: string; yAxis: YAxis; onSelect?: (c: PcbComponent) => void }) {
   const client = useApi();
   // Prefilled when linked from the Components page (?q=).
   const [q, setQ] = useState(useSearchParams().get("q") ?? "");
@@ -107,7 +108,7 @@ export function ComponentsTable({ designId, revisionId, onSelect }: { designId: 
                   <TD className="hidden max-w-64 truncate font-mono text-xs text-muted md:table-cell" title={c.footprint}>{c.footprint}</TD>
                   <TD><Badge tone={c.side === "bottom" ? "warning" : "neutral"}>{c.side}</Badge></TD>
                   <TD className="hidden text-right font-mono text-xs tabular-nums sm:table-cell">{c.x.toFixed(3)}</TD>
-                  <TD className="hidden text-right font-mono text-xs tabular-nums sm:table-cell">{c.y.toFixed(3)}</TD>
+                  <TD className="hidden text-right font-mono text-xs tabular-nums sm:table-cell">{yShown(c.y, yAxis).toFixed(3)}</TD>
                   <TD className="hidden text-right font-mono text-xs tabular-nums sm:table-cell">{c.rotation}°</TD>
                   <TD className="hidden text-right font-mono text-xs tabular-nums lg:table-cell">{c.pad_count}</TD>
                 </TR>

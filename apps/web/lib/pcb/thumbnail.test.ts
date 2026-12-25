@@ -18,6 +18,7 @@ const model = (): RenderModel => ({
   holes: { polygons: [], circles: [] },
   components: [],
   counts: { tracks: 2, pads: 1, vias: 1, zones: 0, components: 0 },
+  yAxis: "down",
 });
 
 describe("renderThumbnail", () => {

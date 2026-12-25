@@ -197,7 +197,7 @@ function CanvasMenu({ at, onClose, focusCanvas }: { at: MenuAt; onClose: () => v
   const position = () => {
     const [x, y] = screenToWorld(controller.viewport!, at.x, at.y);
     const [sx, sy] = controller.snapped(x, y);
-    return `${formatLength(sx, state.units)}, ${formatLength(sy, state.units)}`;
+    return `${formatLength(sx, state.units)}, ${formatLength(controller.live.yShown(sy), state.units)}`;
   };
 
   return (

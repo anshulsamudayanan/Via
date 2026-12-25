@@ -10,7 +10,7 @@ import { DesignView, designRulesLabel } from "./design-view";
 import { DesignsSection } from "./project-sections";
 import { UploadPanel, validateFile } from "./upload-panel";
 
-const limits = { max_upload_bytes: 1024, formats: [{ id: "kicad", name: "KiCad PCB", extensions: [".kicad_pcb"] }] };
+const limits = { max_upload_bytes: 1024, formats: [{ id: "kicad", name: "KiCad PCB", extensions: [".kicad_pcb"], writable: true }] };
 const file = (name: string, size: number) => new File(["x".repeat(size)], name);
 
 describe("validateFile", () => {
@@ -25,18 +25,19 @@ describe("validateFile", () => {
 
 describe("project archives", () => {
   it("accepts a .zip when the API lists KiCad projects", () => {
-    const withZip = { ...limits, formats: [...limits.formats, { id: "kicad_project", name: "KiCad project (.zip)", extensions: [".zip"] }] };
+    const withZip = { ...limits, formats: [...limits.formats, { id: "kicad_project", name: "KiCad project", extensions: [".zip"], writable: true }] };
     expect(validateFile(file("video.zip", 10), withZip)).toBeNull();
     expect(validateFile(file("video.zip", 10), limits)).toMatch(/Unsupported file type/);
   });
 
   it("labels where the design rules came from", () => {
-    const base = { constraints: {} } as unknown as BoardSummary;
+    const base = { source: { format: "kicad" }, constraints: {} } as unknown as BoardSummary;
     expect(designRulesLabel(base)).toBe("Board file only (upload the project .zip for its rules)");
     const fromProject = {
       constraints: { rules_source: "project_file", net_classes: [{ name: "Default" }, { name: "pwr" }], custom_rules: [{ name: "hv" }] },
     } as unknown as BoardSummary;
     expect(designRulesLabel(fromProject)).toBe("Project file · 2 net classes · 1 custom rule");
+    expect(designRulesLabel({ ...base, source: { format: "eagle" } })).toBe("Board file"); // an EAGLE board has its rules in it
   });
 });
 
@@ -173,6 +174,40 @@ describe("DesignView", () => {
     renderWith(<DesignView />, client("viewer"));
     await items();
     expect(screen.queryByRole("button", { name: /^Make revision/ })).toBeNull();
+    navigation.search = new URLSearchParams();
+  });
+
+  it("says of an EAGLE board what VIA can't do with it, and nothing in KiCad's name", async () => {
+    navigation.pathname = "/projects/p1/designs/d1";
+    const eagle = revision({ source_format: "eagle", format_name: "EAGLE board", writable: false, y_axis: "up" });
+    const client = () => mockClient({
+      projects: { get: vi.fn().mockResolvedValue(project()) },
+      designs: { get: vi.fn().mockResolvedValue(design({ current_revision: eagle, latest_revision: eagle, revisions: [eagle] })) },
+      pcb: {
+        summary: vi.fn().mockResolvedValue({ ...summary, revision: eagle, source: { format: "eagle", format_version: "9.6.2", filename: "sensor.brd" } }),
+        components: vi.fn().mockResolvedValue(page([{ id: "c1", reference: "R1", value: "10k", footprint: "rcl:R0603", layer: "F.Cu", side: "top", x: 10, y: -20, rotation: 0, pad_count: 2, attributes: [], properties: {} }])),
+      },
+    });
+    const says = "VIA can show and check EAGLE boards, but can't write the format yet.";
+    const { container, unmount } = renderWith(<DesignView />, client());
+    expect((await screen.findByText("View only")).nextSibling!.textContent).toBe(says);
+    expect(screen.getByText("Format").nextSibling!.textContent).toBe("EAGLE board 9.6.2");
+    expect(container.textContent).not.toContain("KiCad hasn't opened");
+    expect(screen.getByRole("link", { name: "Open in Studio" })).toBeTruthy();
+    // 20 mm up from the origin, as EAGLE says it. VIA counts that as -20.
+    const row = (await screen.findByText("R1")).closest("tr")!;
+    expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["R1", "10k", "rcl:R0603", "top", "10.000", "20.000", "0°", "2"]);
+    unmount();
+
+    for (const [tab, text] of [["optimize", `${says} Optimization needs a board that VIA can change.`], ["changes", says], ["revisions", "EAGLE board, view only. Not analysed yet."]] as const) {
+      navigation.search = new URLSearchParams(`tab=${tab}`);
+      const c = client();
+      c.changes.lineage = vi.fn().mockResolvedValue([{ revision_id: "r1", title: null, finding_count: null }]);
+      const shown = renderWith(<DesignView />, c);
+      await waitFor(() => expect(shown.container.textContent).toContain(text));
+      expect(screen.queryByRole("button", { name: /Generate candidates/ })).toBeNull();
+      shown.unmount();
+    }
     navigation.search = new URLSearchParams();
   });
 

@@ -82,7 +82,7 @@ export function AnalysisPanel({ projectId, designId, revisionId, canEdit, isOwne
           <div>
             <CardTitle>Analysis</CardTitle>
             <p className="text-xs text-muted">
-              VIA&apos;s deterministic checks and KiCad&apos;s own DRC on this revision. Each finding says where it came from and how it was verified.
+              VIA&apos;s deterministic checks on this revision, and KiCad&apos;s own DRC if it is a KiCad board. Each finding says where it came from and how it was verified.
             </p>
           </div>
           {canEdit ? (

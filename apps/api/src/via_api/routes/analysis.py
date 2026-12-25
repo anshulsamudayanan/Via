@@ -41,6 +41,7 @@ from via_api.schemas.analysis import (
 from via_api.services import access
 from via_api.services import analysis as svc
 from via_api.services import designs as design_svc
+from via_pcb.adapters import get_registry
 from via_pcb.analysis import Category, Severity, Source, Verification, default_registry
 
 router = APIRouter(tags=["analysis"])
@@ -254,8 +255,13 @@ def finding_detail(db: DB, f: AnalysisFinding) -> FindingDetail:
         )
         for e in events
     ]
+    revision = db.get(DesignRevision, f.revision_id)
+    assert revision is not None
     return FindingDetail(
-        **finding_out(f).model_dump(), evidence=[EvidenceOut.model_validate(e) for e in evidence], history=history
+        **finding_out(f).model_dump(),
+        y_axis=get_registry().get(revision.source_format).y_axis,
+        evidence=[EvidenceOut.model_validate(e) for e in evidence],
+        history=history,
     )
 
 

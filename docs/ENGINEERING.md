@@ -5,7 +5,7 @@ Package: `services/pcb-engine` (`via_pcb`). Pure Python, depends only on Pydanti
 ```python
 from via_pcb import parse_pcb
 
-design = parse_pcb("board.kicad_pcb")  # or parse_pcb(raw_bytes, filename="board.kicad_pcb")
+design = parse_pcb("board.kicad_pcb")  # or .brd, or parse_pcb(raw_bytes, filename="board.kicad_pcb")
 design.stats.component_count
 design.model_dump_json()  # persisted form
 ```
@@ -15,16 +15,19 @@ design.model_dump_json()  # persisted form
 | Module | Responsibility |
 |---|---|
 | `parser.sexpr` | Tokenise + build an S-expression tree. Iterative (no recursion limit), never evaluates input, reports line/column on errors. Knows nothing about PCBs. |
-| `adapters.base` | `PCBAdapter` contract (`sniff`, `parse`) and `AdapterRegistry` (detect by extension + header). |
+| `parser.xmltree` | Read XML into a small tree, strictly: no entities, nothing outside the file, limited nesting, errors with their line. |
+| `adapters.base` | `PCBAdapter` contract (`sniff`, `parse`, and whether VIA can write the format) and `AdapterRegistry` (detect by extension + header). |
 | `adapters.kicad` | KiCad semantics → normalized model. |
+| `adapters.eagle` | EAGLE semantics → normalized model. |
+| `adapters.common` | What adapters share: warnings, object ids, outline, bounds. |
 | `models` | The normalized `PCBDesign` model: the only thing the rest of VIA consumes. |
 | `geometry` | Pure functions: rotation (Y-down convention), arcs through 3 points, legacy arc conversion, shoelace area, bounding boxes, Edge.Cuts outline assembly. |
 
 ## Normalized model conventions
 
-- Millimetres, mm², degrees. Absolute board coordinates (footprint-local coordinates are resolved). KiCad's +Y-down axis is kept and recorded as `source.y_axis = "down"`.
+- Millimetres, mm², degrees. Absolute board coordinates (footprint-local coordinates are resolved). Y counts down, as in KiCad, for every format. `source.y_axis` says how the tool that made the file counts it (`down` for KiCad, `up` for EAGLE).
 - Rotations (components, pads) are normalized to `[0, 360)`; positive is counter-clockwise on screen.
-- `schema_version` (semver) and `engine_version` are embedded in every design. Current: schema **1.3.0**, engine 0.2.0. Designs stored with an older 1.x still load (everything added since is optional), and an analysis reads their file again first.
+- `schema_version` (semver) and `engine_version` are embedded in every design. Current: schema **1.3.0**, engine 0.2.0 (the EAGLE adapter added no field, only the pad shape `octagon`, so boards that are stored already aren't outdated). Designs stored with an older 1.x still load (everything added since is optional), and an analysis reads their file again first.
 - `source.sha256` and `source.size_bytes` identify the exact input bytes (for a project archive: the `.zip` as uploaded; `source.board_file` and `source.project_files` name the members used).
 - **Object identity (1.1):** components, pads, tracks, vias, zones, and (1.3) the board's drawings and texts carry `uuid` (exactly as in the source, `null` when absent: KiCad 5 tracks and vias, pads before KiCad 8) and `id`, a stable reference within the design: the source UUID when present and unique, otherwise a content-derived id (`trk:…`, `via:…`, `fp:…`, `zone:…`, `gfx:…`, `txt:…`; pads `<component id>/pad:<number>`), with `~n` for duplicates. Re-parsing the same file gives the same ids. KiCad's DRC reports objects by UUID, so its findings map onto these ids.
 - Fields that a source does not contain are `null`/empty, never zero-filled or guessed.
@@ -65,6 +68,55 @@ Accepted file versions: anything that parses. Outside `20171130`…`20250324` a
 | Bezier curves (`gr_curve`, `fp_curve`) | ❌ | Skipped with `unsupported_curve` warning. |
 | Unknown top-level objects | ❌ | Skipped with `unsupported_object` warning. |
 
+## EAGLE support matrix
+
+Boards of EAGLE 6 and later and of Fusion (`.brd`, XML). VIA reads them and can't write them, so they can be viewed and
+checked but not edited or optimized ([CONNECT_ARCHITECTURE.md](CONNECT_ARCHITECTURE.md)).
+
+**Validation status.** Every value of a hand-made board (`via_reference_v9.brd`) is checked against numbers derived by
+hand. That board, a real one (Adafruit AHT20) and two of KiCad's own test files were also compared object by object with
+KiCad 10.0.9's import of the same files (below). That is evidence for these boards, **not a claim of full
+compatibility**: inner layers, blind vias and Fusion's managed libraries are covered only by hand-made examples.
+
+EAGLE's Y axis points up. The model counts down, so a point (x, y) is stored as (x, −y), with `source.y_axis = "up"`;
+the web app shows coordinates the way EAGLE does. EAGLE computes some sizes from the board's design rules when it
+opens a file. VIA computes them in the same way:
+
+| Data | Extracted | Notes |
+|---|---|---|
+| Board outline | ✅ | What is drawn on layer 20 (Dimension), on the board and in parts. A slot drawn there as one thick line (the AHT20 board has one) isn't a closed shape, so such an outline is reported as open and its area isn't computed, as for KiCad boards |
+| Layers | ✅ | The copper layers of the board's layer setup, and every other layer something is drawn on. EAGLE's own layers get the model's names (1 → `F.Cu`, 2 to 15 → `In1.Cu` and so on, 16 → `B.Cu`, 20 → `Edge.Cuts`, 21 and 25 → `F.SilkS`, 29 → `F.Mask`, 51 → `F.Fab` …), with EAGLE's name as `user_name`. The others keep theirs |
+| Signals, elements | ✅ | Name, value, library and package, position, rotation, side, `locked`, attributes, not populated in the current assembly variant (`dnp`). A part on the bottom is mirrored like EAGLE does it: turned first, then flipped |
+| Pads with holes | ✅ | Round, square, octagon (exact), long and offset. The diameter is the drawn one or the hole plus the ring of the design rules, whichever is larger; the rules can also set the shape. EAGLE's name of a pad is its number |
+| SMD pads | ✅ | Size, roundness from the pad or the rules, solder mask and paste margins from the rules |
+| Tracks, vias | ✅ | Straight and curved tracks. Vias with their layers (through or blind) and the ring of the rules on the outer layers. Square and octagonal vias are recorded as round (`via_shape`) |
+| Polygons of signals | ⚠️ outline only | Outline, pen, isolation, rank, thermals, orphans, hatch, cut-outs. **EAGLE computes the copper when it opens a board and doesn't store it**, so a net with a polygon isn't reported as unconnected where the polygon could join it |
+| Restrict areas (41 to 43) | ✅ | As keep-out areas: no copper, or no vias |
+| Holes of the board | ✅ | As parts named HOLE1, HOLE2 … that nobody buys or places (`board_holes`) |
+| Drawings, texts of the board | ✅ | Lines, arcs, circles, rectangles, polygons; texts with EAGLE's rule that keeps them readable from below or from the right |
+| Net classes | ✅ | Width (a **minimum** in EAGLE, not a default), clearance, drill. Clearances between two classes aren't recorded (`class_clearances`) |
+| Design rules | ⚠️ those the model has a field for | Clearance (the smallest of the six between different signals, `clearance_matrix`), track width, ring of vias, drill, hole to hole, copper to edge |
+| Stackup | ⚠️ two-layer boards | Thickness of copper and isolation. How EAGLE's lists count the layers of a thicker board isn't documented, so nothing is recorded for those |
+| Names, values and other texts of parts, dimensions, frames | ❌ | Not drawn. `not_shown` counts dimensions and frames |
+| Line styles, 3D packages, autorouter setup, approved errors, schematics, `.dru` files | ❌ | Not read |
+| Files of EAGLE 5 and older | ❌ | A binary format; refused with what to do about it |
+
+**Comparison with KiCad.** `scripts/kicad_import.py` has KiCad 10 import EAGLE boards and compares the two readings
+(`tests/engineering/kicad_reading.py`): positions, sizes, angles, nets and layers of parts, pads, tracks, vias and
+polygons. KiCad's import of VIA's own board is kept as a fixture, so the test runs without Docker. They agree except for:
+
+- pads of the "offset" kind, which KiCad makes as long as the "long" ones, although EAGLE has a rule of their own for them;
+- the ring of the design rules: KiCad uses the diameter in the file also when the rules ask for a larger one;
+- octagons, which KiCad writes as chamfered rectangles: the same shape in other words;
+- polygon outlines, which KiCad makes larger by half the pen; VIA keeps the line as drawn and records the pen;
+- filled rectangles on the silkscreen, which KiCad turns into zones, and restrict areas of parts, which it drops;
+- parts without a number in their name: KiCad renames `PWR` to `PWR0`, VIA keeps EAGLE's name.
+
+**Size.** A real board (0.2 MB) takes 0.3 s and 50 MB of memory. An EAGLE file needs about 60 times its size in memory, more
+than a KiCad file: 24 MB take 13 s and 1.5 GB, and **a file at the 50 MB upload limit doesn't fit the default 3 GB**. It fails
+with "exceeded the CPU or memory limit"; `VIA_PARSER_MEMORY_LIMIT_MB` raises it. Measured with 340,000 and 690,000
+tracks added to the reference board.
+
 ## Board viewer (Checkpoint 5)
 
 The web viewer renders `GET /api/v1/pcb/{design_id}/normalized` through its own render model
@@ -74,7 +126,7 @@ The web viewer renders `GET /api/v1/pcb/{design_id}/normalized` through its own 
 |---|---|
 | Board outline | `Edge.Cuts` graphics (lines, arcs, circles, rects, polygons) |
 | Tracks | Segments and arcs (arcs sampled at 8° chords; < 0.003 mm error on the test arc), true widths |
-| Pads | Rotated outlines on every copper layer they're on: `circle` as a circle, `oval` as a stadium (a circle when its sides are equal), `roundrect` with its real corner radius (schema 1.1+). `rect` is exact; `trapezoid`, `chamfered_rect`, `custom`, and `roundrect` without a stored ratio are drawn as their rotated bounding rectangle, because their exact outlines aren't in the normalized model |
+| Pads | Rotated outlines on every copper layer they're on: `circle` as a circle, `oval` as a stadium (a circle when its sides are equal), `roundrect` with its real corner radius (schema 1.1+). `rect` and `octagon` are exact; `trapezoid`, `chamfered_rect`, `custom`, and `roundrect` without a stored ratio are drawn as their rotated bounding rectangle, because their exact outlines aren't in the normalized model |
 | Drills | Round and slotted (oval) holes, punched out in the background colour |
 | Vias | Annular ring + drill |
 | Zones | The copper KiCad filled them with, and the outline at low opacity. A zone without copper in the file shows its outline only |
@@ -217,18 +269,19 @@ KiCad's own DRC reported 54 false violations without the project file and none w
 
 ## Warning codes
 
-`via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `invalid_text`, `unsupported_curve`, `unsupported_object`, `not_shown`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`.
+`via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `invalid_text`, `unsupported_curve`, `unsupported_object`, `not_shown`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`; for EAGLE boards `invalid_object`, `invalid_layer`, `unlisted_layer`, `missing_rules`, `unknown_pad`, `via_shape`, `missing_package`, `board_holes`, `clearance_matrix`, `class_clearances`.
 
 ## Errors
 
 - `AdapterNotFoundError` — no adapter recognises the file (wrong extension or header). Message lists supported extensions.
-- `UnsupportedFormatError` — recognised but unusable: invalid UTF-8, malformed S-expression (with line/column), wrong root node.
+- `UnsupportedFormatError` — recognised but unusable: invalid UTF-8, malformed S-expression or XML (with the line), wrong root node, an EAGLE schematic or library, a file of EAGLE 5 or older.
 
 ## Adding a format
 
-1. Implement `PCBAdapter` in `adapters/<format>.py` (`format_id`, `display_name`, `extensions`, `sniff`, `parse`).
+1. Implement `PCBAdapter` in `adapters/<format>.py` (`format_id`, `display_name`, `extensions`, `sniff`, `parse`; `y_axis` when the tool counts Y up). Leave `writable` off: it promises that `via_pcb.patch` can edit the original file.
 2. Register it in `adapters/__init__.py:get_registry`.
-3. Add fixtures + expected-value tests in `tests/engineering/`.
+3. Add fixtures + expected-value tests in `tests/engineering/`, and compare the reading with another program's.
+4. Add the support matrix here and the plan's status in [CONNECT_ARCHITECTURE.md](CONNECT_ARCHITECTURE.md).
 
 ## Tests
 

@@ -86,6 +86,16 @@ export function roundRectPolygon(cx: number, cy: number, w: number, h: number, r
   return out;
 }
 
+/** Regular octagon `w` across its flat sides (EAGLE's octagonal pads), rotated by `deg`. */
+export function octagonPolygon(cx: number, cy: number, w: number, deg: number): number[] {
+  const a = w / 2;
+  const b = a * Math.tan(Math.PI / 8);
+  return ([[a, b], [b, a], [-b, a], [-a, b], [-a, -b], [-b, -a], [b, -a], [a, -b]] as const).flatMap((corner) => {
+    const [x, y] = rotate(corner, deg);
+    return [cx + x, cy + y];
+  });
+}
+
 /** Stadium (oval pad / slot): w x h with fully rounded short ends, rotated by `deg`. */
 export function stadiumPolygon(cx: number, cy: number, w: number, h: number, deg: number, segments = 12): number[] {
   if (Math.abs(w - h) < 1e-9) {

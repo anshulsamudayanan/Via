@@ -4,7 +4,7 @@ import type { PCBDesign } from "@via/types";
 import { describe, expect, it } from "vitest";
 
 import { buildRenderModel } from "@/lib/pcb/render-model";
-import { engine, parseProject, projectBoards, realBoards } from "@/test/engine";
+import { eagleBoards, engine, parseProject, projectBoards, realBoards } from "@/test/engine";
 import { openBoard } from "@/test/studio-board";
 
 import { Carry } from "./carry";
@@ -21,7 +21,7 @@ import { SpatialIndex } from "./spatial-index";
 import { TrackDrag } from "./track-drag";
 
 /*
- * Real KiCad 5.1 to 9.0 boards, parsed by VIA's own engine (test/engine.ts).
+ * Real KiCad 5.1 to 9.0 boards and EAGLE boards, parsed by VIA's own engine (test/engine.ts).
  * The engine counts objects and totals per net in Python; Studio builds its scene separately in TypeScript,
  * so the two have to agree. (tests/engineering checks the engine's counts against the raw files.)
  */
@@ -33,8 +33,8 @@ function parse(board: string): WithTotals {
   return result.design;
 }
 
-describe.skipIf(!realBoards.length)("real KiCad boards", () => {
-  it.each(realBoards.length ? realBoards.map((b) => [path.basename(b), b]) : [["(not fetched)", ""]])("%s: every object is in the scene, can be picked, and adds up", (_name, board) => {
+describe.skipIf(!realBoards.length)("real boards", () => {
+  it.each(realBoards.length ? [...realBoards, ...eagleBoards].map((b) => [path.basename(b), b]) : [["(not fetched)", ""]])("%s: every object is in the scene, can be picked, and adds up", (_name, board) => {
     const design = parse(board);
     const model = buildRenderModel(design);
     const scene = buildScene(design, model);

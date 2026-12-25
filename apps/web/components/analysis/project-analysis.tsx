@@ -28,7 +28,7 @@ export function ProjectAnalysisSection({ project }: { project: Project }) {
         </div>
       </CardHeader>
       {designs.data.length === 0 ? (
-        <EmptyState icon={<BarChart3 />} title="No designs yet" description="Upload a KiCad board on the PCB Designs tab, then analyse it." />
+        <EmptyState icon={<BarChart3 />} title="No designs yet" description="Upload a board on the PCB Designs tab, then analyse it." />
       ) : (
         <ul aria-label="Design analyses" className="divide-y divide-border">
           {designs.data.map((d) => <DesignRow key={d.id} project={project} design={d} />)}

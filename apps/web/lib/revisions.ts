@@ -16,6 +16,16 @@ export function kicadSays({ version, opens, differences }: KiCadReading): { ok: 
   return { ok: false, text: `${kicad} opens this file, but counts ${other.join(", ")}.` };
 }
 
+/** The same for a revision, whether or not KiCad has opened it. Null: it isn't a KiCad board, so there is nothing to ask KiCad. */
+export function kicadOn({ source_format, kicad }: Pick<Revision, "source_format" | "kicad">): { ok: boolean; text: string } | null {
+  if (source_format !== "kicad") return null;
+  return kicad ? kicadSays(kicad) : { ok: true, text: "KiCad hasn't opened this file." };
+}
+
+/** Why a revision's board can't be changed, or null when VIA can write its format. */
+export const cantWrite = ({ writable, format_name }: Pick<Revision, "writable" | "format_name">): string | null =>
+  writable ? null : `VIA can show and check ${format_name}s, but can't write the format yet.`;
+
 /** Where a revision comes from, if it wasn't uploaded. `made`: the design's history. */
 export function madeFrom(revision: Pick<Revision, "id" | "parent_revision_id">, revisions: readonly Pick<Revision, "id" | "revision_number">[], made: readonly LineageEntry[] | undefined): { from: number; title: string } | null {
   const from = revisions.find((r) => r.id === revision.parent_revision_id);

@@ -237,7 +237,7 @@ Decisions (owner, 2026-11-26):
 ## Later stages
 - **VIA Learn**: delivered as Phase 4 (see [VIA_LEARN.md](VIA_LEARN.md)). Open: semantic retrieval (needs an embeddings provider and pgvector), a separate database role for the collective store, a model-bias review of accumulated feedback.
 - **VIA Studio**: delivered as Stage 5, below.
-- **VIA Connect**: integrations with other EDA tools (more adapters: Altium, Eagle, ODB++, IPC-2581).
+- **VIA Connect**: started, see [below](#via-connect).
 - **Production readiness**: transactional email, deployment (TLS, secrets, backups, monitoring), S3
   validated against the chosen provider.
 
@@ -274,6 +274,17 @@ Architecture, decisions, limits and the plan for each milestone: [STUDIO_ARCHITE
   and WebKit. Migration `0013` and three endpoints. Not tried on a Mac, an iPhone or real graphics hardware.
 
 What Studio leaves out is listed in [Known limits](STUDIO_ARCHITECTURE.md#7-known-limits).
+
+## VIA Connect
+
+Boards from other PCB tools. Assessment, decisions, formats and what the owner has to decide:
+[CONNECT_ARCHITECTURE.md](CONNECT_ARCHITECTURE.md).
+
+- **C1: foundation and EAGLE ✅** `.brd` files of EAGLE 6 and later: view, search, compare, analyse. VIA can't write the
+  format, so drafts, change sets and optimization are refused with the reason. Compared object by object with KiCad 10's
+  reading of the same files.
+- **C2: IPC-2581** next. **C3: Altium**, **C4: ODB++** after it.
+- Open: whether a board from another tool can be converted into a KiCad board to be edited and optimized.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 

@@ -190,7 +190,7 @@ export function PartsBrowser() {
             filtered ? (
               <EmptyState icon={<SearchX />} title="No matching components" description="Try a different value, footprint or reference." />
             ) : (
-              <EmptyState icon={<Boxes />} title="No components yet" description="Components appear here once a KiCad board has been imported into one of your projects." />
+              <EmptyState icon={<Boxes />} title="No components yet" description="Components appear here once a board has been imported into one of your projects." />
             )
           ) : (
             <>

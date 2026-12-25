@@ -21,13 +21,13 @@ model, then exploring them in a secure, project-based workspace.
 - **PCB engine** (`services/pcb-engine`): parses KiCad `.kicad_pcb` files into the
   normalized `PCBDesign` model. Validated against real boards from KiCad 5.1, 6.0,
   7.0, 8.0 and 9.0 (see [docs/ENGINEERING.md](docs/ENGINEERING.md) for exactly what is
-  and isn't covered).
+  and isn't covered). It also reads EAGLE `.brd` files (EAGLE 6 and later), the first format of VIA Connect.
 - **Accounts:** register, sign in/out, password reset, profile, password change,
   signed-in devices. Argon2id passwords, server-side sessions, CSRF protection,
   rate limits, audit log.
 - **Projects:** create, rename, describe, archive/restore, delete, search and filter;
   private by default; share with other users as editor or viewer.
-- **PCB upload:** drag and drop a KiCad project `.zip` (board + `.kicad_pro`/`.kicad_dru`, so its design rules and net classes come along) or a bare `.kicad_pcb` file (up to 50 MB). It's validated
+- **PCB upload:** drag and drop a KiCad project `.zip` (board + `.kicad_pro`/`.kicad_dru`, so its design rules and net classes come along) or a bare `.kicad_pcb` file (up to 50 MB), or an EAGLE `.brd` file, which can be viewed, compared and analysed but not changed. It's validated
   (type, size, duplicate by SHA-256), stored in object storage and parsed in the
   background by a worker in a credential-free, resource-limited sandbox.
 - **Design pages:** board dimensions, layers, counts, source metadata, parser warnings,
@@ -155,7 +155,7 @@ services and the `via_test` database). Without them, those tests are reported as
 .venv/bin/pytest -ra
 ```
 
-Real-board engineering tests need the KiCad demo boards (CC BY-SA, downloaded to a
+Real-board engineering tests need the KiCad demo boards and an EAGLE board (CC BY-SA, downloaded to a
 git-ignored folder, never committed):
 
 ```bash
@@ -218,7 +218,8 @@ Stage 1 is built to run locally. A public deployment additionally needs, at mini
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): system design, decisions, risks, dependencies
 - [docs/DATABASE.md](docs/DATABASE.md): schema, migrations, authorization model, VIA Learn tables
 - [docs/API_SPEC.md](docs/API_SPEC.md): API conventions, error format, endpoints
-- [docs/ENGINEERING.md](docs/ENGINEERING.md): PCB engine, KiCad support and validation
+- [docs/ENGINEERING.md](docs/ENGINEERING.md): PCB engine, KiCad and EAGLE support, validation
+- [docs/CONNECT_ARCHITECTURE.md](docs/CONNECT_ARCHITECTURE.md): boards from other tools: decisions, formats, plan
 - [docs/VIA_LEARN.md](docs/VIA_LEARN.md): opt-in knowledge library, feedback, retrieval, evaluation
 - [docs/SECURITY.md](docs/SECURITY.md): security and privacy design
 - [docs/ROADMAP.md](docs/ROADMAP.md): checkpoints and later stages

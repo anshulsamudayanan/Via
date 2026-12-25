@@ -1,5 +1,6 @@
 "use client";
 
+import type { YAxis } from "@via/types";
 import { Badge, Button, cn, EmptyState, ErrorState, Input, Spinner, Table, TBody, TD, TH, THead, TR, Tooltip } from "@via/ui";
 import { Expand, Maximize, Minus, Plus, Search, X } from "lucide-react";
 import Link from "next/link";
@@ -9,6 +10,7 @@ import { useApi } from "@/components/api-context";
 import { errorMessage } from "@/lib/errors";
 import { layerColor, VIEWER_COLORS } from "@/lib/pcb/palette";
 import { type LoadedBoard, loadBoard } from "@/lib/pcb/board-loader";
+import { yShown } from "@/lib/pcb/coordinates";
 import {
   EMPTY_HIGHLIGHT,
   type Highlight,
@@ -392,9 +394,9 @@ function ViewerCanvas({
           </div>
         </div>
         <div className="pointer-events-none absolute bottom-2 left-2 rounded-sm bg-surface-raised/80 px-1.5 py-0.5 font-mono text-[11px] text-muted tabular-nums">
-          {zoomPct}%{cursor ? ` · x ${cursor[0].toFixed(3)}  y ${cursor[1].toFixed(3)} mm` : ""}
+          {zoomPct}%{cursor ? ` · x ${cursor[0].toFixed(3)}  y ${yShown(cursor[1], model.yAxis).toFixed(3)} mm` : ""}
         </div>
-        {selected ? <SelectionPanel component={selected} onClose={() => select(null)} /> : null}
+        {selected ? <SelectionPanel component={selected} yAxis={model.yAxis} onClose={() => select(null)} /> : null}
       </div>
       {compact ? null : <aside className="flex max-h-[45vh] w-full shrink-0 flex-col border-t border-border lg:max-h-none lg:w-72 lg:border-t-0 lg:border-l">
         <div role="tablist" aria-label="Viewer panels" className="flex border-b border-border">
@@ -537,13 +539,13 @@ function ComponentsPanel({ model, selected, onSelect }: { model: RenderModel; se
   );
 }
 
-function SelectionPanel({ component, onClose }: { component: RenderComponent; onClose: () => void }) {
+function SelectionPanel({ component, yAxis, onClose }: { component: RenderComponent; yAxis: YAxis; onClose: () => void }) {
   const c = component.source;
   const rows: [string, string][] = [
     ["Value", c.value ?? "-"],
     ["Footprint", c.footprint],
     ["Side", `${c.side} (${c.layer})`],
-    ["Position", `${c.position.x.toFixed(3)}, ${c.position.y.toFixed(3)} mm`],
+    ["Position", `${c.position.x.toFixed(3)}, ${yShown(c.position.y, yAxis).toFixed(3)} mm`],
     ["Rotation", `${c.rotation}°`],
     ["Pads", String(c.pads.length)],
     ...(c.attributes.length ? ([["Attributes", c.attributes.join(", ")]] as [string, string][]) : []),

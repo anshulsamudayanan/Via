@@ -125,7 +125,8 @@ def test_duplicate_archives_are_detected(client, project):
 
 def test_limits_list_project_archives(client, project):
     formats = client.get("/api/v1/pcb/limits").json()["formats"]
-    assert {"id": "kicad_project", "name": "KiCad project (.zip)", "extensions": [".zip"]} in formats
+    zipped = {"id": "kicad_project", "name": "KiCad project", "extensions": [".zip"], "writable": True}
+    assert zipped in formats
 
 
 def test_wrong_extension_with_zip_content_is_not_treated_as_an_archive(client, project):
