@@ -355,6 +355,8 @@ export function createViaClient(options: ClientOptions = {}) {
       get: (id: string, signal?: AbortSignal) => request<Revision>(`/api/v1/revisions/${enc(id)}`, { signal }),
       /** Reads the file of an `outdated` revision again; follow it with `get` until it is ready. */
       reimport: (id: string) => request<Revision>(`/api/v1/revisions/${enc(id)}/reimport`, { method: "POST" }),
+      /** Makes a KiCad board from a board of another tool, as the design's next revision; follow that with `get` until it is ready. */
+      convert: (id: string) => request<Revision>(`/api/v1/revisions/${enc(id)}/convert`, { method: "POST" }),
       /** Null takes the name away. */
       rename: (id: string, name: string | null) => request<Revision>(`/api/v1/revisions/${enc(id)}`, { method: "PATCH", body: { name } }),
       /** Makes it the design's current revision again. */

@@ -641,6 +641,10 @@ def lineage(db: Session, design_id: uuid.UUID) -> list[dict[str, Any]]:
     def made_by(cs: ChangeSet | None) -> dict[str, Any]:
         return {"change_set_id": str(cs.id) if cs else None, "title": cs.title if cs else None}
 
-    return [{"revision_id": str(r.id), "revision_number": r.revision_number, "status": r.status.value,
-             "parent_revision_id": str(r.parent_revision_id) if r.parent_revision_id else None, **made_by(sets.get(r.id)),
+    def made_from(r: DesignRevision) -> dict[str, Any]:
+        converted = {"title": "Converted to KiCad"} if r.conversion else {}
+        return {"parent_revision_id": str(r.parent_revision_id) if r.parent_revision_id else None,
+                **made_by(sets.get(r.id)), **converted}  # fmt: skip
+
+    return [{"revision_id": str(r.id), "revision_number": r.revision_number, "status": r.status.value, **made_from(r),
              "finding_count": findings.get(r.id), "created_at": r.created_at.isoformat()} for r in revs]  # fmt: skip

@@ -96,7 +96,7 @@ describe("Studio", () => {
       designs: { get: vi.fn().mockResolvedValue(design({ current_revision: eagle, latest_revision: eagle, revisions: [eagle] })), list: vi.fn().mockResolvedValue([]) },
       pcb: { normalized: vi.fn().mockResolvedValue(d) }, drafts, ai: { status: vi.fn().mockResolvedValue({ enabled: true, provider: "x", text: true, structured_output: true, embeddings: false, external: false, default_model: "x" }), explain },
     }));
-    expect(screen.getByRole("button", { name: "View only. VIA can show and check EAGLE boards, but can't write the format yet." })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View only. VIA can show and check EAGLE boards, but can't write the format yet. Convert the board to KiCad to change it." })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Save/ })).toBeNull();
     const messages = screen.getByRole("list", { name: "Messages" }).textContent;
     expect(messages).toContain("The file holds the outlines of the zones, but not their copper, so what one net still misses can't be told.");
@@ -121,6 +121,35 @@ describe("Studio", () => {
     expect(drafts.explain).not.toHaveBeenCalled();
   });
 
+  it("converts a board of another tool, and goes on with the KiCad board", async () => {
+    const eagle = revision({ source_format: "eagle", format_name: "EAGLE board", writable: false, y_axis: "up" });
+    const notes = [{ code: "fonts", message: "1 text in a typeface that KiCad doesn't have." }];
+    const kicad = revision({ id: "r2", revision_number: 2, parent_revision_id: "r1", conversion: { from_format: "EAGLE board", notes } });
+    const get = vi.fn().mockResolvedValue(design({ current_revision: eagle, latest_revision: eagle, revisions: [eagle] }));
+    const theirs = structuredClone(normalized);
+    Object.assign(theirs.source, { format: "eagle", format_version: "9.6.2", y_axis: "up" });
+    await open(client({
+      designs: { get, list: vi.fn().mockResolvedValue([]) }, revisions: { convert: vi.fn().mockResolvedValue(kicad) },
+      pcb: { normalized: vi.fn((_: string, id: string) => Promise.resolve(id === "r1" ? theirs : normalized)) },
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "Convert to KiCad" }));
+    get.mockResolvedValue(design({ current_revision: kicad, latest_revision: kicad, revisions: [kicad, eagle] }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Convert" }));
+    expect(await screen.findByText("Converted to KiCad as r2")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^View only/ })).toBeNull());
+    expect(screen.queryByRole("button", { name: "Convert to KiCad" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Save/ })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "What is different" }));
+    const version = within(await screen.findByRole("article", { name: "Version r2" }));
+    expect(within(version.getByRole("region", { name: "Different from the original" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([notes[0]!.message]);
+
+    // The original leads to it from now on.
+    cleanup();
+    await open(client({ designs: { get: vi.fn().mockResolvedValue(design({ current_revision: eagle, latest_revision: kicad, revisions: [kicad, eagle] })), list: vi.fn().mockResolvedValue([]) }, pcb: { normalized: vi.fn().mockResolvedValue(theirs) } }));
+    expect(screen.getByRole("link", { name: "Open the KiCad board, r2" }).getAttribute("href")).toMatch(/\/studio\?revision=r2$/);
+    expect(screen.queryByRole("button", { name: "Convert to KiCad" })).toBeNull();
+  });
+
   it("shows an IPC-2581 board with the copper that is in the file", async () => {
     const ipc = revision({ source_format: "ipc2581", format_name: "IPC-2581 board", writable: false, y_axis: "up" });
     const d = structuredClone(normalized);
@@ -130,7 +159,7 @@ describe("Studio", () => {
       designs: { get: vi.fn().mockResolvedValue(design({ current_revision: ipc, latest_revision: ipc, revisions: [ipc] })), list: vi.fn().mockResolvedValue([]) },
       pcb: { normalized: vi.fn().mockResolvedValue(d) },
     }));
-    expect(screen.getByRole("button", { name: "View only. VIA can show and check IPC-2581 boards, but can't write the format yet." })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "View only. VIA can show and check IPC-2581 boards, but can't write the format yet. Convert the board to KiCad to change it." })).toBeTruthy();
     const messages = screen.getByRole("list", { name: "Messages" }).textContent;
     expect(messages).toContain("The zones show the copper that they have in the file.");
     expect(messages).not.toMatch(/KiCad|can't be told/);

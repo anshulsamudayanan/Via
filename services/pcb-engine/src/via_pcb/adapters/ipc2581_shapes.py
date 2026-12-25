@@ -26,6 +26,8 @@ Path = list[Step]
 ARC_ERROR = 0.005
 #: Two points closer than this are the same one, in mm. Exporters write four to six decimals.
 SAME = 0.002
+#: How far apart two sizes can be that were the same before they were written in inches with four decimals, in mm.
+ROUNDED = 0.01
 
 
 def yes(node: XMLNode, name: str, default: bool = False) -> bool:
@@ -241,8 +243,8 @@ def regular(n: int, across: float, start: float = math.pi / 2) -> Path:
 # --------------------------------------------------------------------------- rings
 
 
-def outer_edge(ring: list[geo.Vec]) -> list[geo.Vec]:
-    """The outside of an area whose cut-outs hang on its edge by slits, as KiCad writes poured copper."""
+def loops_of(ring: list[geo.Vec]) -> list[list[geo.Vec]]:
+    """The edge of an area and its cut-outs, which hang on it by slits. The largest is the outside."""
     n = len(ring)
     edges = {(ring[i], ring[(i + 1) % n]) for i in range(n)}
     loops: list[list[geo.Vec]] = []
@@ -261,9 +263,13 @@ def outer_edge(ring: list[geo.Vec]) -> list[geo.Vec]:
         else:
             loop.append(a)
     loops += [loop for loop, _ in stack]
-    best = max(loops, key=geo.polygon_area)
-    out = [p for i, p in enumerate(best) if p != best[i - 1]]
-    return out if len(out) > 2 else ring
+    clean = ([p for i, p in enumerate(loop) if p != loop[i - 1]] for loop in loops)
+    return sorted((loop for loop in clean if len(loop) > 2), key=geo.polygon_area, reverse=True)
+
+
+def outer_edge(ring: list[geo.Vec]) -> list[geo.Vec]:
+    """The outside of an area whose cut-outs hang on its edge by slits, as KiCad writes poured copper."""
+    return next(iter(loops_of(ring)), ring)
 
 
 def slit(outer: list[geo.Vec], cutouts: Sequence[list[geo.Vec]]) -> list[geo.Vec]:
@@ -412,6 +418,36 @@ def anchor(form: Form) -> tuple[geo.Vec, geo.Vec]:
     if part <= 0:  # too thin everywhere to find a place in it
         return (mx, my), (w, h)
     return best, (w * part, h * part)
+
+
+def plain(form: Form) -> Form:
+    """A circle, rectangle or oval around its own origin that is given as an outline, as Allegro does, by its name."""
+    path = form.paths[0] if len(form.paths) == 1 else []
+    corners = [(s[0], s[1]) for s in path]
+    if form.kind == "area" and len(path) == 3 and len(path[1]) == len(path[2]) == 4:  # two halves of a circle
+        r = [math.hypot(*p) for p in (*corners, *(s[2:] for s in path[1:]))]
+        opposite = geo.distance(path[1][2:], path[2][2:]) if max(r) - min(r) < SAME else 0.0
+        if opposite > 2 * r[0] - SAME and geo.distance(corners[0], corners[2]) < SAME:
+            return replace(form, kind="circle", size=(2 * r[0], 2 * r[0]), paths=[])
+    if form.kind != "area" or len(path) != 5 or geo.distance(corners[0], corners[4]) > SAME:
+        return form
+    x, y = max(abs(p[0]) for p in corners), max(abs(p[1]) for p in corners)
+    if x <= SAME or y <= SAME or any(abs(abs(px) - x) > SAME or abs(abs(py) - y) > SAME for px, py in corners):
+        return form
+    if len({(px > 0, py > 0) for px, py in corners}) < 4:
+        return form
+    round_ = [i for i, s in enumerate(path) if len(s) > 2]
+    if not round_:
+        return replace(form, kind="rect", size=(2 * x, 2 * y), paths=[])
+    if len(round_) != 2 or round_[1] - round_[0] != 2:
+        return form
+    # Two ends that are half circles: the middle of each is as far out as the end is wide.
+    ends = [path[i] for i in round_]
+    if all(abs(e[3]) < SAME and abs(abs(e[2]) - x - y) < 2 * SAME for e in ends) and ends[0][2] * ends[1][2] < 0:
+        return replace(form, kind="oval", size=(2 * (x + y), 2 * y), paths=[])
+    if all(abs(e[2]) < SAME and abs(abs(e[3]) - x - y) < 2 * SAME for e in ends) and ends[0][3] * ends[1][3] < 0:
+        return replace(form, kind="oval", size=(2 * x, 2 * (x + y)), paths=[])
+    return form
 
 
 def merged(forms: Iterable[Form]) -> Iterator[Form]:

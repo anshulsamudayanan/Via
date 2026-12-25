@@ -1,7 +1,8 @@
 # Change management, comparison and export (Stage 2, Milestone 6)
 
 VIA turns explicit design changes into a new revision by **editing the user's original file in
-place**. It never regenerates a board from its normalized model, which deliberately leaves things out.
+place**. It never regenerates a board from its normalized model, which deliberately leaves things out. The one exception
+is a board of another tool that is [converted to KiCad](#converting-a-board-of-another-tool): there is no KiCad file to edit yet.
 The exported file is the original upload with only the changed objects' text edited.
 
 ## Flow
@@ -52,6 +53,20 @@ The exported file is the original upload with only the changed objects' text edi
 9. **History.** `GET /designs/{id}/change-sets` lists change sets newest first.
    `GET /designs/{id}/lineage` lists every revision with its parent, the change set that produced it, and
    how many findings its last analysis has. `PATCH /revisions/{id}` gives a revision a name.
+
+## Converting a board of another tool
+
+VIA can't write EAGLE or IPC-2581 files, so their boards can't be changed. `POST /revisions/{id}/convert` makes a KiCad
+board from one, as the design's next revision with the original as its parent. The import job makes the file before it
+reads it (`services/conversion.py`), so waiting, retries and `worker_lost` work as for an upload:
+
+- the converter runs in the parser's sandbox and verifies its result ([ENGINEERING.md](ENGINEERING.md#converting-to-kicad));
+- KiCad fills the zones when the original has design rules. Without KiCad the zones stay empty, and a note says so;
+- KiCad opens the file. One that it can't open isn't stored, and the revision fails with `kicad_cannot_open`.
+
+`conversion.notes` of the new revision says what is different or missing. The original stays as it is; "Make current" goes
+back to it. A revision is converted once: asking again answers `409 already_converted` with the revision that has the
+board, unless that failed.
 
 ## What can be exported
 

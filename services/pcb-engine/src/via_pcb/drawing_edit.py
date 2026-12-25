@@ -292,5 +292,5 @@ def new_text(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
     turned = f" {fmt(angle)}" if angle or ctx.version >= V8_BOOLS else ""
     parts = [f"(at {fmt(want['x'])} {fmt(want['y'])}{turned})", f"(layer {layer_ref(ctx, want['layer'])})"]
     node = new_node(ctx, "gr_text", parts, ident, locked=bool(want.get("locked")), text=quote(want["text"]))
-    effects = _effects(ctx, want, "")
+    effects = _effects(ctx, want, f"(face {quote(want['font'])})" if want.get("font") else "")
     return node[:-1].rstrip() + (f"\n\t\t{effects}\n\t)" if ctx.version >= V8_BOOLS else f" {effects})")

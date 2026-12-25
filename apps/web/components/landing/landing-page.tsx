@@ -81,7 +81,7 @@ export function LandingPage() {
             colSpan={2}
             icon={<FileArchive />}
             title="KiCad, EAGLE and IPC-2581 import"
-            description="Import a .kicad_pcb, a zipped KiCad project, an EAGLE .brd or an IPC-2581 file, which Altium, Allegro and other tools can export. Boards are parsed into a tool-independent model: outline, layers, nets, footprints, pads, tracks, vias and zones. EAGLE and IPC-2581 boards can be viewed and analysed, but not changed yet."
+            description="Import a .kicad_pcb, a zipped KiCad project, an EAGLE .brd or an IPC-2581 file, which Altium, Allegro and other tools can export. Boards are parsed into a tool-independent model: outline, layers, nets, footprints, pads, tracks, vias and zones. EAGLE and IPC-2581 boards can be viewed and analysed, and converted to KiCad to edit and optimize them."
             visual={<ImportVisual />}
             meta=".kicad_pcb · .zip with .kicad_pro / .kicad_dru rules · .brd · IPC-2581 .xml, .cvg"
           />

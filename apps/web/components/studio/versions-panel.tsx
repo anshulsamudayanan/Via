@@ -142,6 +142,12 @@ function Version({ r, made }: Props) {
           <Prop label="State" mono={false} value={r.status === "failed" ? `VIA couldn't read it. ${r.error_message ?? ""}` : "VIA is reading it."} />
         )}
       </dl>
+      {r.conversion?.notes.length ? (
+        <section aria-label="Different from the original" className="px-3 pt-1.5">
+          <p className="text-muted">Different from the {r.conversion.from_format}:</p>
+          <ul className="list-disc space-y-0.5 pt-0.5 pl-4 leading-relaxed">{r.conversion.notes.map((n, i) => <li key={i}>{n.message}</li>)}</ul>
+        </section>
+      ) : null}
     </article>
   );
 }

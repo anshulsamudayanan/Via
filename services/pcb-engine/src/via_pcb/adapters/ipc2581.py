@@ -43,6 +43,7 @@ from via_pcb.adapters.common import (
 )
 from via_pcb.adapters.ipc2581_shapes import (
     HERE,
+    ROUNDED,
     SAME,
     Form,
     Place,
@@ -54,6 +55,7 @@ from via_pcb.adapters.ipc2581_shapes import (
     obround,
     outer_edge,
     path_of,
+    plain,
     regular,
     rounded,
     slit,
@@ -691,7 +693,7 @@ class _Reader(WarningLog):
             raise InvalidObjectError("it has no shape")
         name = self.layers.name(layer)
         for place in Place.of(node, self.unit, self.mirror_first):
-            for form in merged(self._forms(shape, place, self.unit, None)):
+            for form in map(plain, merged(self._forms(shape, place, self.unit, None))):
                 if net is None and pin is not None:
                     net = self.net_of.get(pin)
                 self.lands.append(_Land(name, form, net, pin, node.attrs.get("padstackDefRef", stack)))
@@ -960,8 +962,8 @@ class _Reader(WarningLog):
         middle, size = main.form.box() if shape != "custom" else self._anchor(main.form)
         at, scale = main.form.place.at(*middle), main.form.place.scale
         turn = 0.0 if shape == "circle" else main.form.place.turn
-        pen = main.form.width if main.form.filled and shape != "custom" else 0.0
-        w, h = ((s + pen) * scale for s in size)
+        pen = main.form.width if main.form.filled else 0.0
+        w, h = ((s + (pen if shape != "custom" else 0.0)) * scale for s in size)
 
         net = next((la.net for la in pile if la.net), None)
         self.misplaced += self.kicad and main.stack in self.off_centre and main.form.place.turn != 0
@@ -1007,8 +1009,11 @@ class _Reader(WarningLog):
             if land is None or not same:
                 margins[what] = None
                 continue
-            grown = [(m * land.form.place.scale - s) / 2 for m, s in zip(land.form.box()[1], (w, h), strict=True)]
-            margins[what] = round(grown[0], 6) if abs(grown[0] - grown[1]) < SAME else None
+            grown = [
+                (m * land.form.place.scale - (s + pen) * scale) / 2
+                for m, s in zip(land.form.box()[1], main.form.box()[1], strict=True)
+            ]
+            margins[what] = round(sum(grown) / 2, 6) if abs(grown[0] - grown[1]) < ROUNDED else None
         others = sorted((n for n in on if n not in copper), reverse=True)
         return Pad(
             number=number_,

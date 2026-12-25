@@ -17,6 +17,7 @@ import {
   Field,
   Input,
   Skeleton,
+  useToast,
 } from "@via/ui";
 import { AlertTriangle, FolderX, Pencil, PencilRuler, Trash2 } from "lucide-react";
 import Link from "next/link";
@@ -27,6 +28,7 @@ import { AnalysisPanel } from "@/components/analysis/analysis-panel";
 import { ChangesPanel } from "@/components/analysis/changes-panel";
 import { OptimizePanel } from "@/components/analysis/optimize-panel";
 import { useApi } from "@/components/api-context";
+import { ConversionNotes, ConvertToKiCad } from "@/components/designs/convert-to-kicad";
 import { ComponentsTable, LayersTable, NetsTable } from "@/components/designs/data-tables";
 import { isTerminal, RevisionStatusBadge } from "@/components/designs/revision-status";
 import { UploadPanel } from "@/components/designs/upload-panel";
@@ -35,7 +37,7 @@ import { BoardViewer } from "@/components/viewer/board-viewer";
 import { errorMessage } from "@/lib/errors";
 import { formatBytes, formatDateTime, mm } from "@/lib/format";
 import type { Highlight } from "@/lib/pcb/overlay";
-import { cantWrite, kicadOn, madeFrom } from "@/lib/revisions";
+import { cantWrite, kicadBoardOf, kicadOn, madeFrom } from "@/lib/revisions";
 import { useAsync } from "@/lib/use-async";
 
 const TABS = [
@@ -122,13 +124,13 @@ export function DesignView() {
       {latest && latest.status === "failed" && latest.id !== d.current_revision?.id ? (
         <ErrorState
           icon={<AlertTriangle />}
-          title={`Revision ${latest.revision_number} failed to parse`}
+          title={latest.conversion ? "The board wasn't converted to KiCad" : `Revision ${latest.revision_number} failed to parse`}
           description={`${latest.error_message ?? "Unknown error"} (${latest.error_code})${d.current_revision ? ` Showing revision ${d.current_revision.revision_number}.` : ""}`}
         />
       ) : null}
       {polled && !isTerminal(polled.status) ? (
         <div role="status" className="rounded-md border border-border bg-surface-raised px-3 py-2 text-sm text-muted">
-          Revision {polled.revision_number} is being parsed. This page updates automatically.
+          {polled.conversion ? `Revision ${polled.revision_number}, the KiCad board, is being made.` : `Revision ${polled.revision_number} is being parsed.`} This page updates automatically.
         </div>
       ) : null}
 
@@ -183,6 +185,7 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
   const params = useSearchParams();
   const pathname = usePathname();
   const router = useRouter();
+  const { push } = useToast();
   const [highlight, setHighlight] = useState<Highlight | null>(null);
   const tab = (TABS.find((t) => t.id === params.get("tab"))?.id ?? "components") as Tab;
   const summary = useAsync((s) => client.pcb.summary(design.id, isCurrent ? undefined : revisionId, s), [client, design.id, revisionId, isCurrent]);
@@ -195,6 +198,18 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
   const rev = s.revision;
   const kicad = kicadOn(rev);
   const readOnly = cantWrite(rev);
+  const converted = kicadBoardOf(rev, design.revisions);
+  const original = design.revisions.find((r) => r.id === rev.parent_revision_id);
+  const convert = (
+    <ConvertToKiCad
+      revision={rev}
+      onConverted={(made) => {
+        push({ title: `Converted to KiCad as revision ${made.revision_number}`, tone: "success", description: "What is different from the original is listed on this page." });
+        onDesignChanged();
+        router.replace(pathname);
+      }}
+    />
+  );
   const query = (t: string) => {
     const next = new URLSearchParams(params.toString());
     next.set("tab", t);
@@ -258,10 +273,21 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
                 <dd className={kicad.ok ? undefined : "text-warning"}>{kicad.text}</dd>
               </div>
             ) : null}
-            {readOnly ? (
+            {rev.conversion ? (
               <div className="px-4 py-1.5">
+                <dt className="text-muted">Converted by VIA</dt>
+                <dd>
+                  From {original ? <Link href={`${pathname}?revision=${original.id}`} className="text-accent hover:underline">revision {original.revision_number}</Link> : "a file"} ({rev.conversion.from_format}).
+                </dd>
+              </div>
+            ) : null}
+            {readOnly ? (
+              <div className="space-y-1.5 px-4 py-1.5">
                 <dt className="text-muted">View only</dt>
                 <dd>{readOnly}</dd>
+                {converted?.status === "ready" ? (
+                  <dd><Link href={`${pathname}?revision=${converted.id}`} className="text-accent hover:underline">Open the KiCad board, revision {converted.revision_number}</Link></dd>
+                ) : canEdit && !converted ? <dd>{convert}</dd> : null}
               </div>
             ) : null}
             <div className="px-4 py-1.5">
@@ -271,6 +297,18 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
           </dl>
         </Card>
       </div>
+
+      {rev.conversion?.notes.length ? (
+        <Card>
+          <CardHeader>
+            <div>
+              <CardTitle>Different from the original ({rev.conversion.notes.length})</CardTitle>
+              <p className="text-xs text-muted">What KiCad holds in another way than the {rev.conversion.from_format}, and what isn&apos;t in this board.</p>
+            </div>
+          </CardHeader>
+          <ConversionNotes notes={rev.conversion.notes} />
+        </Card>
+      ) : null}
 
       {s.warnings.length ? <Warnings summary={s} /> : null}
 
@@ -310,7 +348,7 @@ function ParsedDesign({ design, projectId, canEdit, isOwner, revisionId, isCurre
         <AnalysisPanel projectId={projectId} designId={design.id} revisionId={revisionId} canEdit={canEdit} isOwner={isOwner} onHighlight={setHighlight} />
       ) : null}
       {tab === "optimize" ? (
-        readOnly ? <EmptyState title="This board can't be optimized" description={`${readOnly} Optimization needs a board that VIA can change.`} />
+        readOnly ? <EmptyState title="This board can't be optimized" description={readOnly} action={canEdit && !converted ? convert : undefined} />
         : isCurrent ? (
           <OptimizePanel projectId={projectId} isOwner={isOwner} designId={design.id} revisionId={revisionId} canEdit={canEdit} onHighlight={setHighlight}
             onChangeSetCreated={() => router.push(query("changes"))} />

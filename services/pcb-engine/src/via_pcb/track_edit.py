@@ -132,22 +132,24 @@ def new_node(ctx: BoardContext, name: str, parts: list[str], ident: str, *, lock
 
 
 def new_track(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
-    start, end = want["start"], want["end"]
+    start, mid, end = want["start"], want.get("mid"), want["end"]
     parts = [
-        f"(start {fmt(start['x'])} {fmt(start['y'])})", f"(end {fmt(end['x'])} {fmt(end['y'])})",
+        f"(start {fmt(start['x'])} {fmt(start['y'])})",
+        *([f"(mid {fmt(mid['x'])} {fmt(mid['y'])})"] if mid else []), f"(end {fmt(end['x'])} {fmt(end['y'])})",
         f"(width {fmt(want['width'])})", f"(layer {layer_ref(ctx, want['layer'])})",
         f"(net {net_ref(ctx, want.get('net', ''))})",
     ]  # fmt: skip
-    return new_node(ctx, "segment", parts, ident, locked=bool(want.get("locked")))
+    return new_node(ctx, "arc" if mid else "segment", parts, ident, locked=bool(want.get("locked")))
 
 
 def new_via(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
-    copper = list(ctx.flip.copper)
+    copper = want.get("layers") or list(ctx.flip.copper)
     if len(copper) < 2:
         raise LookupError("a via needs a board with two copper layers")
+    kind = want.get("type", "through")
     parts = [
         f"(at {fmt(want['x'])} {fmt(want['y'])})", f"(size {fmt(want['diameter'])})", f"(drill {fmt(want['drill'])})",
         f"(layers {layer_ref(ctx, copper[0])} {layer_ref(ctx, copper[-1])})",
         f"(net {net_ref(ctx, want.get('net', ''))})",
     ]  # fmt: skip
-    return new_node(ctx, "via", parts, ident, locked=bool(want.get("locked")))
+    return new_node(ctx, "via" if kind == "through" else f"via {kind}", parts, ident, locked=bool(want.get("locked")))

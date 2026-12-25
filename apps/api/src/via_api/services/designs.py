@@ -33,6 +33,7 @@ from via_api.models.enums import (
 )
 from via_api.parsing.importer import is_outdated
 from via_api.schemas.pcb import (
+    ConversionOut,
     DesignAnalysisBrief,
     DesignDetail,
     DesignListItem,
@@ -134,8 +135,8 @@ def require_writable(revision: DesignRevision) -> None:
         raise APIError(
             409,
             "format_read_only",
-            f"VIA reads and analyses this {adapter.display_name}, but can't write the format yet, so the board can't "
-            "be changed here.",
+            f"VIA reads and analyses this {adapter.display_name}, but can't write the format yet. Convert it to a "
+            "KiCad board to change it.",
         )
 
 
@@ -174,6 +175,7 @@ def revision_out(db: Session, revision: DesignRevision) -> RevisionOut:
         warnings=[WarningOut(**w) for w in revision.warnings],
         object_counts=revision.object_counts,
         kicad=_kicad(revision),
+        conversion=ConversionOut.model_validate(revision.conversion) if revision.conversion else None,
         created_by=_user_ref(db, revision.created_by_id),
         created_at=revision.created_at,
         source_file=FileOut.model_validate(source) if source else None,

@@ -20,7 +20,7 @@ describe("describeActivity", () => {
       "ai.explained", "ai.reviewed", "analysis.completed", "analysis.failed", "analysis.requested", "auth.logged_out", "auth.login_failed",
       "auth.login_succeeded", "auth.password_changed", "auth.password_reset_completed", "auth.password_reset_requested", "auth.session_revoked",
       "change_set.applied", "change_set.apply_requested", "change_set.created", "change_set.discarded", "change_set.failed", "change_set.rolled_back",
-      "consent.granted", "consent.revoked", "design.deleted", "design.updated", "design.upload_rejected", "design.uploaded", "feedback.submitted",
+      "consent.granted", "consent.revoked", "design.converted", "design.deleted", "design.updated", "design.upload_rejected", "design.uploaded", "feedback.submitted",
       "finding.reviewed", "learn.approved", "learn.consent_granted", "learn.consent_revoked", "learn.draft_created", "learn.permissions_set",
       "learn.rejected", "learn.submitted", "learn.verification_set", "learn.withdrawn", "optimization.candidate_decided", "optimization.completed",
       "optimization.requested", "organization.created", "project.archived", "project.created", "project.deleted", "project.member_added",

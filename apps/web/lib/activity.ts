@@ -64,6 +64,7 @@ const DESCRIPTIONS: Record<string, Describer> = {
     return `imported revision${rev(i)}${parts !== null ? `: ${plural(parts, "component")}` : ""}`;
   },
   "design.parse_failed": (i) => `could not import revision${rev(i)}${str(i.details.error_code) ? ` (${str(i.details.error_code)})` : ""}`,
+  "design.converted": (i) => `converted ${named(i, "a board")} to KiCad${rev(i)}`,
   "design.updated": (i) => `updated the design ${named(i, "")}`.trim(),
   "design.deleted": (i) => `deleted the design ${named(i, "")}`.trim(),
   "analysis.requested": (i) => `started an analysis of ${named(i, "a design")}${rev(i)}`,

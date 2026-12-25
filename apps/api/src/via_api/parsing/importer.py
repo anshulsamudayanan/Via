@@ -10,6 +10,7 @@ import gzip
 import hashlib
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -180,11 +181,13 @@ def process_revision(
     limits: SandboxLimits,
     *,
     parse: Any = run_parser,
+    convert: Callable[[DesignRevision], tuple[str, str] | None] | None = None,
     attempt: int = 1,
     job_id: str | None = None,
 ) -> DesignRevision | None:
     """Parse and persist one revision. Commits. Returns the revision (or None if it vanished).
 
+    ``convert`` makes the file of a revision that is a conversion, or says why it can't (``services/conversion.py``).
     ``attempt`` and ``job_id`` identify this try for the job reaper (see ``via_api.jobs``).
     """
     revision = db.get(DesignRevision, revision_id)
@@ -207,6 +210,12 @@ def process_revision(
     db.commit()
 
     source = source_file(db, revision)
+    if source is None and revision.conversion is not None and convert is not None:
+        if problem := convert(revision):
+            mark_failed(db, revision, *problem)
+            db.commit()
+            return revision
+        source = source_file(db, revision)
     try:
         if source is None:
             raise ObjectNotFoundError("source file row missing")

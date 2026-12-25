@@ -213,6 +213,9 @@ class ExportOutcome:
     fill: str = "no"
     rules: str = "defaults"
     zones: list[str] = field(default_factory=list)
+    #: Of a conversion: what the new file is called, and what is different (``[{code, message}]``).
+    filename: str | None = None
+    notes: list[dict[str, str]] = field(default_factory=list)
 
 
 def run_exporter(
@@ -227,6 +230,11 @@ def run_filler(
 ) -> ExportOutcome:
     """Put the copper KiCad computed into the zones of a file and verify it. ``screen``: that copper as JSON instead."""
     return _run_engine({"copper": copper, "screen": screen}, data, filename, limits)
+
+
+def run_converter(data: bytes, filename: str | None, limits: SandboxLimits) -> ExportOutcome:
+    """Make a KiCad board from a file of another tool and verify it, in the same sandbox as the parser."""
+    return _run_engine({"convert": True}, data, filename, limits)
 
 
 def _run_engine(todo: dict[str, Any], data: bytes, filename: str | None, limits: SandboxLimits) -> ExportOutcome:
@@ -266,7 +274,8 @@ def _run_engine(todo: dict[str, Any], data: bytes, filename: str | None, limits:
             return ExportOutcome(
                 body, [int(i) for i in meta.get("applied", [])], refused, meta.get("board_member"),
                 fill=str(meta.get("fill", "no")), rules=str(meta.get("rules", "defaults")),
-                zones=[str(z) for z in meta.get("zones", [])],
+                zones=[str(z) for z in meta.get("zones", [])], filename=_safe_filename(meta.get("filename")),
+                notes=[{"code": str(n["code"]), "message": str(n["message"])} for n in meta.get("notes", [])],
             )  # fmt: skip
         error = json.loads(out)["error"]
         return ExportOutcome(None, [], [], None, str(error["code"])[:64], str(error["message"])[:2000])

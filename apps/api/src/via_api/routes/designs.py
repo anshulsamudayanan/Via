@@ -26,7 +26,7 @@ from via_api.schemas.pcb import (
     RevisionOut,
     RevisionUpdate,
 )
-from via_api.services import access, activity
+from via_api.services import access, activity, conversion
 from via_api.services import designs as svc
 
 router = APIRouter(tags=["designs"])
@@ -119,6 +119,34 @@ def name_revision(
     """Give a revision a name ("Sent to the factory"). Its board and number never change."""
     revision = svc.name_revision(db, ctx, revision_id, body.name, client)
     db.commit()
+    return svc.revision_out(db, revision)
+
+
+@router.post("/revisions/{revision_id}/convert", response_model=RevisionOut, status_code=status.HTTP_202_ACCEPTED,
+             responses=error_responses(401, 403, 404, 409, 429, 503))  # fmt: skip
+def convert_revision(
+    revision_id: uuid.UUID, db: DB, ctx: CurrentAuth, client: Client, limiter: Limiter, queue: Queue
+) -> RevisionOut:
+    """Make a KiCad board from a board of another tool (background job). It becomes the design's next revision, which
+    can be edited and optimized; the original stays and can be restored.
+
+    Answers with the new revision. Poll `GET /revisions/{id}` until `status` is `ready`: `conversion.notes` then says
+    what is different from the original, or missing."""
+    svc.get_revision(db, ctx.user.id, revision_id)
+    limiter.hit(UPLOADS_PER_USER, str(ctx.user.id))
+    revision = conversion.request(db, ctx, revision_id, client)
+    run = import_run(db, revision)
+    run.status, run.attempt, run.job_id = AnalysisStatus.QUEUED, 1, import_job_id(revision.id, 1)
+    db.commit()
+    try:
+        queue.enqueue_import(revision.id)
+    except Exception as exc:
+        mark_failed(db, revision, "queue_unavailable", "The conversion couldn't be started.")
+        db.commit()
+        raise APIError(
+            503, "queue_unavailable", "The conversion couldn't be started. Please try again shortly."
+        ) from exc
+    db.refresh(revision)
     return svc.revision_out(db, revision)
 
 

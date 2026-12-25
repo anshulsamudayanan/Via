@@ -119,8 +119,13 @@ class InlineQueue:
         self.enqueued.append(revision_id)
         self.attempts.append(attempt)
         if self.run:
+            from via_api.services import conversion
+
             storage, limits = LocalStorage(self.storage_root), SandboxLimits(timeout_seconds=30, memory_bytes=1024**3)
-            revision = process_revision(self.db, storage, revision_id, limits, attempt=attempt)
+            revision = process_revision(
+                self.db, storage, revision_id, limits, attempt=attempt,
+                convert=lambda made: conversion.make_file(self.db, storage, made, self.settings, limits),
+            )  # fmt: skip
             if revision is not None and self.settings is not None:
                 open_revision(self.db, storage, revision, self.settings, limits)
 

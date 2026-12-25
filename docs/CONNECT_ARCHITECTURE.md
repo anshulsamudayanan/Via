@@ -35,7 +35,8 @@ part per format: a patcher that edits the original file without losing what VIA 
 4. **What a format doesn't hold stays empty and is said.** EAGLE doesn't store the copper of its polygons, so what
    a net with a polygon still misses is "unknown", not zero and not "unconnected".
 5. **KiCad says nothing about other tools' boards.** Its DRC is skipped with the reason. It isn't run on a
-   converted copy: the findings would be about KiCad's conversion.
+   copy that is converted for that: the findings would be about the conversion. Once somebody has converted a board, the
+   result is a KiCad board like any other, and is checked as one.
 6. **An adapter is held to a second reader.** Hand-derived tests say what the numbers must be; besides, the
    reading is compared object by object with another program's reading of the same file
    (`scripts/kicad_import.py` for EAGLE: KiCad 10's importer). Where no such program is at hand, the same board is read
@@ -46,6 +47,15 @@ part per format: a patcher that edits the original file without losing what VIA 
 8. **A file is shown as it is, also where the tool that wrote it made a mistake.** An IPC-2581 file is what a manufacturer
    gets. When KiCad's export puts copper in the wrong place, correcting it would hide the one thing worth knowing; VIA
    shows it there and says so.
+
+9. **Converting is VIA's own work, and a one-way move that people decide on.** KiCad 10 can import EAGLE, but not
+   IPC-2581, and it is a 3.5 GB image; one writer from VIA's model serves every format, also those to come, and is
+   proven on real KiCad boards by writing them anew. The board becomes the next revision of the same design, so the
+   original stays, can be compared with and restored. Whatever is different or missing is listed on that revision. This is
+   the one case in which VIA writes a board from its model: a KiCad board is always edited in its own file.
+10. **A converted board doesn't move and doesn't get rules that nobody chose.** Coordinates stay, so the two revisions can be
+   compared object by object. A board whose format has no rules comes without a KiCad project, and VIA doesn't fill its
+   zones on its own.
 
 ## 3. Formats
 
@@ -61,12 +71,10 @@ do: save them with EAGLE 6 or later, or with Fusion.
 
 ## 4. What the owner has to decide
 
-- **Converting to KiCad.** A board that VIA can't write could be turned into a new KiCad board, and everything
-  would work on that: Studio, change sets, Optimize, KiCad's DRC. Two ways: KiCad 10's own importer (`kicad-cli pcb
-  import`; the image is 3.5 GB, and the service runs KiCad 9.0.6 today), or a writer in VIA. The original can't be
-  updated either way, so this is a one-way move for the user, and what the conversion loses has to be shown. One
-  thing found on VIA's own fixture: KiCad 10 puts two restricted areas, a dimension and the values of parts on a layer
-  `UNDEFINED` that the board doesn't have, and VIA refuses to edit those areas.
+- **Which format comes next:** Altium's `.PcbDoc`, or ODB++. See the table above for effort and risk.
+- **Names printed next to EAGLE parts.** VIA doesn't read them, so a converted board has the names of its parts only on the
+  fabrication layers. To keep them, the model needs the texts of parts, which is a schema bump (1.4): every stored board is
+  read again when somebody opens it.
 - **Writing EAGLE files** would keep people in their tool, but the tool is at its end. Not recommended.
 
 ## 5. Checkpoints
@@ -90,8 +98,18 @@ do: save them with EAGLE 6 or later, or with Fusion.
   - Web: uploads name the format; Studio says of a zone what the file says, which for poured copper is only its shape.
   - Not done: the files of Xpedition, PADS and Zuken haven't been tried, planes drawn as a negative aren't computed, panels
     are shown as one board.
-- **C3: Altium `.PcbDoc`**. KiCad 10 imports it, so it can be compared like EAGLE.
-- **C4: ODB++**. KiCad 9.0.6 exports it, so it can be compared like IPC-2581.
+- **C3: converting to KiCad ✅**
+  - `via_pcb.convert` and `via_pcb.kicad_write`, verified by `via_opt.export.convert_board`: what becomes of what is in
+    [ENGINEERING.md](ENGINEERING.md#converting-to-kicad).
+  - `POST /revisions/{id}/convert` makes the next revision in the background, in the parser's sandbox. KiCad fills the
+    zones if the original has rules, and opens the result; a board that it refuses isn't stored. Migration `0014`.
+  - Web: "Convert to KiCad" on the design's page and in Studio, with what is different on the new revision.
+  - Along the way: pads that an IPC-2581 file has as outlines of a rectangle, oval or circle are read as those (Allegro writes
+    most pads like that), and openings in the solder mask that differ by the rounding of inches are recognised.
+  - Not done: names printed next to EAGLE parts (see section 4), the split of negative planes, and going back to the
+    original's format.
+- **C4: Altium `.PcbDoc`**. KiCad 10 imports it, so it can be compared like EAGLE.
+- **C5: ODB++**. KiCad 9.0.6 exports it, so it can be compared like IPC-2581.
 
 Each checkpoint needs a real board with a clear licence, tests with hand-derived values, a second reader to compare
 with, and an update of the support matrix.

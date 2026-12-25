@@ -50,6 +50,13 @@ class KiCadReading(BaseModel):
     differences: list[CountDifference] = Field(description="Where KiCad counts something else than VIA read")
 
 
+class ConversionOut(APIModel):
+    #: What people call the format it came from, e.g. "EAGLE board".
+    from_format: str = Field(validation_alias="from")
+    #: What is different from the original, or missing.
+    notes: list[WarningOut]
+
+
 class RevisionOut(APIModel):
     id: uuid.UUID
     design_id: uuid.UUID
@@ -57,7 +64,7 @@ class RevisionOut(APIModel):
     revision_number: int
     #: What somebody calls this version.
     name: str | None
-    #: The revision it was made from, by a change set. Null for an upload.
+    #: The revision it was made from, by a change set or a conversion. Null for an upload.
     parent_revision_id: uuid.UUID | None
     status: RevisionStatus
     source_format: str
@@ -79,6 +86,8 @@ class RevisionOut(APIModel):
     object_counts: dict[str, Any]
     #: Null when KiCad hasn't opened the file.
     kicad: KiCadReading | None
+    #: Null unless VIA made this KiCad board from a file of another tool (`POST /revisions/{id}/convert`).
+    conversion: ConversionOut | None
     created_by: UserRef | None
     created_at: datetime
     source_file: FileOut | None

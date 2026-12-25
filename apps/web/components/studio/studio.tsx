@@ -141,6 +141,7 @@ function BoardGate(props: OpenProps) {
   const { project, design, revision } = props;
   const shown = useRef<Shown | null>(null);
   const saved = useRef<{ from: string; result: ChangeSet["result"] } | null>(null);
+  const converted = useRef<string | null>(null);
   const editor = project.my_role !== "viewer" && !project.archived_at;
   const opened = useAsync(async (signal): Promise<Opened> => {
     if (editor && revision.outdated) await readAgain(client, revision.id, signal);
@@ -161,6 +162,13 @@ function BoardGate(props: OpenProps) {
       });
     }
     saved.current = null;
+    if (converted.current === revision.id) {
+      push({
+        title: `Converted to KiCad as r${revision.revision_number}`, tone: "success", description: "You can edit the board now.", duration: 0,
+        action: <button type="button" onClick={() => shown.current?.showResults("versions")} className="text-accent hover:underline">What is different</button>,
+      });
+    }
+    converted.current = null;
     return { revision, board: board.value, draft: draft.value, from: shown.current?.controller.view() ?? null };
   }, [client, design.id, revision.id, editor]);
   useEffect(() => () => opened.data?.board.dispose(), [opened.data]);
@@ -179,9 +187,13 @@ function BoardGate(props: OpenProps) {
     saved.current = { from: revision.id, result };
     props.openCurrent();
   };
+  const onConverted: WorkspaceProps["onConverted"] = (made) => {
+    converted.current = made.id;
+    props.openCurrent(made);
+  };
   const { id } = opened.data.revision;
   const now = design.revisions.find((r) => r.id === id) ?? opened.data.revision; // it may have a name since
-  return <Workspace key={id} {...props} {...opened.data} revision={now} next={revision} onShow={onShow} onSaved={onSaved} />;
+  return <Workspace key={id} {...props} {...opened.data} revision={now} next={revision} onShow={onShow} onSaved={onSaved} onConverted={onConverted} />;
 }
 
 /** Why a board can only be looked at, or null when it can be edited. */
@@ -201,14 +213,14 @@ const results = (tab: PanelPrefs["results"], was: PanelPrefs) => ({ bottom: true
 /** The workspace that is on the screen. */
 type Shown = Pick<StudioValue, "controller" | "showResults">;
 
-interface WorkspaceProps extends OpenProps, Opened {
+interface WorkspaceProps extends OpenProps, Opened, Pick<StudioValue, "onConverted"> {
   /** The revision that was asked for. Another one than `revision` while that is still loading. */
   next: Revision;
   onShow: (what: Shown) => void;
   onSaved: (revisionId: string, result: ChangeSet["result"]) => void;
 }
 
-function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
+function Workspace({ next, onShow, onSaved, onConverted, ...props }: WorkspaceProps) {
   const { project, design, revision, back, board, draft, from, openCurrent, onRevision } = props;
   const client = useApi();
   const { push, dismiss } = useToast();
@@ -249,7 +261,7 @@ function Workspace({ next, onShow, onSaved, ...props }: WorkspaceProps) {
     flushSync(() => update({ left: true, browse: "parts" }));
     enter('[aria-label="Filter components"]');
   }, [update]);
-  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, leftovers, project, design, revision, openCurrent, onRevision, find, showResults, showAside };
+  const value = { controller, sync, checks, proposals, assistant, comparison, readOnly, leftovers, project, design, revision, openCurrent, onRevision, onConverted, find, showResults, showAside };
 
   useEffect(() => onShow({ controller, showResults }), [onShow, controller, showResults]);
   const notice = useRef<number | null>(null);

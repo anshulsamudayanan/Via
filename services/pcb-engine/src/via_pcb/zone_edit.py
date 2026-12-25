@@ -195,7 +195,8 @@ def _fill_settings(ctx: BoardContext, node: SExpr, want: dict[str, Any]) -> list
 
 
 def new_zone(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
-    """A zone without a fill, or a keep-out area when ``want`` has ``keepout`` rules."""
+    """A zone, or a keep-out area when ``want`` has ``keepout`` rules. It has no copper yet, unless ``want`` has
+    ``copper``: pieces with their layer and corners."""
     check_zone_format(ctx.version, want, keepout="keepout" in want)
     net = want.get("net", "")
     parts = [f"(net {net_ref(ctx, net)})", f"(net_name {quote(net)})", _layers(ctx, want["layers"])]
@@ -214,11 +215,21 @@ def new_zone(ctx: BoardContext, want: dict[str, Any], ident: str) -> str:
     indent = "\t\t" if ctx.version >= V8_BOOLS else ""
     rings = [want["outline"], *want.get("holes", [])]
     parts.append(_rings([[(float(x), float(y)) for x, y in ring] for ring in rings], indent))
+    parts += [filled_polygon(ctx, layer, path, indent) for layer, path in want.get("copper", [])]
     return new_node(ctx, "zone", parts, ident, locked=bool(want.get("locked")))
+
+
+def filled_polygon(ctx: BoardContext, layer: str, points: list[Pair], indent: str, *, alone: bool = False) -> str:
+    """A piece of a zone's copper. ``alone``: nothing is connected to it."""
+    where = [f"(layer {layer_ref(ctx, layer)})", *(["(island)"] if alone else [])] if ctx.version >= V6 else []
+    parts = [*where, corners(points, indent + "\t")]
+    return "(filled_polygon" + "".join(f"\n{indent}\t{part}" for part in parts) + f"\n{indent})"
 
 
 def _new_fill(ctx: BoardContext, want: dict[str, Any]) -> str:
     out = ["(arc_segments 32)"] if ctx.version < V6 else []
+    out += ["yes"] if want.get("copper") else []
+    out += ["(mode hatch)"] if "hatch" in want else []
     out.append(f"(thermal_gap {fmt(want.get('thermal_gap', 0.5))})")
     out.append(f"(thermal_bridge_width {fmt(want.get('thermal_bridge', 0.5))})")
     if want.get("smoothing", "none") != "none":
@@ -226,4 +237,7 @@ def _new_fill(ctx: BoardContext, want: dict[str, Any]) -> str:
     mode = _ISLANDS[want.get("islands", "always")]
     if mode:
         out += [f"(island_removal_mode {mode})", f"(island_area_min {fmt(want.get('island_area', 0))})"]
+    if "hatch" in want:  # the width of its lines, and the gap between them
+        line, gap = want["hatch"]
+        out += [f"(hatch_thickness {fmt(line)})", f"(hatch_gap {fmt(gap)})", "(hatch_orientation 0)"]
     return " ".join(out)

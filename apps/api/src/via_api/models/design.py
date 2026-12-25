@@ -69,10 +69,13 @@ class DesignRevision(UUIDPk, Timestamps, Base):
     summary: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     #: What KiCad found when it opened the file (``eda.open_board``). None: it hasn't been asked.
     kicad: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    #: Set when VIA makes the file of this revision from its parent's, which is of another format: that format's
+    #: name (``from``) and what is different from the original (``notes``, see ``services/conversion.py``).
+    conversion: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     #: What somebody calls this version, to find it again. None: just its number.
     name: Mapped[str | None] = mapped_column(String(120))
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    #: Lineage: the revision this one was derived from by applying a change set (None for uploads).
+    #: Lineage: the revision this one was made from, by a change set or a conversion (None for uploads).
     parent_revision_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("design_revisions.id", ondelete="SET NULL"))
 
     design: Mapped[Design] = relationship(back_populates="revisions", foreign_keys=[design_id])

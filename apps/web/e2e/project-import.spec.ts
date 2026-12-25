@@ -42,7 +42,7 @@ test("a KiCad project .zip is imported with its design rules, and EAGLE and IPC-
   await page.waitForURL("**/designs/**");
   await expect(page.getByText("EAGLE board 9.6.2")).toBeVisible();
   await expect(page.getByText("40 × 30 mm")).toBeVisible();
-  await expect(page.getByText("VIA can show and check EAGLE boards, but can't write the format yet.")).toBeVisible();
+  await expect(page.getByText("VIA can show and check EAGLE boards, but can't write the format yet. Convert the board to KiCad to change it.")).toBeVisible();
   await expect(page.getByText("Checked with KiCad")).toBeHidden();
   await page.getByRole("link", { name: "Analysis", exact: true }).last().click();
   await page.getByRole("button", { name: "Run analysis" }).click();
@@ -56,6 +56,19 @@ test("a KiCad project .zip is imported with its design rules, and EAGLE and IPC-
   await expect(properties.getByText("10k")).toBeVisible();
   await expect(properties.getByRole("textbox")).toHaveCount(0);
 
+  // Converted to KiCad it can be edited. KiCad fills the zones, opens the result and counts the same as VIA.
+  await page.getByRole("button", { name: "Convert to KiCad" }).click();
+  await page.getByRole("dialog", { name: "Convert to KiCad" }).getByRole("button", { name: "Convert" }).click();
+  await expect(page.getByText("Converted to KiCad as r2")).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByRole("button", { name: /^View only/ })).toBeHidden();
+  await page.getByRole("button", { name: "What is different" }).click();
+  const version = page.getByRole("article", { name: "Version r2" });
+  await expect(version.getByText(/KiCad 9\.0\.6 filled the zones, with the rules of the original/)).toBeVisible();
+  await expect(version.getByText(/KiCad 9\.0\.6 opens this file and counts the same/)).toBeVisible();
+  await expect(version.getByText("r1: Converted to KiCad")).toBeVisible();
+  await page.getByRole("list", { name: "Components" }).getByRole("button", { name: /R1/ }).click();
+  await expect(properties.getByRole("textbox", { name: "Value" })).toHaveValue("10k");
+
   // So is an IPC-2581 board, which other tools export. A part on its back keeps its place and its layer's own name.
   await chooseFile(page, projectUrl, IPC_2581_BOARD);
   await expect(page.getByText("4 components, 3 nets", { exact: false })).toBeVisible({ timeout: 60_000 });
@@ -63,8 +76,16 @@ test("a KiCad project .zip is imported with its design rules, and EAGLE and IPC-
   await page.waitForURL("**/designs/**");
   await expect(page.getByText("IPC-2581 board C")).toBeVisible();
   await expect(page.getByText("60 × 40 mm")).toBeVisible();
-  await expect(page.getByText("VIA can show and check IPC-2581 boards, but can't write the format yet.")).toBeVisible();
+  await expect(page.getByText("VIA can show and check IPC-2581 boards, but can't write the format yet. Convert the board to KiCad to change it.")).toBeVisible();
   await page.goto(`${page.url()}/studio`);
   await page.getByRole("list", { name: "Components" }).getByRole("button", { name: /U1/ }).click();
   await expect(properties.getByText("20.000 mm", { exact: true }).first()).toBeVisible();
+
+  // From the design's page as well. This format has no rules, so nobody fills the zones with some.
+  await page.goBack();
+  await page.getByRole("button", { name: "Convert to KiCad" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Convert" }).click();
+  await expect(page.getByRole("list", { name: "Different from the original" })).toContainText("The file has no design rules.", { timeout: 90_000 });
+  await expect(page.getByText("From revision 1 (IPC-2581 board).")).toBeVisible();
+  await expect(page.getByText(/opens this file and counts the same/)).toBeVisible();
 });

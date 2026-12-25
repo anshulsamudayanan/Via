@@ -20,6 +20,8 @@ design.model_dump_json()  # persisted form
 | `adapters.kicad` | KiCad semantics → normalized model. |
 | `adapters.eagle` | EAGLE semantics → normalized model. |
 | `adapters.ipc2581` | IPC-2581 semantics → normalized model; its shapes are in `adapters.ipc2581_shapes`. |
+| `convert` | A board from another tool in KiCad's terms, and what is different then (see "Converting to KiCad"). |
+| `kicad_write` | A new KiCad board, project and rules from the model. Only for converted boards: a KiCad board is edited in its own file (`patch`). |
 | `adapters.common` | What adapters share: warnings, object ids, outline, bounds. |
 | `models` | The normalized `PCBDesign` model: the only thing the rest of VIA consumes. |
 | `geometry` | Pure functions: rotation (Y-down convention), arcs through 3 points, legacy arc conversion, shoelace area, bounding boxes, Edge.Cuts outline assembly. |
@@ -55,7 +57,7 @@ Accepted file versions: anything that parses. Outside `20171130`…`20250324` a
 | Layers | ✅ | Index, name, kind (copper, silkscreen, mask, paste, adhesive, fab, courtyard, edge, margin, documentation, user), side, raw type, user name. Classification is by **name** (KiCad 9 renumbered layers), plus the layer **type**: KiCad 5 allowed renaming copper layers (e.g. `top_layer`), so any `signal`/`power`/`mixed`/`jumper` layer is copper; renamed legacy copper layers get their side from the fixed KiCad 5 ordinals (0 front, 31 back). |
 | Nets | ✅ | Net table; when absent (expected in KiCad 10), net names are collected from pads. |
 | Footprints | ✅ | `footprint` (6+) and `module` (5). Library id, reference, value, other non-empty properties, layer/side, position, rotation, attributes (`smd`, `through_hole`, `dnp`, `exclude_from_bom` …), uuid/tstamp, `locked` (bare token in KiCad ≤ 7, `(locked yes)` in 8+). |
-| Pads | ✅ | Number, type (smd, through_hole, npth, connect), shape, absolute position, rotation, size, layers (wildcards like `*.Cu` expanded), net, drill (round / oval slot; the offset moves the copper, along the pad's own axes, and the hole stays at the pad's position), uuid, roundrect ratio, local clearance, solder mask/paste margins and paste ratio, zone connection. Custom pad primitives and chamfer settings are not modelled. |
+| Pads | ✅ | Number, type (smd, through_hole, npth, connect), shape, absolute position, rotation, size, layers (wildcards like `*.Cu` expanded), net, drill (round / oval slot; the offset moves the copper, along the pad's own axes, and the hole stays at the pad's position), uuid, roundrect ratio, local clearance, solder mask/paste margins and paste ratio, zone connection. Custom pad primitives and chamfer settings are not modelled, except that a square with all four corners cut to a regular octagon is one. |
 | Footprint graphics | ✅ | `fp_line/arc/circle/rect/poly` transformed to board space; rotated rects become polygons. |
 | Tracks | ✅ | Segments and arcs: start, end, mid, width, layer, net, length (true arc length), uuid, `locked` (a bit of the `status` in KiCad 5, bare token in 6 and 7, `(locked yes)` in 8+). A KiCad 9 track with an open solder mask is read with its copper layer; the mask layer isn't modelled. |
 | Vias | ✅ | Position, diameter, drill, layers, net, type (through/blind/micro), uuid, `locked`. KiCad 5 omits the drill when a via uses its net class default: VIA resolves it from the net's class `via_drill` (else `setup via_drill`) and notes `via_default_drill` (found in Stage 2: 750 of 815 vias in the KiCad 5.1 `video` demo had been recorded with drill 0). |
@@ -144,7 +146,7 @@ one place for the same pin is one pad, with the hole there; a plated hole withou
 | Stackup | ✅ | Order, thickness, type, material, permittivity and loss tangent from the specifications, thickness of the board. Of several stackups one is shown (`other_stackups`) |
 | Nets | ✅ | From the netlist and from the objects. Altium's "No Net" and the names that Allegro makes up for things without a net (`Unused_` and a number) aren't nets. Revision B has fewer characters for names: KiCad writes `/DQ` as `_DQ`, and VIA shows what the file says |
 | Parts | ✅ | Reference, package, value, position, rotation, side, height, mounting, not populated (`dnp`); value and description from the parts list. The standard turns a part and then mirrors it, KiCad does the opposite: VIA finds out from where the pads are |
-| Pads | ✅ | Round, oval, rectangular, rounded, chamfered and octagonal, with rotation, layers, mask and paste margins. The copper of any other shape is drawn and checked exactly, with a rectangle inside it as the pad (`custom`). A pad has one shape in the model: where it differs between copper layers that is the smallest, and the larger ones are drawn on their layer |
+| Pads | ✅ | Round, oval, rectangular, rounded, chamfered and octagonal, also when the file has them as outlines, with rotation, layers, mask and paste margins. The copper of any other shape is drawn and checked exactly, with a rectangle inside it as the pad (`custom`). A pad has one shape in the model: where it differs between copper layers that is the smallest, and the larger ones are drawn on their layer |
 | Holes, slots | ✅ | Plated or not, also off the pad's centre. A slot is recorded with its two sizes; one with corners is drawn, but isn't a hole in the model (`hole_shape`). Slots that end inside the board are listed as going through (`slot_depth`) |
 | Tracks, vias | ✅ | Lines, arcs and polylines with round ends. Vias with their layers (through, blind, buried) from the drill layer's span. A via has one ring in the model, the smallest: what is larger or not round on a layer, such as a test pad, is drawn there and counts as copper |
 | Copper areas | ⚠️ each on its own | The copper as it was poured, with cut-outs. **The format doesn't have the zones it came from**, so each separate area is a zone, without clearance, priority or thermal settings (`poured_copper`) |
@@ -172,6 +174,44 @@ version and revision, and the poured copper has the same area. What differs else
 
 **Size.** 31 MB take 4.2 s and 0.4 GB, 47 MB take 6.2 s and 0.6 GB (KiCad's export of the video demo, two and three times over), so
 files at the upload limit fit the defaults.
+
+## Converting to KiCad
+
+A board from another tool can become a KiCad board, which VIA can edit and optimize and KiCad can check. `via_pcb.convert`
+puts the model into KiCad's terms, `via_pcb.kicad_write` writes it, and `via_opt.export.convert_board` reads the file again
+and compares everything the model holds with what was meant: a file that doesn't match is never handed out. The result is
+in the format of KiCad 8, which KiCad 9 and 10 open too: a project (`.zip`) when the original has design rules, or else the
+board alone, because rules that nobody chose would look like the designer's.
+
+Nothing moves: every part, track, via and drawing keeps its coordinates. EAGLE and IPC-2581 count Y upwards and KiCad
+downwards, so a board can lie above KiCad's sheet. The same file always converts to the same bytes.
+
+| What | In the KiCad board |
+|---|---|
+| Copper layers | The same, called as before (`user_name`). KiCad needs an even number, so an odd one gets an empty layer (`empty_layer`) |
+| Other layers | KiCad's own where they mean the same, else `User.1` to `User.9` under their old names; what doesn't fit goes to `Cmts.User` (`merged_layers`) |
+| Pads | As they are, with holes, rotation, net, mask and paste. Any shape is a custom pad. A pad with other shapes on some layers is several pads of the same number, because KiCad 8 has one shape per pad (`several_pads`). Cut corners aren't kept (`pad_corners`) |
+| Rings | KiCad gives a hole a ring on every layer. Where the original has none, the pad is set to have rings on the outer layers and where something joins it |
+| Zones of EAGLE | With their clearance, width, rank and thermal settings. KiCad fills them right after the conversion, by the rules of the original. EAGLE's copper goes half the width of the polygon's line further out (`polygon_edges`), and hatched copper gets KiCad's grid (`hatched`) |
+| Poured copper of IPC-2581 | Zones that hold exactly the copper of the file (`poured_copper`). When KiCad fills them again, it makes clearances and thermal reliefs anew. Openings with nothing in them, which somebody drew on purpose, are cut-outs of the zone |
+| Planes drawn as a negative | A zone all over the board for the net of the plane, without copper until it is filled (`empty_zones`). A plane with several nets gets none, because VIA can't tell where it is split (`split_plane`) |
+| Net classes and rules of EAGLE | In the project. EAGLE's widths and drills of a class are the least it allows and KiCad's are what new tracks get, so the least ones are custom rules besides (`least_widths`). A rule that EAGLE doesn't have is 0, so that KiCad's defaults don't come in |
+| Keep-out areas | The same. An area in an EAGLE part lets the part's own pads be, as in EAGLE |
+| Stackup | With one dielectric between each two copper layers. Left out when thicknesses are missing (`stackup`) |
+| Names of the parts | On the fabrication layers. What EAGLE prints next to the parts isn't read, so it isn't there (`part_names`); in IPC-2581 those are drawings and stay |
+
+Whatever is different or missing is said on the new revision (`conversion.notes`), together with what VIA didn't read in the
+original (`not_shown`, `panel` and so on). What the converted board shows in VIA is a little less exact in one respect: of a
+custom pad VIA draws and checks the rectangle inside it, as for every KiCad board. KiCad's own check has the exact copper.
+
+**Validation.** Real KiCad 6 to 9 boards that are read, written anew and read again are the same in everything the model
+holds (`tests/engineering/test_convert.py`). `scripts/kicad_convert.py` has KiCad 9 and 10 open every converted fixture and
+one real EAGLE board, count its objects and add up its copper: by net and layer it is the copper that VIA reads in the
+original. Expected differences are rings on planes that were drawn as a negative, and a deliberate short in a hand-made
+board. The EAGLE boards are also compared with KiCad 10's own import; only the pads differ that differ in the reading (see
+the EAGLE matrix). Four Allegro boards with up to 18 copper layers were converted and compared by hand in the same way.
+
+**Size.** An IPC-2581 file of 20 MB takes 5 s and 0.3 GB, one of 57 MB takes 20 s and 0.7 GB, plus the time for KiCad to open it.
 
 ## Board viewer (Checkpoint 5)
 
@@ -326,6 +366,8 @@ KiCad's own DRC reported 54 false violations without the project file and none w
 ## Warning codes
 
 `via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `invalid_text`, `unsupported_curve`, `unsupported_object`, `not_shown`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`; for EAGLE and IPC-2581 boards `invalid_object`, `unlisted_layer`, `board_holes`; for EAGLE boards `invalid_layer`, `via_shape`, `missing_rules`, `unknown_pad`, `missing_package`, `clearance_matrix`, `class_clearances`; for IPC-2581 boards `poured_copper`, `negative_copper`, `outer_copper_only`, `pads_misplaced`, `slot_size`, `slot_depth`, `hole_shape`, `via_land`, `plated_holes`, `missing_drill`, `unknown_part`, `duplicate_reference`, `other_stackups`, `panel`, `other_steps`, `unknown_revision`.
+
+A conversion to KiCad has notes in the same form: some of the codes above, `zones_filled` and `zones_not_filled`, and those under "Converting to KiCad", with `fonts`, `no_rules`, `mask_openings`, `pad_openings` and `missing_holes`.
 
 ## Errors
 

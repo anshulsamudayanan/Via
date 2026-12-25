@@ -226,6 +226,14 @@ export interface KiCadReading {
   differences: { what: "components" | "pads" | "tracks" | "vias" | "zones" | "nets" | "copper_layers"; kicad: number; via: number | null }[];
 }
 
+/** What a KiCad board was that VIA made from a board of another tool. */
+export interface Conversion {
+  /** What people call the format it came from, e.g. "EAGLE board". */
+  from_format: string;
+  /** What is different from the original, or missing. */
+  notes: ParseWarning[];
+}
+
 /** Which way Y counts in a board's own tool. VIA's coordinates always count it down. */
 export type YAxis = "down" | "up";
 
@@ -236,7 +244,7 @@ export interface Revision {
   revision_number: number;
   /** What somebody calls this version. */
   name: string | null;
-  /** The revision it was made from, by a change set. Null for an upload. */
+  /** The revision it was made from, by a change set or a conversion. Null for an upload. */
   parent_revision_id: string | null;
   status: RevisionStatus;
   source_format: string;
@@ -258,6 +266,8 @@ export interface Revision {
   object_counts: Partial<DesignStats>;
   /** Null when KiCad hasn't opened the file. */
   kicad: KiCadReading | null;
+  /** Null unless VIA made this KiCad board from a file of another tool (`revisions.convert`). */
+  conversion: Conversion | null;
   created_by: UserRef | null;
   created_at: string;
   source_file: DesignFile | null;

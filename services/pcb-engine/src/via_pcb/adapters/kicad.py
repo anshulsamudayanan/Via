@@ -111,12 +111,15 @@ _NOT_SHOWN = {
     "target": "alignment target",
 }
 
+#: How much of the side of a regular octagon is cut off at each corner: 1 / (2 + sqrt(2)).
+OCTAGON = 0.292893
+
 _NUM_RE = re.compile(r"^-?\d+$")
 
 _COPPER_TYPES = {"signal", "power", "mixed", "jumper"}
 
 
-def _layer_kind(name: str) -> tuple[LayerKind, Side]:
+def layer_kind(name: str) -> tuple[LayerKind, Side]:
     side = Side.NONE
     if name.startswith("F."):
         side = Side.TOP
@@ -188,7 +191,7 @@ class _Context(WarningLog):
         for layer in self.layers:
             if layer.name == name:
                 return layer.side
-        return _layer_kind(name)[1]
+        return layer_kind(name)[1]
 
     @property
     def copper_layers(self) -> list[str]:
@@ -365,7 +368,7 @@ class KiCadAdapter(PCBAdapter):
         if node is None:
             ctx.warn("missing_layers", "No layer table; assuming a two-layer board")
             for idx, name in ((0, "F.Cu"), (31, "B.Cu"), (44, "Edge.Cuts")):
-                kind, side = _layer_kind(name)
+                kind, side = layer_kind(name)
                 layers.append(Layer(index=idx, name=name, kind=kind, side=side))
             return layers
         for entry in node.args:
@@ -378,7 +381,7 @@ class KiCadAdapter(PCBAdapter):
                 continue
             name = atoms[1]
             source_type = atoms[2] if len(atoms) > 2 else None
-            kind, side = _layer_kind(name)
+            kind, side = layer_kind(name)
             if source_type in _COPPER_TYPES and kind != LayerKind.COPPER:
                 # Legacy (KiCad <= 5) boards may rename copper layers, e.g. "top_layer".
                 # Their ordinals are fixed there: 0 = front, 31 = back, 1..30 = inner.
@@ -500,6 +503,8 @@ class KiCadAdapter(PCBAdapter):
                 )
         layers_node = node.child("layers")
         layers = ctx.expand_layers(layers_node.atoms()) if layers_node is not None else []
+        if shape == "roundrect" and _is_octagon(node, size):
+            shape = "octagon"
         return Pad(
             number=number,
             type=pad_type,
@@ -511,7 +516,7 @@ class KiCadAdapter(PCBAdapter):
             net=ctx.resolve_net(node),
             drill=drill,
             uuid=_uuid(node),
-            roundrect_ratio=node.number("roundrect_rratio"),
+            roundrect_ratio=node.number("roundrect_rratio") if shape != "octagon" else None,
             clearance=node.number("clearance"),
             solder_mask_margin=node.number("solder_mask_margin"),
             solder_paste_margin=node.number("solder_paste_margin"),
@@ -816,6 +821,13 @@ def _copper_of(node: SExpr, ctx: _Context) -> str:
     names = node.child("layers")
     copper = ctx.copper_layers
     return next((n for n in names.atoms() if n in copper), "") if names is not None else ""
+
+
+def _is_octagon(pad: SExpr, size: list[float]) -> bool:
+    """A square pad whose four corners are cut so far that all eight sides are equally long."""
+    corners, ratio = pad.child("chamfer"), pad.number("chamfer_ratio") or 0.0
+    square = len(size) > 1 and size[0] == size[1] and not pad.number("roundrect_rratio")
+    return square and corners is not None and len(corners.atoms()) == 4 and abs(ratio - OCTAGON) < 1e-4
 
 
 def _uuid(node: SExpr) -> str | None:

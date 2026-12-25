@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.engineering.ipc2581_file import LINE, SQUARE, hole, ipc, lands, on, read
 from tests.engineering.kicad_reading import compare, drawings
 from via_pcb import PCBDesign, UnsupportedFormatError, parse_pcb
 from via_pcb import geometry as geo
@@ -295,54 +296,6 @@ def test_altium_board():
 # ------------------------------------------------------------------------ variations
 
 
-def ipc(
-    features: str = "",
-    *,
-    layers: str = "",
-    step: str = "",
-    content: str = "",
-    profile: str = '<PolyStepSegment x="9" y="0"/><PolyStepSegment x="9" y="9"/><PolyStepSegment x="0" y="9"/>',
-    units: str = "MILLIMETER",
-    software: str = "",
-    root: str = 'revision="C"',
-    mode: str = "USERDEF",
-) -> bytes:
-    return f"""<?xml version="1.0"?><IPC-2581 {root}><Content><FunctionMode mode="{mode}"/>{content}</Content>
-<HistoryRecord><FileRevision><SoftwarePackage name="{software}"/></FileRevision></HistoryRecord>
-<Ecad><CadHeader units="{units}"/><CadData>
-<Layer name="T" layerFunction="SIGNAL" side="TOP" polarity="POSITIVE"/>
-<Layer name="B" layerFunction="SIGNAL" side="BOTTOM" polarity="POSITIVE"/>
-<Layer name="D" layerFunction="DRILL" side="ALL" polarity="POSITIVE"/>
-<Layer name="S" layerFunction="SILKSCREEN" side="TOP" polarity="POSITIVE"/>{layers}
-<Step name="B"><Profile><Polygon><PolyBegin x="0" y="0"/>{profile}</Polygon></Profile>{step}{features}</Step>
-</CadData></Ecad></IPC-2581>""".encode()
-
-
-def on(layer: str, *sets: str) -> str:
-    return f'<LayerFeature layerRef="{layer}">{"".join(sets)}</LayerFeature>'
-
-
-def lands(*spots: tuple[float, float], net: str = "N", pin: str = "", d: float = 1) -> str:
-    pads = "".join(f'<Pad><Location x="{x}" y="{y}"/><Circle diameter="{d}"/>{pin}</Pad>' for x, y in spots)
-    return f'<Set net="{net}">{pads}</Set>'
-
-
-def hole(x: float, y: float, d: float = 0.5, status: str = "VIA", net: str = "N") -> str:
-    return f'<Set net="{net}"><Hole diameter="{d}" platingStatus="{status}" x="{x}" y="{y}"/></Set>'
-
-
-LINE = (
-    '<Features><Line startX="1" startY="1" endX="5" endY="1"><LineDesc lineWidth="0.2" lineEnd="ROUND"/></Line>'
-    "</Features>"
-)
-SQUARE = ('<PolyBegin x="1" y="1"/><PolyStepSegment x="5" y="1"/><PolyStepSegment x="5" y="5"/>'
-          '<PolyStepSegment x="1" y="5"/><PolyStepSegment x="1" y="1"/>')  # fmt: skip
-
-
-def read(*args, **kw) -> PCBDesign:
-    return parse_pcb(ipc(*args, **kw), filename="b.xml")
-
-
 def test_units():
     inch = read(on("T", f'<Set net="N">{LINE}</Set>'), units="INCH")
     assert (inch.tracks[0].width, xy(inch.tracks[0].end), inch.bbox.max_x) == (5.08, (127, -25.4), 228.6)
@@ -439,6 +392,39 @@ def test_copper_that_is_larger_on_one_layer():
     assert (via.diameter, pin_.shape, pin_.size.x, pin_.layers) == (0.6, "circle", 1.5, ["F.Cu", "B.Cu"])
     assert [(g.kind, g.layer, g.net, g.filled) for g in d.graphics] == [
         ("rect", "F.Cu", "N", True), ("circle", "B.Cu", "N", True)]  # fmt: skip
+
+
+def outline(*steps: str) -> str:
+    return f"<Contour><Polygon>{''.join(steps)}</Polygon></Contour>"
+
+
+def corner(x: float, y: float) -> str:
+    return f'<PolyStepSegment x="{x}" y="{y}"/>'
+
+
+@pytest.mark.parametrize(
+    ("steps", "shape", "size"),
+    [
+        ([corner(1, -0.5), corner(1, 0.5), corner(-1, 0.5), corner(-1, -0.5)], "rect", (2, 1)),
+        # Two half circles with a radius of 0.5, around (1, 0) and (-1, 0).
+        ([corner(1, -0.5), '<PolyStepCurve x="1" y="0.5" centerX="1" centerY="0" clockwise="false"/>', corner(-1, 0.5),
+          '<PolyStepCurve x="-1" y="-0.5" centerX="-1" centerY="0" clockwise="false"/>'], "oval", (3, 1)),
+        (['<PolyStepCurve x="1" y="0.5" centerX="0" centerY="0" clockwise="false"/>',
+          '<PolyStepCurve x="-1" y="-0.5" centerX="0" centerY="0" clockwise="false"/>'], "circle", (5**0.5,) * 2),
+        ([corner(1.2, -0.5), corner(1.2, 0.5), corner(-1, 0.5), corner(-1, -0.5)], "custom", None),  # off its centre
+        ([corner(1, -0.5), corner(0.8, 0.5), corner(-0.8, 0.5), corner(-1, -0.5)], "custom", None),  # a trapezoid
+    ],
+)  # fmt: skip
+def test_usual_shapes_that_are_drawn(steps, shape, size):
+    """Allegro has pads of the usual shapes as outlines too."""
+    step = '<Component refDes="U1" packageRef="P" layerRef="T"><Location x="3" y="3"/></Component>'
+    drawn = outline('<PolyBegin x="-1" y="-0.5"/>', *steps)
+    land = f'<Pad><Xform rotation="90"/><Location x="3" y="3"/>{drawn}<PinRef componentRef="U1" pin="1"/></Pad>'
+    d = read(on("T", f'<Set net="N">{land}</Set>'), step=step)
+    (only,) = d.components[0].pads
+    assert (only.shape, only.rotation) == (shape, 0 if shape == "circle" else 90)
+    assert len(d.graphics) == (1 if shape == "custom" else 0)
+    assert size is None or xy(only.size) == pytest.approx(size, abs=1e-5)
 
 
 def test_names_that_mean_no_net():

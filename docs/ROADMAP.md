@@ -286,8 +286,10 @@ Boards from other PCB tools. Assessment, decisions, formats and what the owner h
 - **C2: IPC-2581 ✅** the open format that Altium, Allegro and other tools export (`.xml`, `.cvg`), revisions A to C: view, search,
   compare, analyse. The real KiCad boards read from KiCad's exports give the same model as from their own files, apart
   from what the format or the export loses.
-- **C3: Altium** next. **C4: ODB++** after it.
-- Open: whether a board from another tool can be converted into a KiCad board to be edited and optimized.
+- **C3: converting to KiCad ✅** an EAGLE or IPC-2581 board becomes the design's next revision as a KiCad board, which can be
+  edited, optimized and checked with KiCad's DRC. The original stays, and what is different is listed. KiCad 9 and 10 open
+  the result and find the same copper as VIA does in the original.
+- **C4: Altium** next. **C5: ODB++** after it.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)
 

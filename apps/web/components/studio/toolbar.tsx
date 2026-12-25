@@ -9,6 +9,8 @@ import Link from "next/link";
 import { type ReactNode, useContext, useSyncExternalStore } from "react";
 
 import { useApi } from "@/components/api-context";
+import { ConvertToKiCad } from "@/components/designs/convert-to-kicad";
+import { kicadBoardOf } from "@/lib/revisions";
 import type { DrawTool } from "@/lib/studio/drawing";
 import { GRID_SIZES, gridLabel } from "@/lib/studio/grid";
 import type { PanelPrefs } from "@/lib/studio/preferences";
@@ -56,11 +58,13 @@ interface Props {
 }
 
 export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: Props) {
-  const { controller, state, sync, checks, proposals, design, revision, readOnly, showResults } = useStudio();
+  const { controller, state, sync, checks, proposals, project, design, revision, readOnly, showResults, onConverted } = useStudio();
   const { running } = useStore(checks);
   const looking = useStore(proposals).running;
   const client = useApi();
   const isCurrent = revision.id === design.current_revision?.id;
+  const kicadBoard = revision.writable ? undefined : kicadBoardOf(revision, design.revisions);
+  const convertible = !revision.writable && !kicadBoard && project.my_role !== "viewer" && !project.archived_at;
   const { editor } = controller;
   const { transactions, cursor } = editor.history;
   const moving = state.carrying !== null;
@@ -84,6 +88,11 @@ export function Toolbar({ panels, onToggle, backHref, help, setHelp, loading }: 
           <Tooltip side="bottom" content={readOnly}>
             <button type="button" aria-label={`View only. ${readOnly}`} className="rounded-full"><Badge>View only</Badge></button>
           </Tooltip>
+        ) : null}
+        {convertible ? (
+          <ConvertToKiCad revision={revision} onConverted={onConverted} />
+        ) : kicadBoard?.status === "ready" ? (
+          <Link href={`${backHref.split("?")[0]}/studio?revision=${kicadBoard.id}`} className="text-xs whitespace-nowrap text-accent hover:underline">Open the KiCad board, r{kicadBoard.revision_number}</Link>
         ) : null}
         {loading ? <Spinner label="Loading the revision" /> : null}
       </div>

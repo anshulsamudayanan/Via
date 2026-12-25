@@ -12,6 +12,7 @@ import pytest
 from rq import SimpleWorker
 
 from tests.integration.conftest import register
+from tests.integration.test_read_only_formats import EAGLE
 from via_api import jobs
 from via_api.storage import LocalStorage
 
@@ -71,7 +72,8 @@ def test_rq_queue_enqueues_with_timeout_and_callback(settings, test_redis):
     job = queue.queue.fetch_job(f"import-{rid}-a1")
     assert job.func_name == "via_api.jobs.import_revision"
     assert list(job.args) == [str(rid), 1]
-    assert job.timeout == 60 + 60 + 180 + 60 + 120  # parse, bundle, KiCad, waiting for KiCad, the rest
+    # It can be a conversion: 8 times the parser's 60 s, 3 times KiCad (180 s, and 60 s of waiting), and the rest.
+    assert job.timeout == 8 * 60 + 3 * (180 + 60) + 120
     assert job.failure_callback is jobs.on_import_failure  # resolved from the stored dotted path
 
 
@@ -83,6 +85,24 @@ def test_an_upload_is_opened_in_kicad_once(client, pending_revision, job_env, fa
         assert jobs.import_revision(pending_revision) == "ready"
     kicad = client.get(f"/api/v1/revisions/{pending_revision}").json()["kicad"]
     assert (kicad, len(opened)) == ({"version": "9.0.6", "opens": True, "differences": []}, 1)
+
+
+def test_a_conversion_is_made_by_the_import_job(client, pending_revision, job_queue, job_env, fake_eda):
+    """The revision has no file until the job makes it, and a second run finds it there."""
+    project = client.get(f"/api/v1/revisions/{pending_revision}").json()["project_id"]
+    files = {"file": ("sensor.brd", EAGLE, "application/octet-stream")}
+    eagle = client.post("/api/v1/pcb/import", data={"project_id": project}, files=files).json()["revision"]["id"]
+    assert jobs.import_revision(eagle) == "ready"
+    made = client.post(f"/api/v1/revisions/{eagle}/convert").json()
+    assert (made["status"], made["source_file"]) == ("pending", None)
+    # A crash says what to do about this one, and it can be asked for again.
+    jobs.on_import_failure(SimpleNamespace(args=[made["id"]]), None, TimeoutError, TimeoutError("job timeout"), None)
+    assert "Try converting" in client.get(f"/api/v1/revisions/{made['id']}").json()["error_message"]
+    made = client.post(f"/api/v1/revisions/{eagle}/convert").json()
+    for _ in range(2):
+        assert jobs.import_revision(made["id"]) == "ready"
+    now = client.get(f"/api/v1/revisions/{made['id']}").json()
+    assert (now["source_file"]["original_filename"], now["kicad"]["opens"]) == ("sensor.zip", True)
 
 
 def test_a_fill_waits_in_redis_for_the_browser_that_asked(pending_revision, job_env, fake_eda, settings, test_redis):

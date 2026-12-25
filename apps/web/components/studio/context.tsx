@@ -31,6 +31,8 @@ export interface StudioValue {
   openCurrent: (now?: Revision) => void;
   /** A revision of the design has another name. */
   onRevision: (now: Revision) => void;
+  /** VIA has made a KiCad board from this one: go on with that. */
+  onConverted: (made: Revision) => void;
   /** Opens the list of components, and puts the cursor into its filter. */
   find: () => void;
   /** Opens a tab of the panel under the board. */

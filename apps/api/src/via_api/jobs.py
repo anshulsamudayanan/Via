@@ -49,7 +49,7 @@ from via_api.models.base import utcnow
 from via_api.models.enums import AnalysisKind, AnalysisStatus, RevisionStatus
 from via_api.parsing.importer import import_run, mark_failed, process_revision
 from via_api.parsing.sandbox import SandboxLimits
-from via_api.services import changes, draft_jobs, optimizer
+from via_api.services import changes, conversion, draft_jobs, optimizer
 from via_api.services.analysis import analysis_job_id, fail_run, process_analysis
 from via_api.storage import get_storage
 
@@ -58,9 +58,11 @@ logger = logging.getLogger("via_api.jobs")
 WORKER_LOST_ANALYSIS_MESSAGE = (
     "The analysis was interrupted repeatedly (the worker stopped or ran out of resources). Try running it again."
 )
-WORKER_LOST_MESSAGE = (
-    "Processing was interrupted repeatedly (the worker stopped or ran out of resources). Try uploading the file again."
-)
+WORKER_LOST_MESSAGE = "Processing was interrupted repeatedly (the worker stopped or ran out of resources)."
+
+
+def try_again(revision: DesignRevision) -> str:
+    return "Try converting the board again." if revision.conversion else "Try uploading the file again."
 
 
 def import_job_id(revision_id: uuid.UUID | str, attempt: int) -> str:
@@ -95,13 +97,13 @@ class RQJobQueue:
         self.queue = Queue(settings.import_queue_name, connection=redis)
         # What KiCad takes to answer, when it is busy with something else at first.
         kicad = settings.eda_timeout_seconds + BUSY_WAIT_SECONDS
-        # Parse, bundle and open in KiCad, with time for the download and the database.
-        self.job_timeout = 2 * settings.parser_timeout_seconds + kicad + 120
         # An analysis may first re-import an outdated revision, then run the checks.
         self.analysis_timeout = settings.parser_timeout_seconds + settings.analysis_timeout_seconds + 120
         # Export (twice the parser's time), bundle, fill, put the copper in (twice), import; and twice, when KiCad
         # can't open the result: bundle and open.
         self.export_timeout = 8 * settings.parser_timeout_seconds + 3 * kicad + 120
+        # An import may be a conversion, which takes the same steps.
+        self.job_timeout = self.export_timeout
 
     def enqueue_import(self, revision_id: uuid.UUID, attempt: int = 1) -> None:
         self.queue.enqueue(
@@ -247,7 +249,7 @@ class Heartbeat:
 
 
 def import_revision(revision_id: str, attempt: int = 1) -> str:
-    """RQ job: parse and persist one uploaded revision."""
+    """RQ job: parse and persist one revision, uploaded or to be converted from another one."""
     from rq import get_current_job
 
     settings = get_settings()
@@ -261,6 +263,7 @@ def import_revision(revision_id: str, attempt: int = 1) -> str:
                 storage,
                 uuid.UUID(revision_id),
                 limits,
+                convert=lambda made: conversion.make_file(db, storage, made, settings, limits),
                 attempt=attempt,
                 job_id=current.id if current else import_job_id(revision_id, attempt),
             )
@@ -292,7 +295,8 @@ def on_import_failure(job: Any, connection: Any, type: Any, value: Any, tracebac
             _retry_or_fail(db, RQJobQueue(connection, settings), revision, run, settings, ReapReport())
             return
         logger.error("Import job for %s failed: %s", revision.id, type.__name__ if type else "unknown")
-        mark_failed(db, revision, "processing_failed", "Processing stopped unexpectedly. Try uploading the file again.")
+        message = f"Processing stopped unexpectedly. {try_again(revision)}"
+        mark_failed(db, revision, "processing_failed", message)
         db.commit()
     finally:
         db.close()
@@ -521,7 +525,7 @@ def _retry_or_fail(
     tried = max(run.attempt, 1)
     if tried >= settings.job_max_attempts:
         logger.error("Import of revision %s lost after %d attempts; marking failed", revision.id, tried)
-        mark_failed(db, revision, "worker_lost", WORKER_LOST_MESSAGE)
+        mark_failed(db, revision, "worker_lost", f"{WORKER_LOST_MESSAGE} {try_again(revision)}")
         db.commit()
         report.failed.append(revision.id)
         return

@@ -189,7 +189,7 @@ describe("DesignView", () => {
         components: vi.fn().mockResolvedValue(page([{ id: "c1", reference: "R1", value: "10k", footprint: "rcl:R0603", layer: "F.Cu", side: "top", x: 10, y: -20, rotation: 0, pad_count: 2, attributes: [], properties: {} }])),
       },
     });
-    const says = "VIA can show and check EAGLE boards, but can't write the format yet.";
+    const says = "VIA can show and check EAGLE boards, but can't write the format yet. Convert the board to KiCad to change it.";
     const { container, unmount } = renderWith(<DesignView />, client());
     expect((await screen.findByText("View only")).nextSibling!.textContent).toBe(says);
     expect(screen.getByText("Format").nextSibling!.textContent).toBe("EAGLE board 9.6.2");
@@ -200,7 +200,7 @@ describe("DesignView", () => {
     expect(within(row).getAllByRole("cell").map((c) => c.textContent)).toEqual(["R1", "10k", "rcl:R0603", "top", "10.000", "20.000", "0°", "2"]);
     unmount();
 
-    for (const [tab, text] of [["optimize", `${says} Optimization needs a board that VIA can change.`], ["changes", says], ["revisions", "EAGLE board, view only. Not analysed yet."]] as const) {
+    for (const [tab, text] of [["optimize", says], ["changes", says], ["revisions", "EAGLE board, view only. Not analysed yet."]] as const) {
       navigation.search = new URLSearchParams(`tab=${tab}`);
       const c = client();
       c.changes.lineage = vi.fn().mockResolvedValue([{ revision_id: "r1", title: null, finding_count: null }]);
@@ -210,6 +210,55 @@ describe("DesignView", () => {
       shown.unmount();
     }
     navigation.search = new URLSearchParams();
+  });
+
+  it("converts an EAGLE board to KiCad, and says what is different", async () => {
+    navigation.pathname = "/projects/p1/designs/d1";
+    const eagle = revision({ source_format: "eagle", format_name: "EAGLE board", writable: false, y_axis: "up" });
+    const notes = [{ code: "zones_filled", message: "KiCad 9.0.6 filled the zones." }, { code: "not_shown", message: "1 dimension isn't there." }];
+    const kicad = revision({ id: "r2", revision_number: 2, parent_revision_id: "r1", conversion: { from_format: "EAGLE board", notes } });
+    const before = design({ current_revision: eagle, latest_revision: eagle, revisions: [eagle] });
+    const after = design({ current_revision: kicad, latest_revision: kicad, revisions: [kicad, eagle], revision_count: 2 });
+    const get = vi.fn().mockResolvedValue(before);
+    const convert = vi.fn().mockRejectedValueOnce(new ApiError(503, "queue_unavailable", "The conversion couldn't be started."));
+    const revisions = { convert, get: vi.fn().mockResolvedValueOnce({ ...kicad, status: "processing" }).mockResolvedValue(kicad) };
+    const of = (r: typeof eagle) => ({ ...summary, revision: r, source: { format: r.source_format, format_version: "9.6.2", filename: "sensor.brd" } });
+    const shown = { projects: { get: vi.fn().mockResolvedValue(project()) }, pcb: { summary: vi.fn().mockResolvedValue(of(eagle)), components: vi.fn().mockResolvedValue(page([])) } };
+    const client = mockClient({ ...shown, designs: { get }, revisions });
+    const { unmount } = renderWith(<DesignView />, client);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Convert to KiCad" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Convert to KiCad" }));
+    expect(dialog.getByText(/r1 stays as it is, and you can go back to it/)).toBeTruthy();
+    expect(convert).not.toHaveBeenCalled(); // it asks first
+    await userEvent.click(dialog.getByRole("button", { name: "Convert" }));
+    expect((await dialog.findByRole("alert")).textContent).toContain("The conversion couldn't be started.");
+
+    convert.mockResolvedValue({ ...kicad, status: "pending" });
+    get.mockResolvedValue(after);
+    client.pcb.summary = vi.fn().mockResolvedValue(of(kicad));
+    await userEvent.click(dialog.getByRole("button", { name: "Convert" }));
+    expect(dialog.getByRole("button", { name: "Converting" })).toHaveProperty("disabled", true);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.getByRole("dialog")).toBeTruthy(); // it can't be lost halfway
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull(), { timeout: 5000 });
+    expect(convert).toHaveBeenLastCalledWith("r1");
+    expect(await screen.findByText("Converted to KiCad as revision 2")).toBeTruthy();
+    const list = await screen.findByRole("list", { name: "Different from the original" });
+    expect(within(list).getAllByRole("listitem").map((li) => li.textContent)).toEqual(notes.map((n) => n.message));
+    expect(screen.getByRole("link", { name: "revision 1" }).getAttribute("href")).toBe("/projects/p1/designs/d1?revision=r1");
+    expect(screen.queryByRole("button", { name: "Convert to KiCad" })).toBeNull();
+    unmount();
+
+    // The original leads to its KiCad board from now on, and only people who can edit are offered to make one.
+    navigation.search = new URLSearchParams("revision=r1");
+    const again = renderWith(<DesignView />, mockClient({ ...shown, designs: { get } }));
+    expect((await screen.findByRole("link", { name: "Open the KiCad board, revision 2" })).getAttribute("href")).toContain("revision=r2");
+    again.unmount();
+    navigation.search = new URLSearchParams();
+    renderWith(<DesignView />, mockClient({ ...shown, projects: { get: vi.fn().mockResolvedValue(project({ my_role: "viewer" })) }, designs: { get: vi.fn().mockResolvedValue(before) } }));
+    expect(await screen.findByText("View only")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Convert to KiCad" })).toBeNull();
   });
 
   it("explains when nothing has been parsed", async () => {

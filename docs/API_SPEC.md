@@ -29,7 +29,7 @@ Every non-2xx response:
 | 404 | `not_found` | Unknown route or resource, **or** a resource the caller may not see |
 | 405 | `method_not_allowed` | |
 | 409 | `conflict` / `duplicate_file` / `not_parsed` / `project_archived` | State conflicts |
-| 409 | `format_read_only` | Drafts, change sets and optimization runs on a board in a format that VIA can read but not write (`writable: false`) |
+| 409 | `format_read_only` | Drafts, change sets and optimization runs on a board in a format that VIA can read but not write (`writable: false`); it can be converted to KiCad |
 | 411 | `length_required` | Upload without Content-Length |
 | 413 | `payload_too_large` | Upload over `VIA_MAX_UPLOAD_BYTES` |
 | 415 | `unsupported_file_type` | Not a supported PCB file |
@@ -125,9 +125,10 @@ Invitations and organization role management are not part of Stage 1.
 | GET | `/api/v1/designs/{id}` | viewer | Plus all `revisions` (newest first) |
 | PATCH | `/api/v1/designs/{id}` | editor | `{name?, description?}` |
 | DELETE | `/api/v1/designs/{id}` | editor | Deletes revisions, parsed rows **and stored objects** → `204` |
-| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `source_format`, `format_name` (for people, e.g. "EAGLE board"), `writable`, `y_axis` (`down` or `up`: how the tool that made the file counts Y; coordinates in the API always count down), `imported_at`, source file metadata, `name`, `parent_revision_id`, and `kicad`: `{version, opens, differences[{what, kicad, via}]}`, or null when KiCad wasn't asked |
+| GET | `/api/v1/revisions/{id}` | viewer | Poll this after upload: `status` = `pending` → `processing` → `ready` \| `failed`; `warnings`, `object_counts`, `error_code`/`error_message`, parser and schema versions, `outdated`, `source_format`, `format_name` (for people, e.g. "EAGLE board"), `writable`, `y_axis` (`down` or `up`: how the tool that made the file counts Y; coordinates in the API always count down), `imported_at`, source file metadata, `name`, `parent_revision_id`, `kicad`: `{version, opens, differences[{what, kicad, via}]}`, or null when KiCad wasn't asked, and `conversion`: `{from_format, notes[{code, message}]}` on a KiCad board that VIA made from a board of another tool, or null |
 | PATCH | `/api/v1/revisions/{id}` | editor | `{name}`: up to 120 characters, or null for none. `409 project_archived` |
 | POST | `/api/v1/revisions/{id}/restore` | editor | Makes a parsed revision the current one again; nothing is deleted. `409 not_parsed / already_current / apply_in_progress / project_archived` |
+| POST | `/api/v1/revisions/{id}/convert` | editor | Makes a KiCad board from a board that VIA can't write (`writable: false`) → `202` with the new revision, the design's next one; follow it with `GET`. `conversion.notes` says what is different from the original or missing, which stays as it is. Fails with `kicad_cannot_open` when KiCad can't open the result. `409 nothing_to_convert / not_parsed / project_archived`, `409 already_converted` with `{revision_id, revision_number}` of the board that is there or being made, `429`, `503 queue_unavailable` |
 | POST | `/api/v1/revisions/{id}/reimport` | editor | Reads the stored file of an `outdated` revision (one that an older version of VIA has parsed) again with the current parser → `202`; follow it with `GET`. The board, its number and the ids of its objects stay the same, and what older versions didn't read is added. When it fails the revision stays as it was, still `outdated`. Does nothing for a revision that isn't, or is being read already. `409 project_archived`, `429`, `503 queue_unavailable` |
 | GET | `/api/v1/files?project_id=` | viewer | Original uploads: name, size, SHA-256, design and revision |
 | GET | `/api/v1/files/{id}/download` | viewer | The original bytes as `application/octet-stream` + `Content-Disposition: attachment` |

@@ -24,7 +24,11 @@ export function kicadOn({ source_format, kicad }: Pick<Revision, "source_format"
 
 /** Why a revision's board can't be changed, or null when VIA can write its format. */
 export const cantWrite = ({ writable, format_name }: Pick<Revision, "writable" | "format_name">): string | null =>
-  writable ? null : `VIA can show and check ${format_name}s, but can't write the format yet.`;
+  writable ? null : `VIA can show and check ${format_name}s, but can't write the format yet. Convert the board to KiCad to change it.`;
+
+/** The KiCad board that VIA has made from a revision, if there is one. */
+export const kicadBoardOf = ({ id }: Pick<Revision, "id">, revisions: readonly Revision[]): Revision | undefined =>
+  revisions.find((r) => r.parent_revision_id === id && r.conversion && r.status !== "failed");
 
 /** Where a revision comes from, if it wasn't uploaded. `made`: the design's history. */
 export function madeFrom(revision: Pick<Revision, "id" | "parent_revision_id">, revisions: readonly Pick<Revision, "id" | "revision_number">[], made: readonly LineageEntry[] | undefined): { from: number; title: string } | null {
@@ -35,15 +39,29 @@ export function madeFrom(revision: Pick<Revision, "id" | "parent_revision_id">, 
 
 export const POLL_MS = 1000;
 
+/** Waits until VIA has read a revision's file, or couldn't. */
+async function settled(client: Pick<ViaClient, "revisions">, revision: Revision, signal: AbortSignal): Promise<Revision> {
+  let now = revision;
+  while (now.status === "pending" || now.status === "processing") {
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    signal.throwIfAborted();
+    now = await client.revisions.get(now.id, signal);
+  }
+  return now;
+}
+
+/** Makes a KiCad board from a revision with a board of another tool. Resolves with the new revision when it can be opened. */
+export async function convertToKiCad(client: Pick<ViaClient, "revisions">, id: string, signal: AbortSignal): Promise<Revision> {
+  const made = await settled(client, await client.revisions.convert(id), signal);
+  signal.throwIfAborted();
+  if (made.status === "failed") throw new Error(made.error_message ?? "The board couldn't be converted.");
+  return made;
+}
+
 /** Has VIA read a revision's file again. If that doesn't work, the board stays as the older version of VIA has read it. */
 export async function readAgain(client: Pick<ViaClient, "revisions">, id: string, signal: AbortSignal): Promise<void> {
   try {
-    let { status } = await client.revisions.reimport(id);
-    while (status === "pending" || status === "processing") {
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      signal.throwIfAborted();
-      ({ status } = await client.revisions.get(id, signal));
-    }
+    await settled(client, await client.revisions.reimport(id), signal);
   } catch (err) {
     if (signal.aborted) throw err;
   }

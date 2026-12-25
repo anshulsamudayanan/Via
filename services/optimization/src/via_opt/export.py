@@ -17,13 +17,16 @@ import math
 from array import array
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, NamedTuple
 
 from via_opt.changes import Change, ChangeKind, apply, moves_copper, own_edges, poured
 from via_pcb import geometry as geo
+from via_pcb.adapters import parse_pcb
 from via_pcb.adapters.kicad import KiCadAdapter
+from via_pcb.convert import kicad_files, to_kicad
 from via_pcb.layer_edit import still_named
-from via_pcb.models import Component, Graphic, LayerKind, PCBDesign, Point, Text, Zone
+from via_pcb.models import Component, Graphic, LayerKind, Pad, ParseWarning, PCBDesign, Point, Text, Zone
 from via_pcb.patch import parse_with_spans, patch_board, replace_board_member
 from via_pcb.project import ProjectFiles, is_project_archive, read_project
 from via_pcb.zone_edit import KEEPS_FILL
@@ -69,6 +72,8 @@ class PadDigest(NamedTuple):
     rotation: float
     net: str | None
     layers: frozenset[str]
+    #: What its copper and its hole look like.
+    form: tuple[object, ...]
 
 
 class PartDigest(NamedTuple):
@@ -81,6 +86,14 @@ class PartDigest(NamedTuple):
     pads: tuple[PadDigest, ...]
     #: Every drawing's points, one after the other (a rectangle as its four corners).
     drawing: array[float]
+
+
+def _form(p: Pad) -> tuple[object, ...]:
+    sizes = [p.size.x, p.size.y, p.roundrect_ratio, p.clearance, p.solder_mask_margin, p.solder_paste_margin]
+    if p.drill is not None:
+        offset = p.drill.offset or Point(x=0.0, y=0.0)
+        sizes += [p.drill.diameter, p.drill.slot_length, offset.x, offset.y]
+    return (p.type, p.shape, p.zone_connection, *(None if v is None else round(v, 4) + 0.0 for v in sizes))
 
 
 def _part(c: Component, shared: Callable[[list[str]], frozenset[str]]) -> PartDigest:
@@ -98,7 +111,7 @@ def _part(c: Component, shared: Callable[[list[str]], frozenset[str]]) -> PartDi
         "drawing layers": [g.layer for g in c.graphics],
     }  # fmt: skip
     pads = tuple(
-        PadDigest(p.number, p.position.x, p.position.y, p.rotation, p.net, shared(p.layers))
+        PadDigest(p.number, p.position.x, p.position.y, p.rotation, p.net, shared(p.layers), _form(p))
         for p in c.pads
     )  # fmt: skip
     return PartDigest(facts, c.position.x, c.position.y, c.rotation, pads, drawing)
@@ -221,7 +234,7 @@ def _part_differences(e: PartDigest, a: PartDigest) -> list[str]:
         return [*out, f"{name} has {len(a.pads)} pads instead of {len(e.pads)}"]
     for ep, ap in zip(e.pads, a.pads, strict=True):
         same_place = _near(ep.x, ap.x) and _near(ep.y, ap.y) and _angle_near(ep.rotation, ap.rotation)
-        if not same_place or (ep.number, ep.net, ep.layers) != (ap.number, ap.net, ap.layers):
+        if not same_place or (ep.number, ep.net, ep.layers, ep.form) != (ap.number, ap.net, ap.layers, ap.form):
             out.append(f"{name} pad {ep.number} {ap} != {ep}")
     if len(e.drawing) != len(a.drawing) or not all(map(_near, e.drawing, a.drawing)):
         out.append(f"{name} drawing differs")
@@ -325,6 +338,33 @@ def export_changes(data: bytes, filename: str | None, changes: list[Change]) -> 
         data=_packed(data, files, patched.data), board=patched.data, applied=patched.applied,
         refused=patched.refused, board_member=files.board_name or None, fill=fill, rules=rules, zones=zones,
     )  # fmt: skip
+
+
+@dataclass
+class ConversionResult:
+    data: bytes
+    filename: str
+    #: What is different from the original, or missing.
+    notes: list[ParseWarning]
+    #: As in ``ExportResult``.
+    fill: str
+    rules: str
+
+
+def convert_board(data: bytes, filename: str | None) -> ConversionResult:
+    """A board from another tool as a new KiCad board. The file is read again and has to be what was meant."""
+    done = to_kicad(parse_pcb(data, filename=filename))
+    made, name = kicad_files(done, Path(filename or "board").stem)
+    expected = digest(done.design)
+    rules = "project" if done.design.constraints.rules_source == "project_file" else "defaults"
+    empty = any(not z.keepout and not z.fills for z in done.design.zones)
+    notes = done.notes
+    del done
+    gc.collect()
+    problems = compare(expected, digest(KiCadAdapter().parse(_files(made, name).board, filename="board.kicad_pcb")))
+    if problems:
+        raise ExportVerificationError(problems)
+    return ConversionResult(made, name, notes, fill="yes" if empty and rules == "project" else "no", rules=rules)
 
 
 def fill_board(data: bytes, filename: str | None, copper: Any) -> bytes:

@@ -21,13 +21,14 @@ model, then exploring them in a secure, project-based workspace.
 - **PCB engine** (`services/pcb-engine`): parses KiCad `.kicad_pcb` files into the
   normalized `PCBDesign` model. Validated against real boards from KiCad 5.1, 6.0,
   7.0, 8.0 and 9.0 (see [docs/ENGINEERING.md](docs/ENGINEERING.md) for exactly what is
-  and isn't covered). It also reads EAGLE `.brd` files (EAGLE 6 and later) and IPC-2581 files (`.xml`, `.cvg`), the first formats of VIA Connect.
+  and isn't covered). It also reads EAGLE `.brd` files (EAGLE 6 and later) and IPC-2581 files (`.xml`, `.cvg`), the first formats of VIA Connect, and
+  converts both to KiCad.
 - **Accounts:** register, sign in/out, password reset, profile, password change,
   signed-in devices. Argon2id passwords, server-side sessions, CSRF protection,
   rate limits, audit log.
 - **Projects:** create, rename, describe, archive/restore, delete, search and filter;
   private by default; share with other users as editor or viewer.
-- **PCB upload:** drag and drop a KiCad project `.zip` (board + `.kicad_pro`/`.kicad_dru`, so its design rules and net classes come along) or a bare `.kicad_pcb` file (up to 50 MB), or an EAGLE `.brd` or IPC-2581 `.xml`/`.cvg` file, which can be viewed, compared and analysed but not changed. It's validated
+- **PCB upload:** drag and drop a KiCad project `.zip` (board + `.kicad_pro`/`.kicad_dru`, so its design rules and net classes come along) or a bare `.kicad_pcb` file (up to 50 MB), or an EAGLE `.brd` or IPC-2581 `.xml`/`.cvg` file, which can be viewed, compared and analysed, and converted to a KiCad board to be edited and optimized. It's validated
   (type, size, duplicate by SHA-256), stored in object storage and parsed in the
   background by a worker in a credential-free, resource-limited sandbox.
 - **Design pages:** board dimensions, layers, counts, source metadata, parser warnings,

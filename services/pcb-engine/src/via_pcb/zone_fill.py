@@ -9,14 +9,13 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, TypeGuard
 
-from via_pcb.drawing_edit import Pair, corners
+from via_pcb.drawing_edit import Pair
 from via_pcb.footprint_edit import V6, BoardContext, Edit, after, drop, line_start, span, splice
 from via_pcb.layer_edit import kicad_names
 from via_pcb.models import PCBDesign, ZoneFill
 from via_pcb.parser import SExpr, atom_spans
 from via_pcb.patch import ParsedBoard
-from via_pcb.track_edit import layer_ref
-from via_pcb.zone_edit import put
+from via_pcb.zone_edit import filled_polygon, put
 
 FARTHEST = 2_147_483_647  # nm: KiCad's coordinates have 32 bits
 
@@ -86,9 +85,7 @@ def _fill(ctx: BoardContext, node: SExpr, pieces: list[Piece]) -> list[Edit]:
     indent = indent if not indent.strip() else ""
     new = []
     for layer, alone, points in pieces:
-        where = [f"(layer {layer_ref(ctx, layer)})", *(["(island)"] if alone else [])] if ctx.version >= V6 else []
-        parts = [*where, corners(points, indent + "\t")]
-        new.append("(filled_polygon" + "".join(f"\n{indent}\t{part}" for part in parts) + f"\n{indent})")
+        new.append(filled_polygon(ctx, layer, points, indent, alone=alone))
     if new:
         edits.append(after(text, outline, f"\n{indent}".join(new)))
     settings = node.child("fill")
