@@ -73,18 +73,21 @@ class PadsWithoutNetCheck(Check):
 
 class CopperIslandsCheck(Check):
     id = "copper_islands"
-    version = "1.2.0"
+    version = "1.3.0"
     category = Category.CONNECTIVITY
     title = "Unrouted connections"
     description = (
         "Copper of the same net that nothing joins, by the rules KiCad uses, filled zones included. "
-        "Skipped when KiCad DRC ran, whose unconnected-items check is authoritative."
+        "Skipped when KiCad DRC ran, whose unconnected-items check is authoritative, and when the file leaves out "
+        "copper layers."
     )
 
     def skip_reason(self, ctx: AnalysisContext) -> str | None:
         drc = ctx.options.get("kicad_drc")
         if isinstance(drc, dict) and isinstance(drc.get("report"), dict):
             return "KiCad DRC ran; its unconnected-items results are used instead."
+        if any(w.code == "outer_copper_only" for w in ctx.design.warnings):
+            return "The file has only the outer copper layers, so what the inner ones connect isn't known."
         return None
 
     def run(self, ctx: AnalysisContext) -> Iterable[Finding]:

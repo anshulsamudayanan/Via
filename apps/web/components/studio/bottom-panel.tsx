@@ -9,6 +9,7 @@ import type { StudioController } from "@/lib/studio/controller";
 import { formatLength } from "@/lib/studio/grid";
 import { boardMessages } from "@/lib/studio/messages";
 import type { PanelPrefs } from "@/lib/studio/preferences";
+import { outerCopperOnly } from "@/lib/studio/scene";
 
 import { ChecksPanel } from "./checks-panel";
 import { useBoard, useStore, useStudio } from "./context";
@@ -76,15 +77,18 @@ export function BottomPanel({ tab, onTab }: { tab: PanelPrefs["results"]; onTab:
 
 function Connectivity() {
   const { controller, state: { units } } = useStudio();
-  const { live, scene, editor: { connectivity, history } } = controller;
+  const { board: { info }, live, scene, editor: { connectivity, history } } = controller;
   const { apart, shorts, open } = useConnections();
   const items = [...apart, ...shorts, ...open];
   const unknown = scene.unknownPours.length;
+  const why = live.isKicad ? "this revision was stored without the copper of its zones. Analyse it once, and VIA reads it again."
+    : outerCopperOnly(info) ? "the file doesn't have the inner copper layers."
+    : "the file doesn't have the copper of every zone.";
   const limits = [
-    unknown ? `${unknown} net${unknown === 1 ? " is" : "s are"} left out: this revision was stored without the copper of its zones. Analyse it once, and VIA reads it again.` : null,
+    unknown ? `${unknown} net${unknown === 1 ? " is" : "s are"} left out: ${why}` : null,
     live.filling.outdated ? "The zones count with the copper they had before your last edits. Fill them again (B)." : null,
   ].filter(Boolean).join(" ");
-  if (!items.length) return <Note>{unknown ? "All other nets are connected, and no two nets touch." : "Everything is connected, and no two nets touch."} {limits}</Note>;
+  if (!items.length) return <Note>{unknown === scene.nets.length ? "No two nets touch." : unknown ? "All other nets are connected, and no two nets touch." : "Everything is connected, and no two nets touch."} {limits}</Note>;
   return (
     <>
       <VirtualList

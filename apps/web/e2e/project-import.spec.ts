@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test } from "@playwright/test";
 
-import { chooseFile, createProject, EAGLE_BOARD, makeZip, REFERENCE_BOARD, register, uniqueEmail } from "./helpers";
+import { chooseFile, createProject, EAGLE_BOARD, IPC_2581_BOARD, makeZip, REFERENCE_BOARD, register, uniqueEmail } from "./helpers";
 
 const PROJECT = {
   board: { design_settings: { rules: { min_clearance: 0.15, min_track_width: 0.18 } } },
@@ -15,7 +15,7 @@ const PROJECT = {
   },
 };
 
-test("a KiCad project .zip is imported with its design rules, and an EAGLE board to look at and check", async ({ page }) => {
+test("a KiCad project .zip is imported with its design rules, and EAGLE and IPC-2581 boards to look at and check", async ({ page }) => {
   await register(page, "Project Importer", uniqueEmail("zip"));
   const projectUrl = await createProject(page, "Zip import");
   const archive = makeZip({
@@ -55,4 +55,16 @@ test("a KiCad project .zip is imported with its design rules, and an EAGLE board
   const properties = page.getByRole("region", { name: "Properties" });
   await expect(properties.getByText("10k")).toBeVisible();
   await expect(properties.getByRole("textbox")).toHaveCount(0);
+
+  // So is an IPC-2581 board, which other tools export. A part on its back keeps its place and its layer's own name.
+  await chooseFile(page, projectUrl, IPC_2581_BOARD);
+  await expect(page.getByText("4 components, 3 nets", { exact: false })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("link", { name: "Open design" }).click();
+  await page.waitForURL("**/designs/**");
+  await expect(page.getByText("IPC-2581 board C")).toBeVisible();
+  await expect(page.getByText("60 × 40 mm")).toBeVisible();
+  await expect(page.getByText("VIA can show and check IPC-2581 boards, but can't write the format yet.")).toBeVisible();
+  await page.goto(`${page.url()}/studio`);
+  await page.getByRole("list", { name: "Components" }).getByRole("button", { name: /U1/ }).click();
+  await expect(properties.getByText("20.000 mm", { exact: true }).first()).toBeVisible();
 });

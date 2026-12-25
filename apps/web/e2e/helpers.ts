@@ -11,6 +11,8 @@ export const REFERENCE_BOARD = path.resolve(
 
 /** Hand-written EAGLE 9 board (licence: same as this repository), 40 × 30 mm. */
 export const EAGLE_BOARD = path.resolve(import.meta.dirname, "../../../tests/engineering/fixtures/via_reference_v9.brd");
+/** Hand-written IPC-2581C board (licence: same as this repository), 60 × 40 mm. */
+export const IPC_2581_BOARD = path.resolve(import.meta.dirname, "../../../tests/engineering/fixtures/via_reference_c.xml");
 
 export const PASSWORD = "correct horse battery staple";
 

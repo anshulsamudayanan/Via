@@ -77,6 +77,10 @@ export interface ZoneFacts {
   /** Its edges are rounded and known as short lines only, so it can be moved but not reshaped. */
   rounded: boolean;
   hatched: boolean;
+  /** Its copper is in the file. */
+  poured: boolean;
+  /** The file says how it is filled: with which clearance, how narrow it may be. */
+  explained: boolean;
 }
 export type GraphicFacts = Pick<ZoneFacts, "rounded">;
 export interface TextFacts {
@@ -117,7 +121,7 @@ export function zoneOf(z: Zone): ZoneNow & ZoneFacts {
     pad_connection: z.pad_connection ?? null, thermal_gap: z.thermal_gap ?? null, thermal_bridge: z.thermal_bridge ?? null,
     islands: z.islands ?? null, island_area: z.island_area ?? 0, smoothing: z.smoothing ?? null, smoothing_radius: z.smoothing_radius ?? 0,
     keepout: z.keepout ? { tracks: allowed("tracks"), vias: allowed("vias"), pads: allowed("pads"), copper_pour: allowed("copper_pour"), footprints: allowed("footprints") } : null,
-    rounded: z.arcs ?? false, hatched: z.hatched ?? false,
+    rounded: z.arcs ?? false, hatched: z.hatched ?? false, poured: Boolean(z.fills), explained: [z.priority, z.clearance, z.min_thickness].some((v) => v != null),
   };
 }
 
@@ -144,7 +148,7 @@ export const asGraphic = ({ shape, points, width, layer, filled }: GraphicNow): 
 
 const NEW_ZONE: Omit<ZoneNow, "outline" | "layers"> & ZoneFacts = {
   holes: [], net: "", name: "", locked: false, priority: 0, clearance: 0, min_thickness: 0.25, pad_connection: null, thermal_gap: null, thermal_bridge: null,
-  islands: null, island_area: 0, smoothing: null, smoothing_radius: 0, keepout: null, rounded: false, hatched: false,
+  islands: null, island_area: 0, smoothing: null, smoothing_radius: 0, keepout: null, rounded: false, hatched: false, poured: false, explained: true,
 };
 /** What a copper zone has besides. */
 const NEW_COPPER: Partial<ZoneNow> = { pad_connection: "thermal", thermal_gap: 0.5, thermal_bridge: 0.5, islands: "always", smoothing: "none" };

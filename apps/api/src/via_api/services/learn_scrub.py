@@ -22,7 +22,7 @@ GENERIC_NETS = frozenset(
 #: Any reference-designator-looking token, whether or not it is in this design.
 _REFDES = re.compile(r"\b(?:R|C|L|U|J|P|Q|D|Y|X|K|F|T|SW|TP|FB|IC|CN|LED|BT|RV|JP|H|M)\d{1,4}[A-Z]?\b")
 _UUID = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
-_FILENAME = re.compile(r"\b[\w\-.]+\.(?:kicad_pcb|kicad_pro|kicad_sch|brd|sch|zip)\b", re.IGNORECASE)
+_FILENAME = re.compile(r"\b[\w\-.]+\.(?:kicad_pcb|kicad_pro|kicad_sch|brd|sch|xml|cvg|zip)\b", re.IGNORECASE)
 
 
 @dataclass

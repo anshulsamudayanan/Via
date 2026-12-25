@@ -16,8 +16,10 @@ const boardsIn = (dir: string, extension = ".kicad_pcb") => (fs.existsSync(dir) 
 
 export const realBoards = fs.existsSync(python) ? boardsIn(real) : [];
 export const ownBoards = fs.existsSync(python) ? boardsIn(own) : [];
-/** VIA's own EAGLE board, and a real one when it was fetched. They can be looked at, but not edited. */
-export const eagleBoards = fs.existsSync(python) ? [...boardsIn(own, ".brd"), ...boardsIn(real, ".brd")] : [];
+/** EAGLE and IPC-2581 boards: VIA's own, and real ones. They can be looked at, but not edited. */
+export const viewOnlyBoards = fs.existsSync(python)
+  ? [...boardsIn(own, ".brd"), ...boardsIn(real, ".brd"), ...boardsIn(own, ".xml"), ...boardsIn(path.join(own, "kicad_ipc2581"), ".xml"), ...boardsIn(path.join(own, "altium"), ".cvg")]
+  : [];
 /** Those with a project file, which has their rules and net classes. Their objects have lasting ids. */
 export const projectBoards = realBoards.filter((f) => fs.existsSync(f.replace(/pcb$/, "pro")));
 if (process.env.VIA_REQUIRE_REAL_BOARDS && !projectBoards.length) throw new Error("Real boards are required here: run scripts/fetch_real_fixtures.py");

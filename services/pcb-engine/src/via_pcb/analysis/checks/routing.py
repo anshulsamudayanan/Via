@@ -108,7 +108,7 @@ class DetourCheck(Check):
 
 class NetClassWidthCheck(Check):
     id = "netclass_track_width"
-    version = "1.1.0"
+    version = "1.1.1"
     category = Category.DESIGN_RULES
     title = "Tracks narrower than their net class"
     description = "Tracks narrower than their net class's track width (which KiCad keeps in the project's .kicad_pro)."
@@ -116,6 +116,8 @@ class NetClassWidthCheck(Check):
     def skip_reason(self, ctx: AnalysisContext) -> str | None:
         if ctx.design.source.format == "kicad" and ctx.design.constraints.rules_source != "project_file":
             return "Needs the project's net classes; upload the KiCad project as a .zip."
+        if ctx.design.source.format == "ipc2581":
+            return "IPC-2581 files don't carry net classes."
         return None
 
     def run(self, ctx: AnalysisContext) -> Iterable[Finding]:

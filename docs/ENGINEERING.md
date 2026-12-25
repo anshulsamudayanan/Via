@@ -19,15 +19,16 @@ design.model_dump_json()  # persisted form
 | `adapters.base` | `PCBAdapter` contract (`sniff`, `parse`, and whether VIA can write the format) and `AdapterRegistry` (detect by extension + header). |
 | `adapters.kicad` | KiCad semantics → normalized model. |
 | `adapters.eagle` | EAGLE semantics → normalized model. |
+| `adapters.ipc2581` | IPC-2581 semantics → normalized model; its shapes are in `adapters.ipc2581_shapes`. |
 | `adapters.common` | What adapters share: warnings, object ids, outline, bounds. |
 | `models` | The normalized `PCBDesign` model: the only thing the rest of VIA consumes. |
 | `geometry` | Pure functions: rotation (Y-down convention), arcs through 3 points, legacy arc conversion, shoelace area, bounding boxes, Edge.Cuts outline assembly. |
 
 ## Normalized model conventions
 
-- Millimetres, mm², degrees. Absolute board coordinates (footprint-local coordinates are resolved). Y counts down, as in KiCad, for every format. `source.y_axis` says how the tool that made the file counts it (`down` for KiCad, `up` for EAGLE).
+- Millimetres, mm², degrees. Absolute board coordinates (footprint-local coordinates are resolved). Y counts down, as in KiCad, for every format. `source.y_axis` says how the tool that made the file counts it (`down` for KiCad, `up` for EAGLE and IPC-2581).
 - Rotations (components, pads) are normalized to `[0, 360)`; positive is counter-clockwise on screen.
-- `schema_version` (semver) and `engine_version` are embedded in every design. Current: schema **1.3.0**, engine 0.2.0 (the EAGLE adapter added no field, only the pad shape `octagon`, so boards that are stored already aren't outdated). Designs stored with an older 1.x still load (everything added since is optional), and an analysis reads their file again first.
+- `schema_version` (semver) and `engine_version` are embedded in every design. Current: schema **1.3.0**, engine 0.2.0 (the EAGLE and IPC-2581 adapters added no field, only the pad shape `octagon`, so boards that are stored already aren't outdated). Designs stored with an older 1.x still load (everything added since is optional), and an analysis reads their file again first.
 - `source.sha256` and `source.size_bytes` identify the exact input bytes (for a project archive: the `.zip` as uploaded; `source.board_file` and `source.project_files` name the members used).
 - **Object identity (1.1):** components, pads, tracks, vias, zones, and (1.3) the board's drawings and texts carry `uuid` (exactly as in the source, `null` when absent: KiCad 5 tracks and vias, pads before KiCad 8) and `id`, a stable reference within the design: the source UUID when present and unique, otherwise a content-derived id (`trk:…`, `via:…`, `fp:…`, `zone:…`, `gfx:…`, `txt:…`; pads `<component id>/pad:<number>`), with `~n` for duplicates. Re-parsing the same file gives the same ids. KiCad's DRC reports objects by UUID, so its findings map onto these ids.
 - Fields that a source does not contain are `null`/empty, never zero-filled or guessed.
@@ -116,6 +117,61 @@ polygons. KiCad's import of VIA's own board is kept as a fixture, so the test ru
 than a KiCad file: 24 MB take 13 s and 1.5 GB, and **a file at the 50 MB upload limit doesn't fit the default 3 GB**. It fails
 with "exceeded the CPU or memory limit"; `VIA_PARSER_MEMORY_LIMIT_MB` raises it. Measured with 340,000 and 690,000
 tracks added to the reference board.
+
+## IPC-2581 support matrix
+
+IPC-2581 (also DPMX) is the open XML format that design tools export for making a board: `.xml`, `.cvg`, revisions A, B
+and C. VIA reads it and can't write it, so such boards can be viewed and checked but not edited or optimized.
+
+**Validation status.** Every value of a hand-made board (`via_reference_c.xml`, valid against IPC's schema for revision C)
+is checked against numbers derived by hand. A real board from Altium Designer (`LDO-PCB.cvg`, revision A) is checked
+against its file. KiCad can't read the format but writes it, so the same boards were read through both adapters: VIA's own
+and the real KiCad 6 to 9 boards, exported by KiCad 9.0.6 and 10.0.9 in revisions B and C (below). Four test boards that the
+IPC-2581 consortium published, exported by Cadence Allegro in revision C, were read by hand: up to 18 copper layers, 1,656
+parts and 57 MB, one of them rigid-flex. No object is refused, and every net that VIA calls unconnected was looked up in the
+file and has no copper that joins it. They have no licence, so they aren't in the repository and no test covers them; what
+they taught is tested with small hand-written files. All this is evidence for these tools and boards, **not a claim of full
+compatibility**: exporters differ in what they fill in, and the files of Xpedition, PADS, Zuken and others haven't been tried.
+
+An IPC-2581 file says what is on each layer, not which object it belongs to. VIA puts the objects together again: what lies at
+one place for the same pin is one pad, with the hole there; a plated hole without a pin is a via. Its Y axis points up, as in EAGLE.
+
+| Data | Extracted | Notes |
+|---|---|---|
+| Units | ✅ | Millimetres, inches, microns; converted to mm |
+| Board outline | ✅ | The profile of the step with its cut-outs. KiCad leaves openings out of the profile; they are taken from the outline layer when it has the same outline |
+| Layers | ✅ | Copper in the order of the stackup, whatever the file calls it (`F.Cu`, `In1.Cu` … `B.Cu`, with the file's name as `user_name`); mask, paste, silkscreen, courtyard, assembly and documentation layers by their function and side. A layer that the file doesn't list is shown under its own name (`unlisted_layer`) |
+| Stackup | ✅ | Order, thickness, type, material, permittivity and loss tangent from the specifications, thickness of the board. Of several stackups one is shown (`other_stackups`) |
+| Nets | ✅ | From the netlist and from the objects. Altium's "No Net" and the names that Allegro makes up for things without a net (`Unused_` and a number) aren't nets. Revision B has fewer characters for names: KiCad writes `/DQ` as `_DQ`, and VIA shows what the file says |
+| Parts | ✅ | Reference, package, value, position, rotation, side, height, mounting, not populated (`dnp`); value and description from the parts list. The standard turns a part and then mirrors it, KiCad does the opposite: VIA finds out from where the pads are |
+| Pads | ✅ | Round, oval, rectangular, rounded, chamfered and octagonal, with rotation, layers, mask and paste margins. The copper of any other shape is drawn and checked exactly, with a rectangle inside it as the pad (`custom`). A pad has one shape in the model: where it differs between copper layers that is the smallest, and the larger ones are drawn on their layer |
+| Holes, slots | ✅ | Plated or not, also off the pad's centre. A slot is recorded with its two sizes; one with corners is drawn, but isn't a hole in the model (`hole_shape`). Slots that end inside the board are listed as going through (`slot_depth`) |
+| Tracks, vias | ✅ | Lines, arcs and polylines with round ends. Vias with their layers (through, blind, buried) from the drill layer's span. A via has one ring in the model, the smallest: what is larger or not round on a layer, such as a test pad, is drawn there and counts as copper |
+| Copper areas | ⚠️ each on its own | The copper as it was poured, with cut-outs. **The format doesn't have the zones it came from**, so each separate area is a zone, without clearance, priority or thermal settings (`poured_copper`) |
+| Hatched copper | ⚠️ outline only | How much of it is copper isn't worked out, so what its net misses there is unknown |
+| Copper drawn as a negative | ⚠️ outline only | A plane that is described by what is taken away. VIA doesn't compute the rest (`negative_copper`), and what its nets miss is unknown, not "unconnected". Its nets are those of the pins that are joined to it: a thermal relief, or a shape that leaves copper at the edge of the hole. A clearance goes all the way round the hole |
+| Exports for assembly or test | ⚠️ outer copper only | Allegro leaves the inner layers and the stackup out of them. The board is shown, `outer_copper_only` says so, and connections aren't checked |
+| Drawings | ✅ | Lines, arcs, circles, polygons and the standard's shapes. Texts are lines in this format, so they are drawings here too. Targets, thermals and moirés are counted in `not_shown` |
+| Panels, other steps | ⚠️ one board | The board in the panel is read and the copies are named (`panel`, `other_steps`) |
+| Design rules, net classes | ❌ | The format has none. `netclass_track_width` and `design_rules_source` are skipped with that reason |
+| Test points, impedance and other specifications, approved vendors, wire bonds, bend areas, DfM results, contact data | ❌ | Not read. `not_shown` counts wire bonds, bend areas and stackup zones |
+| Files with only a parts list, stackup, solder paste or netlist | ❌ | Refused with what they hold |
+
+**Comparison with KiCad.** `scripts/kicad_ipc2581.py` has KiCad export boards and compares VIA's two readings of each: positions,
+sizes, angles, nets and layers of parts, pads, tracks, vias and zones. VIA's reference board gives no difference, with either
+version and revision, and the poured copper has the same area. What differs elsewhere comes from the format or from KiCad's export:
+
+- whether zones join a pad solidly or with spokes, and that a pad is an edge connector's, isn't in the format;
+- trapezoid pads are any other shape there, and rounded pads with a chamfered corner lose the rounding;
+- **KiCad 9 and 10 put the copper of a turned pad with an off-centre hole in the wrong place** (`pads_misplaced`). VIA shows what
+  the file says, because that is what a manufacturer gets;
+- a track that touches copper of another net gets that net when KiCad exports the board;
+- KiCad 9 writes a slot as large as its pad (`slot_size`; right in KiCad 10), so VIA leaves its size out;
+- KiCad writes one shape for rectangles on the silkscreen or courtyard of parts that stand at different angles, so some are
+  turned wrongly in the file. That can't be seen from the file, so there is no warning.
+
+**Size.** 31 MB take 4.2 s and 0.4 GB, 47 MB take 6.2 s and 0.6 GB (KiCad's export of the video demo, two and three times over), so
+files at the upload limit fit the defaults.
 
 ## Board viewer (Checkpoint 5)
 
@@ -269,12 +325,12 @@ KiCad's own DRC reported 54 false violations without the project file and none w
 
 ## Warning codes
 
-`via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `invalid_text`, `unsupported_curve`, `unsupported_object`, `not_shown`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`; for EAGLE boards `invalid_object`, `invalid_layer`, `unlisted_layer`, `missing_rules`, `unknown_pad`, `via_shape`, `missing_package`, `board_holes`, `clearance_matrix`, `class_clearances`.
+`via_default_drill`, `via_drill_unknown`, `missing_version`, `old_version`, `new_version`, `missing_layers`, `missing_outline`, `open_outline`, `unknown_net`, `unknown_pad_type`, `missing_reference`, `invalid_track`, `invalid_zone`, `invalid_text`, `unsupported_curve`, `unsupported_object`, `not_shown`, `footprint_side`, `stackup_sublayers`; for project archives `missing_project_file`, `legacy_project_file`, `invalid_project_file`, `invalid_rules_file`; for EAGLE and IPC-2581 boards `invalid_object`, `unlisted_layer`, `board_holes`; for EAGLE boards `invalid_layer`, `via_shape`, `missing_rules`, `unknown_pad`, `missing_package`, `clearance_matrix`, `class_clearances`; for IPC-2581 boards `poured_copper`, `negative_copper`, `outer_copper_only`, `pads_misplaced`, `slot_size`, `slot_depth`, `hole_shape`, `via_land`, `plated_holes`, `missing_drill`, `unknown_part`, `duplicate_reference`, `other_stackups`, `panel`, `other_steps`, `unknown_revision`.
 
 ## Errors
 
 - `AdapterNotFoundError` — no adapter recognises the file (wrong extension or header). Message lists supported extensions.
-- `UnsupportedFormatError` — recognised but unusable: invalid UTF-8, malformed S-expression or XML (with the line), wrong root node, an EAGLE schematic or library, a file of EAGLE 5 or older.
+- `UnsupportedFormatError` — recognised but unusable: invalid UTF-8, malformed S-expression or XML (with the line), wrong root node, an EAGLE schematic or library, a file of EAGLE 5 or older, an IPC-2581 file without a board.
 
 ## Adding a format
 

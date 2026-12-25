@@ -137,7 +137,7 @@ export function BoardHero({ latest }: { latest: DesignListItem | null | undefine
           <h2 id="board-hero-title" className="font-display text-[22px] font-normal tracking-[-0.02em] text-foreground">
             No boards yet
           </h2>
-          <p className="mt-0.5 text-[13px] text-muted">Upload a KiCad or EAGLE board to a project to see it here.</p>
+          <p className="mt-0.5 text-[13px] text-muted">Upload a KiCad, EAGLE or IPC-2581 board to a project to see it here.</p>
         </>
       )}
     </LiquidGlass>

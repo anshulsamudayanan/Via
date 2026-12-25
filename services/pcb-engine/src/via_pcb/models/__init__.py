@@ -9,7 +9,7 @@ Conventions
 * Units: millimetres for lengths, mm² for areas, degrees for angles.
 * Coordinates: board space, origin as in the source tool, always +X right and
   +Y down. ``source.y_axis`` says which way Y counts in the source: with "up"
-  (EAGLE) the source's Y is minus the model's, which is for showing coordinates
+  (EAGLE, IPC-2581) the source's Y is minus the model's, which is for showing coordinates
   the way the tool does.
 * All positions are *absolute* (footprint-local coordinates are resolved by the
   adapter).

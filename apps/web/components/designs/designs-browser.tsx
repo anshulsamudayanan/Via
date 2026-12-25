@@ -271,7 +271,7 @@ export function DesignsBrowser() {
               <EmptyState
                 icon={<CircuitBoard />}
                 title="No designs yet"
-                description="Upload a KiCad board (.kicad_pcb or a zipped project) or an EAGLE board (.brd) into a project to see it here."
+                description="Upload a KiCad board (.kicad_pcb or a zipped project), an EAGLE board (.brd) or an IPC-2581 file (.xml, .cvg) into a project to see it here."
                 action={<UploadShortcut />}
               />
             )

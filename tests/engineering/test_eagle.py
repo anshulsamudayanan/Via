@@ -505,6 +505,6 @@ def test_files_that_are_refused(data, match):
 
 
 def test_other_files_with_the_same_ending():
-    with pytest.raises(AdapterNotFoundError, match=r"\.brd, \.kicad_pcb"):
+    with pytest.raises(AdapterNotFoundError, match=r"\.brd, \.cvg, \.kicad_pcb, \.xml"):
         parse_pcb(b"Allegro \x00\x01", filename="b.brd")
     assert not EagleAdapter().sniff(b"<svg></svg>")

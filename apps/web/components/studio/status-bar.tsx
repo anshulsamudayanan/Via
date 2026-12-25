@@ -92,7 +92,7 @@ const Problem = ({ text }: { text: string }) => (
 function ZoneStatus(): ReactNode {
   const { controller, sync, state } = useStudio();
   const { filling, why, outdated, unfilled } = useFilling();
-  if (!controller.live.isKicad) return null; // no zone has copper in its file, and nothing here can give it any
+  if (!controller.live.isKicad) return null; // nothing here can fill its zones
   if (filling) return <span className="flex items-center gap-1.5"><Spinner label="" />Filling zones</span>;
   const text = outdated ? "Zones out of date" : unfilled.length ? `${unfilled.length} zone${unfilled.length === 1 ? "" : "s"} without copper` : null;
   if (!text) return null;

@@ -232,7 +232,7 @@ export const Part = ({ title, children }: { title: string; children: ReactNode }
 export function Prop({ label, value, mono = true }: { label: string; value: ReactNode; mono?: boolean }) {
   return (
     <div className="flex min-h-6 items-baseline gap-3 px-3 py-0.5 text-xs">
-      <dt className="w-24 shrink-0 text-muted">{label}</dt>
+      <dt className="w-24 shrink-0 break-words text-muted">{label}</dt>
       <dd className={cn("min-w-0 flex-1 break-words", mono && "font-mono tabular-nums")}>{value}</dd>
     </div>
   );

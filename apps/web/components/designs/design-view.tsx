@@ -332,6 +332,7 @@ export function designRulesLabel(s: BoardSummary): string {
     const custom = c.custom_rules?.length ?? 0;
     return `Project file · ${classes} net class${classes === 1 ? "" : "es"}${custom ? ` · ${custom} custom rule${custom === 1 ? "" : "s"}` : ""}`;
   }
+  if (s.source.format === "ipc2581") return "None, the format doesn't have them";
   return s.source.format === "kicad" ? "Board file only (upload the project .zip for its rules)" : "Board file";
 }
 

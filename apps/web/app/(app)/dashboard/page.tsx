@@ -62,7 +62,7 @@ export default function DashboardPage() {
           <div className="mt-2 text-[14px] text-muted">
             {summary.data ? (
               isNew ? (
-                "Upload a KiCad or EAGLE board to get deterministic, evidence-backed findings."
+                "Upload a KiCad, EAGLE or IPC-2581 board to get deterministic, evidence-backed findings."
               ) : (
                 <>
                   {summary.data.active} active {summary.data.active === 1 ? "project" : "projects"} · {summary.data.designs} PCB {summary.data.designs === 1 ? "design" : "designs"} ·{" "}

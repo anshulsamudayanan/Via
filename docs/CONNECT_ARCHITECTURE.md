@@ -38,9 +38,14 @@ part per format: a patcher that edits the original file without losing what VIA 
    converted copy: the findings would be about KiCad's conversion.
 6. **An adapter is held to a second reader.** Hand-derived tests say what the numbers must be; besides, the
    reading is compared object by object with another program's reading of the same file
-   (`scripts/kicad_import.py` for EAGLE: KiCad 10's importer). Differences are explained or fixed.
+   (`scripts/kicad_import.py` for EAGLE: KiCad 10's importer). Where no such program is at hand, the same board is read
+   through two adapters (`scripts/kicad_ipc2581.py`). Differences are explained or fixed.
 7. **No schema bump for checkpoint 1.** No field was added, only a new value of a free-text one (`octagon` for
-   `Pad.shape`). A bump would mark every stored board as outdated and read it again for nothing.
+   `Pad.shape`). A bump would mark every stored board as outdated and read it again for nothing. The same for
+   checkpoint 2.
+8. **A file is shown as it is, also where the tool that wrote it made a mistake.** An IPC-2581 file is what a manufacturer
+   gets. When KiCad's export puts copper in the wrong place, correcting it would hide the one thing worth knowing; VIA
+   shows it there and says so.
 
 ## 3. Formats
 
@@ -75,8 +80,16 @@ do: save them with EAGLE 6 or later, or with Fusion.
   - Web: uploads name both formats; an EAGLE board opens in Studio to look at and check, with the reason why it can't
     be edited; coordinates as in EAGLE.
   - Not done: schematics, EAGLE projects as an archive, Fusion's `.f3z`, custom design rule files (`.dru`).
-- **C2: IPC-2581**: adapter, fixtures. KiCad 9.0.6 can export the real KiCad boards in this format, and the same board
-  through two adapters has to give the same model.
+- **C2: IPC-2581 ✅**
+  - Adapter for revisions A, B and C. What it reads: [ENGINEERING.md](ENGINEERING.md#ipc-2581-support-matrix).
+  - Read and compared: VIA's hand-made board, a real one from Altium Designer, and the real KiCad 6 to 9 boards as KiCad
+    9.0.6 and 10.0.9 export them, against VIA's reading of the KiCad files. Four Allegro boards of the IPC-2581 consortium
+    were read by hand; they have no licence, so no test covers them.
+  - Checks: `netclass_track_width` 1.1.1 says that the format has no net classes. `copper_islands` 1.3.0 is skipped when a
+    file has the outer copper only, as Allegro's exports for assembly.
+  - Web: uploads name the format; Studio says of a zone what the file says, which for poured copper is only its shape.
+  - Not done: the files of Xpedition, PADS and Zuken haven't been tried, planes drawn as a negative aren't computed, panels
+    are shown as one board.
 - **C3: Altium `.PcbDoc`**. KiCad 10 imports it, so it can be compared like EAGLE.
 - **C4: ODB++**. KiCad 9.0.6 exports it, so it can be compared like IPC-2581.
 

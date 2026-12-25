@@ -1,6 +1,6 @@
 import { ApiError } from "@via/api-client";
 import type { DraftFill, PCBDesign } from "@via/types";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -119,6 +119,58 @@ describe("Studio", () => {
     await userEvent.type(await screen.findByRole("textbox", { name: /assistant|question/i }), "What is C1 for?{Enter}");
     await waitFor(() => expect(explain).toHaveBeenCalledWith("d1", expect.objectContaining({ question: "What is C1 for?" })));
     expect(drafts.explain).not.toHaveBeenCalled();
+  });
+
+  it("shows an IPC-2581 board with the copper that is in the file", async () => {
+    const ipc = revision({ source_format: "ipc2581", format_name: "IPC-2581 board", writable: false, y_axis: "up" });
+    const d = structuredClone(normalized);
+    Object.assign(d.source, { format: "ipc2581", format_version: "C", y_axis: "up" });
+    for (const z of d.zones) Object.assign(z, { priority: null, clearance: null, min_thickness: null, pad_connection: null });
+    await open(client({
+      designs: { get: vi.fn().mockResolvedValue(design({ current_revision: ipc, latest_revision: ipc, revisions: [ipc] })), list: vi.fn().mockResolvedValue([]) },
+      pcb: { normalized: vi.fn().mockResolvedValue(d) },
+    }));
+    expect(screen.getByRole("button", { name: "View only. VIA can show and check IPC-2581 boards, but can't write the format yet." })).toBeTruthy();
+    const messages = screen.getByRole("list", { name: "Messages" }).textContent;
+    expect(messages).toContain("The zones show the copper that they have in the file.");
+    expect(messages).not.toMatch(/KiCad|can't be told/);
+    fireEvent.contextMenu(screen.getByRole("application"), onScreen(101, 118)); // the edge of the GND zone on the back
+    expect(properties().getByText("The copper as it is in the file.")).toBeTruthy();
+    // The format doesn't have those, so nothing is said about them.
+    for (const label of ["Priority", "Clearance", "Min. width", "Smoothing"]) expect(properties().queryByText(label)).toBeNull();
+  });
+
+  it("doesn't say what is connected when the file leaves out copper", async () => {
+    const ipc = revision({ source_format: "ipc2581", format_name: "IPC-2581 board", writable: false, y_axis: "up" });
+    const shown = async (change: (d: typeof normalized) => void) => {
+      const d = structuredClone(normalized);
+      Object.assign(d.source, { format: "ipc2581", format_version: "C", y_axis: "up" });
+      change(d);
+      await open(client({
+        designs: { get: vi.fn().mockResolvedValue(design({ current_revision: ipc, latest_revision: ipc, revisions: [ipc] })), list: vi.fn().mockResolvedValue([]) },
+        pcb: { normalized: vi.fn().mockResolvedValue(d) },
+      }));
+      await userEvent.click(screen.getByRole("tab", { name: /^Messages/ }));
+      const messages = screen.getByRole("list", { name: "Messages" }).textContent!;
+      await userEvent.click(screen.getByRole("tab", { name: /^Connectivity/ }));
+      const text = document.body.textContent!;
+      cleanup();
+      return { messages, text };
+    };
+    // An export for assembly has the outer layers only, so nothing is known of any net.
+    const outer = await shown((d) => {
+      d.tracks = d.tracks.filter((t) => t.net !== "SIG"); // two of them touch C1.2
+      d.warnings.push({ code: "outer_copper_only", message: "Only the outer copper layers." });
+    });
+    expect(outer.messages).toContain("Only the outer copper layers.");
+    expect(outer.messages).not.toContain("can't be told");
+    expect(outer.text).toContain(`No two nets touch. ${normalized.nets.length} nets are left out: the file doesn't have the inner copper layers.`);
+    expect(outer.text).not.toContain("Not routed");
+    // A plane drawn as a negative: that is only so for its own net.
+    const plane = await shown((d) => { for (const z of d.zones) if (z.net === "GND") Object.assign(z, { filled: true, fills: null }); });
+    expect(plane.messages).toContain("so what one net still misses can't be told.");
+    expect(plane.text).toContain("1 net is left out: the file doesn't have the copper of every zone.");
+    expect(plane.text).not.toContain("Analyse");
   });
 
   it("shows a component's properties, and its pads' nets", async () => {

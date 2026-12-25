@@ -138,7 +138,7 @@ export function UploadPanel({ projectId, designId, onUploaded, onSettled }: Prop
         >
           <UploadCloud className="size-6 text-subtle" aria-hidden="true" />
           <p className="text-sm">
-            {designId ? "Drop a new revision here" : "Drop a KiCad project (.zip), a KiCad board or an EAGLE board here"}, or{" "}
+            {designId ? "Drop a new revision here" : "Drop a KiCad project (.zip), or a KiCad, EAGLE or IPC-2581 board here"}, or{" "}
             <button
               type="button"
               className="text-accent hover:underline disabled:opacity-50"

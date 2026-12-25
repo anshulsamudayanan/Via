@@ -8,7 +8,8 @@ without recursion.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any
 from xml.parsers import expat
 
 #: Board formats nest about ten levels deep.
@@ -20,9 +21,10 @@ class XMLParseError(ValueError):
 
 
 class XMLNode:
-    """An element: its name, attributes and child elements, the text directly in it and the line it starts on."""
+    """An element: its name, attributes and child elements, the text directly in it and the line it starts on.
+    ``data`` is free for a reader that folds the element into something smaller."""
 
-    __slots__ = ("attrs", "children", "line", "tag", "text")
+    __slots__ = ("attrs", "children", "data", "line", "tag", "text")
 
     def __init__(self, tag: str, attrs: dict[str, str], line: int) -> None:
         self.tag = tag
@@ -30,6 +32,7 @@ class XMLNode:
         self.line = line
         self.children: list[XMLNode] = []
         self.text = ""
+        self.data: Any = None
 
     def child(self, tag: str) -> XMLNode | None:
         return next((c for c in self.children if c.tag == tag), None)
@@ -44,7 +47,11 @@ class XMLNode:
                 yield from c.within(*path[1:])
 
 
-def parse_xml(data: bytes) -> XMLNode:
+def parse_xml(data: bytes, fold: Mapping[str, Callable[[XMLNode], None]] | None = None) -> XMLNode:
+    """The file's top-level element. ``fold`` has a function per tag that is called when such an element is complete,
+    to make it smaller while the rest is still being read (an element takes up some ten times its text). A namespace
+    prefix isn't part of a tag here: ``<ipc:Pad>`` is a "Pad"."""
+    folds = fold or {}
     parser = expat.ParserCreate()
     parser.buffer_text = True
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
@@ -55,13 +62,16 @@ def parse_xml(data: bytes) -> XMLNode:
     def start(tag: str, attrs: dict[str, str]) -> None:
         if len(stack) >= MAX_DEPTH:
             raise XMLParseError(f"line {parser.CurrentLineNumber}: nested too deeply")
-        node = XMLNode(tag, attrs, parser.CurrentLineNumber)
+        node = XMLNode(tag.rpartition(":")[2] if ":" in tag else tag, attrs, parser.CurrentLineNumber)
         (stack[-1].children if stack else top).append(node)
         stack.append(node)
         texts.append([])
 
     def end(_: str) -> None:
-        stack.pop().text = "".join(texts.pop())
+        node = stack.pop()
+        node.text = "".join(texts.pop())
+        if node.tag in folds:
+            folds[node.tag](node)
 
     def characters(text: str) -> None:
         texts[-1].append(text)

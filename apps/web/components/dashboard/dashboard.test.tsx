@@ -110,7 +110,7 @@ describe("Dashboard", () => {
     const client = dashboardClient();
     client.pcb.upload = upload;
     renderWith(<DashboardPage />, client);
-    const zone = await screen.findByRole("button", { name: /Upload a KiCad or EAGLE board/ });
+    const zone = await screen.findByRole("button", { name: /Upload a KiCad, EAGLE or IPC-2581 board/ });
     // Viewer-only projects are not offered as targets.
     const target = screen.getByRole("combobox", { name: "Upload to" });
     expect(within(target).queryByText("Sensor hub")).toBeNull();
@@ -128,7 +128,7 @@ describe("Dashboard", () => {
   it("rejects an unsupported file before uploading it", async () => {
     const client = dashboardClient();
     renderWith(<DashboardPage />, client);
-    const zone = await screen.findByRole("button", { name: /Upload a KiCad or EAGLE board/ });
+    const zone = await screen.findByRole("button", { name: /Upload a KiCad, EAGLE or IPC-2581 board/ });
     fireEvent.drop(zone, { dataTransfer: { files: [new File(["x"], "notes.txt")], items: [] } });
     expect((await screen.findAllByText(/Unsupported file type/)).length).toBeGreaterThan(0);
     expect(client.pcb.upload).not.toHaveBeenCalled();

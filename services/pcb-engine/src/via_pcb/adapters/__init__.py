@@ -11,6 +11,7 @@ from via_pcb.adapters.base import (
     UnsupportedFormatError,
 )
 from via_pcb.adapters.eagle import EagleAdapter
+from via_pcb.adapters.ipc2581 import IPC2581Adapter
 from via_pcb.adapters.kicad import KiCadAdapter
 from via_pcb.models import PCBDesign
 
@@ -25,6 +26,7 @@ def get_registry() -> AdapterRegistry:
         _registry = AdapterRegistry()
         _registry.register(KiCadAdapter())
         _registry.register(EagleAdapter())
+        _registry.register(IPC2581Adapter())
     return _registry
 
 
@@ -55,6 +57,7 @@ __all__ = [
     "AdapterNotFoundError",
     "AdapterRegistry",
     "EagleAdapter",
+    "IPC2581Adapter",
     "KiCadAdapter",
     "PCBAdapter",
     "UnsupportedFormatError",

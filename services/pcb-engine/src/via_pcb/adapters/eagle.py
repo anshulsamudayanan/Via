@@ -21,12 +21,24 @@ import hashlib
 import math
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from via_pcb import geometry as geo
 from via_pcb.adapters.base import PCBAdapter, UnsupportedFormatError
-from via_pcb.adapters.common import WarningLog, angle, assign_ids, content_bbox, outline_of, point
+from via_pcb.adapters.common import (
+    FAR,
+    InvalidObjectError,
+    WarningLog,
+    add_loose_holes,
+    angle,
+    as_number,
+    assign_ids,
+    content_bbox,
+    outline_of,
+    point,
+)
+from via_pcb.adapters.common import number as _number
 from via_pcb.models import (
     Component,
     DesignConstraints,
@@ -89,10 +101,7 @@ _FLIPPED = {a: b for pair in _PAIRS for a, b in (pair, pair[::-1])}
 
 _LENGTH = re.compile(r"\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*(mm|mic|mil|inch)?\s*$")
 _MM = {None: 1.0, "mm": 1.0, "mic": 0.001, "mil": 0.0254, "inch": 25.4}
-_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$")
 _ROTATION = re.compile(r"([SM]*)R(\d+\.?\d*|\.\d+)$")
-#: No board is a kilometre long; what is beyond that can't be measured or drawn.
-_FAR = 1e6
 
 #: Between copper of different signals. The rules that start with mdSmd are for objects of the same signal.
 _CLEARANCES = ("mdWireWire", "mdWirePad", "mdWireVia", "mdPadPad", "mdPadVia", "mdViaVia")
@@ -105,29 +114,14 @@ _ALIGN = {
 _OPPOSITE = {"left": "right", "right": "left", "top": "bottom", "bottom": "top", "center": "center"}
 
 
-class _InvalidError(ValueError):
-    """An object that can't be read; it is left out and named in a warning."""
-
-
 # --------------------------------------------------------------------------- values
-
-
-def _number(node: XMLNode, name: str, default: float | None = None) -> float:
-    raw = node.attrs.get(name)
-    if raw is None and default is not None:
-        return default
-    if raw is None:
-        raise _InvalidError(f"no '{name}'")
-    if not _NUMBER.match(raw.strip()) or not abs(value := float(raw)) < _FAR:
-        raise _InvalidError(f"'{name}' is '{raw[:40]}'")
-    return value
 
 
 def _length(raw: str) -> float | None:
     """A length as design rules have it, e.g. "10mil", in mm."""
     m = _LENGTH.match(raw)
     value = float(m.group(1)) * _MM[m.group(2)] if m else math.inf
-    return round(value, 6) if abs(value) < _FAR else None
+    return round(value, 6) if abs(value) < FAR else None
 
 
 def _layer(node: XMLNode) -> int:
@@ -142,7 +136,7 @@ def _rotation(node: XMLNode) -> tuple[float, bool, bool]:
     """``rot="SMR90"``: degrees, mirrored, and spin (a text that may stand upside down)."""
     raw = node.attrs.get("rot", "R0")
     if (m := _ROTATION.match(raw)) is None:
-        raise _InvalidError(f"'rot' is '{raw[:40]}'")
+        raise InvalidObjectError(f"'rot' is '{raw[:40]}'")
     return float(m.group(2)) % 360, "M" in m.group(1), "S" in m.group(1)
 
 
@@ -181,7 +175,7 @@ def _bulge(a: geo.Vec, b: geo.Vec, curve: float) -> geo.Vec:
     """The middle of an arc from ``a`` to ``b`` that turns by ``curve`` degrees, counter-clockwise when positive
     (in EAGLE's coordinates)."""
     if not abs(curve) < 360:
-        raise _InvalidError(f"'curve' is {curve:g}")
+        raise InvalidObjectError(f"'curve' is {curve:g}")
     t = math.tan(math.radians(curve) / 4) / 2
     return ((a[0] + b[0]) / 2 + (b[1] - a[1]) * t, (a[1] + b[1]) / 2 - (b[0] - a[0]) * t)
 
@@ -201,8 +195,8 @@ class _Rules:
         return [_length(v) for v in self._raw.get(name, "").split()]
 
     def number(self, name: str, default: float) -> float:
-        raw = self._raw.get(name, "").strip()
-        return float(raw) if _NUMBER.match(raw) and abs(float(raw)) < _FAR else default
+        found = as_number(self._raw.get(name, ""))
+        return default if found is None else found
 
     def text(self, name: str) -> str:
         return self._raw.get(name, "")
@@ -234,7 +228,7 @@ class _Layers:
         for node in table:
             try:
                 number = int(_number(node, "number"))
-            except _InvalidError as exc:
+            except InvalidObjectError as exc:
                 log.warn("invalid_layer", f"Line {node.line}: a layer has {exc}; skipped")
                 continue
             self._names[number] = node.attrs.get("name", "")[:64]
@@ -334,24 +328,18 @@ class _Reader(WarningLog):
         for signal in self.board.within("signals", "signal"):
             self._signal(signal)
         for element in self.board.within("elements", "element"):
-            self._try(element, self._element)
+            self.attempt(element, self._element)
         holes = [h for h in self.board.within("plain") for h in h.children if h.tag == "hole"]
         self._holes(holes)
         for plain in self.board.within("plain"):
             for node in plain.children:
                 if node.tag == "text":
-                    self._try(node, self._text)
+                    self.attempt(node, self._text)
                 elif node.tag != "hole":
                     self._draw(node, _BOARD, self.graphics, "")
         for part, pad in self.net_of:
             self.warn("unknown_pad", f"A signal goes to pad {pad[:40]} of {part[:40]}, which isn't on the board")
         self.not_shown(self.unread)
-
-    def _try(self, node: XMLNode, make: Callable[[XMLNode], object]) -> None:
-        try:
-            make(node)
-        except _InvalidError as exc:
-            self.warn("invalid_object", f"Line {node.line}: a {node.tag} was skipped, {exc}")
 
     # ------------------------------------------------------------- signals
     def _signal(self, signal: XMLNode) -> None:
@@ -366,11 +354,11 @@ class _Reader(WarningLog):
                 if net is not None:
                     self.net_of[node.attrs.get("element", ""), node.attrs.get("pad", "")] = net
             elif node.tag == "wire":
-                self._try(node, lambda n: self._track(n, net))
+                self.attempt(node, lambda n: self._track(n, net))
             elif node.tag == "via":
-                self._try(node, lambda n: self._via(n, net))
+                self.attempt(node, lambda n: self._via(n, net))
             elif node.tag == "polygon":
-                self._try(node, lambda n: self._pour(n, net))
+                self.attempt(node, lambda n: self._pour(n, net))
             else:
                 self.warn("unsupported_object", f"Ignored unsupported object '{node.tag[:40]}' of a signal")
 
@@ -379,7 +367,7 @@ class _Reader(WarningLog):
         if number == AIRWIRES:
             return
         if number not in self.layers.copper:
-            raise _InvalidError(f"its layer {number} isn't copper")
+            raise InvalidObjectError(f"its layer {number} isn't copper")
         kind, points = self._line(node, _BOARD)
         a, b, mid = points[0], points[-1], points[1] if kind == "arc" else None
         self.tracks.append(
@@ -400,7 +388,7 @@ class _Reader(WarningLog):
         ends = re.fullmatch(r"(\d{1,2})-(\d{1,2})", node.attrs.get("extent", ""))
         numbers = sorted({int(e) for e in ends.groups()}) if ends else []
         if len(numbers) != 2 or any(n not in self.layers.copper for n in numbers):
-            raise _InvalidError(f"'extent' is '{node.attrs.get('extent', '')[:40]}'")
+            raise InvalidObjectError(f"'extent' is '{node.attrs.get('extent', '')[:40]}'")
         if (shape := node.attrs.get("shape", "round")) != "round":
             self.warn("via_shape", f"A via is {shape[:40]}; it is shown and measured round")
         self.vias.append(
@@ -417,7 +405,7 @@ class _Reader(WarningLog):
     def _pour(self, node: XMLNode, net: str | None) -> None:
         number = _layer(node)
         if number not in self.layers.copper:
-            raise _InvalidError(f"its layer {number} isn't copper")
+            raise InvalidObjectError(f"its layer {number} isn't copper")
         if node.attrs.get("pour") == "cutout":
             self._keep_out(node, _BOARD, self.layers.copper[number], "cutout", pour_only=True)
             return
@@ -483,7 +471,7 @@ class _Reader(WarningLog):
             if child.tag in {"pad", "smd", "hole"}:
                 try:
                     part.pads.append(self._pad(child, place, name))
-                except _InvalidError as exc:
+                except InvalidObjectError as exc:
                     self.warn("invalid_object", f"Line {child.line}: a {child.tag} of {name[:64]} was skipped, {exc}")
             elif child.tag not in {"description", "text"}:  # texts of parts aren't recorded
                 self._draw(child, place, part.graphics, f"{name} ")
@@ -525,7 +513,7 @@ class _Reader(WarningLog):
             if shape == "offset":  # the hole is in the middle of one end
                 offset = point(((length - d) / 2, 0.0))
         elif shape not in {"round", "square", "octagon"}:
-            raise _InvalidError(f"'shape' is '{shape[:40]}'")
+            raise InvalidObjectError(f"'shape' is '{shape[:40]}'")
         mask = _yes(node, "stop", True)
         return Pad(
             number=name,
@@ -545,10 +533,10 @@ class _Reader(WarningLog):
         w, h = _number(node, "dx"), _number(node, "dy")
         small = min(w, h)
         if small <= 0:
-            raise _InvalidError("it has no size")
+            raise InvalidObjectError("it has no size")
         number = place.layer(_layer(node))
         if number not in {TOP, BOTTOM}:
-            raise _InvalidError(f"its layer {number} isn't an outer one")
+            raise InvalidObjectError(f"its layer {number} isn't an outer one")
         least, most = self.rules.length("srMinRoundness"), self.rules.length("srMaxRoundness")
         radius = _clamp(least, small / 2 * self.rules.number("srRoundness", 0), most)
         ratio = min(0.5, max(_number(node, "roundness", 0.0) / 200, radius / small))
@@ -573,7 +561,7 @@ class _Reader(WarningLog):
     def _hole(self, node: XMLNode, place: _Place) -> Pad:
         drill = _number(node, "drill")
         if drill <= 0:
-            raise _InvalidError("it has no size")
+            raise InvalidObjectError("it has no size")
         return Pad(
             number="",
             type=PadType.NPTH,
@@ -585,34 +573,10 @@ class _Reader(WarningLog):
         )
 
     def _holes(self, nodes: list[XMLNode]) -> None:
-        """Holes of the board itself. The model has holes only in parts, so each is one that nobody buys or places."""
-        taken = {c.reference for c in self.components}
-        number = made = 0
+        found: list[Pad] = []
         for node in nodes:
-            try:
-                pad = self._hole(node, _BOARD)
-            except _InvalidError as exc:
-                self.warn("invalid_object", f"Line {node.line}: a hole was skipped, {exc}")
-                continue
-            number += 1
-            while f"HOLE{number}" in taken:
-                number += 1
-            made += 1
-            self.components.append(
-                Component(
-                    reference=f"HOLE{number}",
-                    footprint="Hole",
-                    layer="F.Cu",
-                    side=Side.TOP,
-                    position=pad.position,
-                    attributes=["board_only", "exclude_from_bom", "exclude_from_pos_files"],
-                    pads=[pad],
-                )
-            )
-        if made == 1:
-            self.warn("board_holes", f"1 hole that isn't in a part is listed as HOLE{number}")
-        elif made:
-            self.warn("board_holes", f"{made} holes that aren't in a part are listed as HOLE1, HOLE2 and so on")
+            self.attempt(node, lambda n: found.append(self._hole(n, _BOARD)))
+        add_loose_holes(found, self.components, self)
 
     # ------------------------------------------------------------ drawings
     def _line(self, node: XMLNode, place: _Place) -> tuple[str, list[geo.Vec]]:
@@ -625,7 +589,7 @@ class _Reader(WarningLog):
         """The corners of a polygon, with its curved sides as short lines, and whether it has any."""
         corners = [((_number(v, "x"), _number(v, "y")), _number(v, "curve", 0.0)) for v in node.within("vertex")]
         if len(corners) < 3:
-            raise _InvalidError("it has fewer than three corners")
+            raise InvalidObjectError("it has fewer than three corners")
         ring: list[geo.Vec] = []
         for (a, curve), (b, _) in zip(corners, [*corners[1:], corners[0]], strict=True):
             side = [place.at(*a), place.at(*b)]
@@ -705,7 +669,7 @@ class _Reader(WarningLog):
             elif number not in {PADS, VIAS, AIRWIRES}:
                 into.append(self._graphic(n, place, self.layers.name(number)))
 
-        self._try(node, make)
+        self.attempt(node, make)
 
     def _graphic(self, node: XMLNode, place: _Place, layer: str) -> Graphic:
         filled = arcs = False
@@ -782,7 +746,7 @@ class _Reader(WarningLog):
             )
         classes: list[NetClass] = []
         for node in self.board.within("classes", "class"):
-            self._try(node, lambda n: classes.append(self._class(n)))
+            self.attempt(node, lambda n: classes.append(self._class(n)))
         return DesignConstraints(rules=found, net_classes=classes)
 
     def _class(self, node: XMLNode) -> NetClass:

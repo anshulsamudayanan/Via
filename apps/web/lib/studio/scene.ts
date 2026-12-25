@@ -300,6 +300,9 @@ export class SceneWriter {
 export const studioModel = (design: PCBDesign): RenderModel =>
   buildRenderModel(design, (used) => [...used.map(layerFlip(design.layers)), ...design.layers.map((l) => l.name)]);
 
+/** An export for assembly leaves out the inner copper, so what it connects can't be told for any net. */
+export const outerCopperOnly = ({ warnings }: Pick<PCBDesign, "warnings">): boolean => warnings.some((w) => w.code === "outer_copper_only");
+
 export function buildScene(design: PCBDesign, model: RenderModel): Scene {
   const w = new SceneWriter(design.layers, layerKinds(design.layers));
   for (const n of design.nets) w.net(n.name);
@@ -315,6 +318,7 @@ export function buildScene(design: PCBDesign, model: RenderModel): Scene {
     zoneAt.set(i, w.zone(zoneOf(z), i, z.id));
     if (z.net && z.filled && !z.fills) w.unknownPours.add(w.net(z.net));
   });
+  if (outerCopperOnly(design)) for (const n of design.nets) w.unknownPours.add(w.net(n.name));
   for (const l of model.layers) for (const p of l.pours) w.pours.push({ corners: p.corners, reach: p.reach, zone: zoneAt.get(p.zone)!, layers: w.layerSet([l.name]) });
 
   const own = ownOutline(design).length;

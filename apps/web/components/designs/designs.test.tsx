@@ -38,6 +38,7 @@ describe("project archives", () => {
     } as unknown as BoardSummary;
     expect(designRulesLabel(fromProject)).toBe("Project file · 2 net classes · 1 custom rule");
     expect(designRulesLabel({ ...base, source: { format: "eagle" } })).toBe("Board file"); // an EAGLE board has its rules in it
+    expect(designRulesLabel({ ...base, source: { format: "ipc2581" } })).toBe("None, the format doesn't have them");
   });
 });
 

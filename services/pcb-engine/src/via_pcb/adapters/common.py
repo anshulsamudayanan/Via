@@ -1,10 +1,12 @@
-"""What every adapter does the same way: collected warnings, stable ids, and the outline and size of the board."""
+"""What every adapter does the same way: collected warnings, numbers in XML files, holes without a part, stable ids,
+and the outline and size of the board."""
 
 from __future__ import annotations
 
 import hashlib
+import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from via_pcb import geometry as geo
 from via_pcb.models import (
@@ -12,17 +14,45 @@ from via_pcb.models import (
     BoundingBox,
     Component,
     Graphic,
+    Pad,
     ParseWarning,
     Point,
+    Side,
     Text,
     Track,
     Via,
     Zone,
 )
 from via_pcb.outline import board_outline, bounding_box
+from via_pcb.parser import XMLNode
 
 #: Warnings with the same code that are written out; the rest are counted.
 _SAME = 5
+_NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$")
+#: No board is a kilometre long; what is beyond that can't be measured or drawn.
+FAR = 1e6
+
+
+class InvalidObjectError(ValueError):
+    """An object that can't be read; it is left out and named in a warning."""
+
+
+def as_number(raw: str) -> float | None:
+    """A decimal number of a size that can be drawn; None for anything else ("nan" and "1_000" too)."""
+    raw = raw.strip()
+    return float(raw) if _NUMBER.match(raw) and abs(float(raw)) < FAR else None
+
+
+def number(node: XMLNode, name: str, default: float | None = None) -> float:
+    """A numeric attribute; without a default it has to be there."""
+    raw = node.attrs.get(name)
+    if raw is None and default is not None:
+        return default
+    if raw is None:
+        raise InvalidObjectError(f"no '{name}'")
+    if (value := as_number(raw)) is None:
+        raise InvalidObjectError(f"'{name}' is '{raw[:40]}'")
+    return value
 
 
 class WarningLog:
@@ -35,6 +65,13 @@ class WarningLog:
         self._warned[code] += 1
         if self._warned[code] <= _SAME:
             self.warnings.append(ParseWarning(code=code, message=message))
+
+    def attempt(self, node: XMLNode, make: Callable[[XMLNode], object]) -> None:
+        """Read one object. When it can't be read it is left out, and a warning says where it is and why."""
+        try:
+            make(node)
+        except InvalidObjectError as exc:
+            self.warn("invalid_object", f"Line {node.line}: a {node.tag} was skipped, {exc}")
 
     def finish_warnings(self) -> None:
         for code, count in self._warned.items():
@@ -60,6 +97,32 @@ def angle(deg: float) -> float:
     """Normalize an angle to [0, 360)."""
     a = round(deg % 360.0, 6)
     return 0.0 if a in (0.0, 360.0) else a
+
+
+def add_loose_holes(pads: Iterable[Pad], components: list[Component], log: WarningLog) -> None:
+    """Holes of the board itself. The model has holes only in parts, so each is one that nobody buys or places."""
+    taken = {c.reference for c in components}
+    number = made = 0
+    for pad in pads:
+        number += 1
+        while f"HOLE{number}" in taken:
+            number += 1
+        made += 1
+        components.append(
+            Component(
+                reference=f"HOLE{number}",
+                footprint="Hole",
+                layer="F.Cu",
+                side=Side.TOP,
+                position=pad.position,
+                attributes=["board_only", "exclude_from_bom", "exclude_from_pos_files"],
+                pads=[pad],
+            )
+        )
+    if made == 1:
+        log.warn("board_holes", f"1 hole that isn't in a part is listed as HOLE{number}")
+    elif made:
+        log.warn("board_holes", f"{made} holes that aren't in a part are listed as HOLE1, HOLE2 and so on")
 
 
 def outline_of(graphics: list[Graphic], log: WarningLog, where: str) -> BoardOutline:

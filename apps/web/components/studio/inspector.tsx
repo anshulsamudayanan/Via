@@ -121,7 +121,7 @@ function NetFacts({ net }: { net: number }) {
         <Prop label="Vias" value={n.vias} />
         {n.zones ? <Prop label="Zones" value={n.zones} /> : null}
         <Prop label="Track length" value={len(n.length)} />
-        <Prop label="Missing" value={missing === null ? (controller.live.isKicad ? "Unknown: this revision was stored without the copper of its pours" : "Unknown: the file doesn't hold the copper of its zones") : missing ? `${missing} connection${missing === 1 ? "" : "s"}` : "Nothing"} mono={false} />
+        <Prop label="Missing" value={missing === null ? (controller.live.isKicad ? "Unknown: this revision was stored without the copper of its pours" : "Unknown: the file doesn't hold the copper of every zone") : missing ? `${missing} connection${missing === 1 ? "" : "s"}` : "Nothing"} mono={false} />
       </dl>
       <SectionTitle>Constraints</SectionTitle>
       {classes.length ? classes.map((c) => <ClassFacts key={c.name} c={c} />) : <p className="px-3 py-2 text-xs text-muted">This revision has no net class for this net.</p>}

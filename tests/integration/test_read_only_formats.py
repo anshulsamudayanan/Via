@@ -1,6 +1,7 @@
 """Boards from tools whose files VIA reads but can't write: what looks works, and what changes says no.
 
-The board is VIA's own EAGLE fixture; what VIA reads in it is held to by ``tests/engineering/test_eagle.py``.
+The boards are VIA's own fixtures; what VIA reads in them is held to by ``tests/engineering/test_eagle.py`` and
+``test_ipc2581.py``.
 """
 
 from __future__ import annotations
@@ -13,7 +14,9 @@ import pytest
 from tests.integration.conftest import register
 from tests.integration.test_versions_api import History, board
 
-EAGLE = (Path(__file__).resolve().parents[1] / "engineering/fixtures/via_reference_v9.brd").read_bytes()
+FIXTURES = Path(__file__).resolve().parents[1] / "engineering/fixtures"
+EAGLE = (FIXTURES / "via_reference_v9.brd").read_bytes()
+IPC_2581 = (FIXTURES / "via_reference_c.xml").read_bytes()
 
 
 def upload(client, project_id: str, data: bytes = EAGLE, filename: str = "sensor.brd", **form):
@@ -52,6 +55,27 @@ def test_an_eagle_board_is_read_and_shown(client, imported):
     assert layers["Edge.Cuts"] == "Dimension"
     assert client.get(f"{url}/normalized").json()["source"]["format"] == "eagle"
     assert client.get(f"/api/v1/files/{rev['source_file']['id']}/download").content == EAGLE
+
+
+def test_an_ipc_2581_board_is_read_and_analysed(client, project):
+    made = upload(client, project["id"], IPC_2581, "Board.XML").json()
+    rev = client.get(f"/api/v1/revisions/{made['revision']['id']}").json()
+    assert (rev["status"], rev["source_format"], rev["format_name"]) == ("ready", "ipc2581", "IPC-2581 board")
+    assert (rev["writable"], rev["outdated"], rev["y_axis"]) == (False, False, "up")
+    assert {w["code"] for w in rev["warnings"]} >= {"panel", "poured_copper"}
+    url = f"/api/v1/pcb/{made['design']['id']}"
+    summary = client.get(url).json()
+    assert (summary["source"]["format_version"], summary["geometry"]["width"], summary["geometry"]["height"]) == (
+        "C", 60, 40)  # fmt: skip
+    layers = {la["name"]: la["user_name"] for la in client.get(f"{url}/layers").json()}
+    assert layers["F.Cu"] == "TOP"
+
+    design = f"/api/v1/designs/{made['design']['id']}"
+    run = client.get(f"/api/v1/analysis-runs/{client.post(f'{design}/analysis-runs', json={}).json()['id']}").json()
+    assert run["status"] == "succeeded" and not [c for c in run["checks"] if c["status"] == "failed"]
+    answer = client.post(f"{design}/optimization-runs", json={"objectives": ["placement"]})
+    assert (answer.status_code, answer.json()["error"]["code"]) == (409, "format_read_only")
+    assert "IPC-2581 board" in answer.json()["error"]["message"]
 
 
 def test_it_is_analysed_without_kicad(client, project, fake_eda):
@@ -123,7 +147,18 @@ def test_what_is_no_board_is_refused_with_the_reason(client, project, data, says
     assert (rev["status"], rev["error_code"]) == ("failed", "invalid_file") and says in rev["error_message"]
 
 
+def test_an_ipc_2581_file_without_a_board_is_refused_with_the_reason(client, project):
+    bom = b"<IPC-2581 revision='C'><Content><FunctionMode mode='BOM'/></Content></IPC-2581>"
+    rev = client.get(
+        f"/api/v1/revisions/{upload(client, project['id'], bom, 'bom.xml').json()['revision']['id']}"
+    ).json()
+    assert (rev["status"], rev["error_code"]) == ("failed", "invalid_file")
+    assert "holds only a parts list" in rev["error_message"]
+
+
 def test_other_brd_files_are_refused_at_once(client, project):
     answer = upload(client, project["id"], b"Allegro \x00\x01 board")
     assert (answer.status_code, answer.json()["error"]["code"]) == (415, "unsupported_file_type")
     assert ".brd" in answer.json()["error"]["message"]
+    answer = upload(client, project["id"], b"<?xml version='1.0'?><svg/>", "drawing.xml")
+    assert (answer.status_code, answer.json()["error"]["code"]) == (415, "unsupported_file_type")

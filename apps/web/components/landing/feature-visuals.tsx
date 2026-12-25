@@ -13,7 +13,7 @@ export function ImportVisual() {
   return (
     <div className="flex w-full max-w-xs items-center gap-3 font-mono text-[11px]">
       <div className="flex flex-col gap-1.5">
-        {[".kicad_pcb", ".zip", ".brd"].map((f) => (
+        {[".kicad_pcb", ".zip", ".brd", ".xml"].map((f) => (
           <span key={f} className="rounded-md border border-border bg-surface px-2.5 py-1 text-muted">
             {f}
           </span>

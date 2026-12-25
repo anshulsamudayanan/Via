@@ -82,7 +82,7 @@ via/
     types/                        ✅ TS mirror of API schemas
     api-client/                   ✅ typed fetch client (error envelope, CSRF header)
   services/
-    pcb-engine/                   ✅ parsers, normalized model, geometry, KiCad and EAGLE adapters
+    pcb-engine/                   ✅ parsers, normalized model, geometry, KiCad, EAGLE and IPC-2581 adapters
       src/via_pcb/{parser,models,geometry,adapters}
     ai-engine/                    ✅ provider interface, routing, context schema (no AI features yet)
       src/via_ai/{providers/, routing.py, context.py}
@@ -91,7 +91,7 @@ via/
     database/                     ✅ Postgres init (creates the integration-test database)
   tests/
     unit/                         ✅ engine + API units
-    engineering/                  ✅ hand-computed fixtures + real KiCad 5.1-9.0 and EAGLE boards
+    engineering/                  ✅ hand-computed fixtures + real KiCad 5.1-9.0, EAGLE and Altium boards
     integration/                  ✅ real Postgres, Redis, MinIO
   scripts/                        ✅ fetch_real_fixtures.py
   docs/                           PRD, ARCHITECTURE, DATABASE, API_SPEC, ENGINEERING, SECURITY, ROADMAP

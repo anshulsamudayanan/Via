@@ -45,7 +45,7 @@ export function LandingPage() {
           className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] items-center gap-12 px-4 pb-24 pt-12 sm:px-6 lg:min-h-[calc(100svh-84px)] lg:grid-cols-[minmax(0,0.85fr)_minmax(0,1.15fr)] lg:gap-16 lg:pb-16 lg:pt-8"
         >
           <m.div variants={rise}>
-            <p className="font-mono text-[12px] text-subtle">.kicad_pcb · zipped KiCad projects · KiCad 5–9 · EAGLE .brd</p>
+            <p className="font-mono text-[12px] text-subtle">.kicad_pcb · zipped KiCad projects · KiCad 5–9 · EAGLE .brd · IPC-2581</p>
             <h1 id="hero-title" className="mt-5 font-display text-[2.5rem] font-normal leading-[1.06] tracking-[-0.02em] text-foreground sm:text-[3.5rem]">
               Deterministic design review for KiCad PCBs
             </h1>
@@ -80,10 +80,10 @@ export function LandingPage() {
           <BentoCard
             colSpan={2}
             icon={<FileArchive />}
-            title="KiCad and EAGLE import"
-            description="Import a .kicad_pcb, a zipped KiCad project or an EAGLE .brd. Boards are parsed into a tool-independent model: outline, layers, nets, footprints, pads, tracks, vias and zones. EAGLE boards can be viewed and analysed, but not changed yet."
+            title="KiCad, EAGLE and IPC-2581 import"
+            description="Import a .kicad_pcb, a zipped KiCad project, an EAGLE .brd or an IPC-2581 file, which Altium, Allegro and other tools can export. Boards are parsed into a tool-independent model: outline, layers, nets, footprints, pads, tracks, vias and zones. EAGLE and IPC-2581 boards can be viewed and analysed, but not changed yet."
             visual={<ImportVisual />}
-            meta=".kicad_pcb · .zip with .kicad_pro / .kicad_dru rules · .brd"
+            meta=".kicad_pcb · .zip with .kicad_pro / .kicad_dru rules · .brd · IPC-2581 .xml, .cvg"
           />
           <BentoCard
             rowSpan={2}
@@ -117,7 +117,7 @@ export function LandingPage() {
         <SectionHeading id="how" eyebrow="How it works" title="Upload, parse, analyze, revise" />
         <HowItWorks
           steps={[
-            { icon: <Upload />, title: "Upload", body: "Drop a board file or a zipped KiCad project into a private project.", detail: ".kicad_pcb · .zip · .brd" },
+            { icon: <Upload />, title: "Upload", body: "Drop a board file or a zipped KiCad project into a private project.", detail: ".kicad_pcb · .zip · .brd · .xml" },
             { icon: <Workflow />, title: "Parse", body: "VIA builds a tool-independent model of the board and shows it in the viewer.", detail: "layers · nets · footprints · pads" },
             { icon: <ScanSearch />, title: "Analyze", body: "Deterministic checks run on the parsed board, and KiCad DRC on KiCad boards.", detail: "findings → objects + measured values" },
             { icon: <CircuitBoard />, title: "Revise", body: "Validate a change by re-running the checks, then keep it as a new revision.", detail: "compare · download · roll back" },
@@ -155,7 +155,7 @@ export function LandingPage() {
           <h2 id="cta" className="mx-auto max-w-3xl font-display text-[2rem] font-normal leading-[1.1] tracking-[-0.02em] text-foreground sm:text-[2.5rem]">
             Review your next board with evidence
           </h2>
-          <p className="mx-auto mt-4 max-w-lg text-[16px] leading-relaxed text-muted">Create a private project, upload a KiCad or EAGLE board and run the checks.</p>
+          <p className="mx-auto mt-4 max-w-lg text-[16px] leading-relaxed text-muted">Create a private project, upload a KiCad, EAGLE or IPC-2581 board and run the checks.</p>
           <div className="mt-8 flex flex-wrap justify-center gap-3">
             <Button asChild variant="primary" size="lg">
               <Link href="/register">Create account</Link>

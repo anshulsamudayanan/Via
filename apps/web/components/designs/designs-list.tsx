@@ -12,7 +12,7 @@ export function DesignsList({ projectId, designs }: { projectId: string; designs
   if (designs.length === 0) {
     return (
       <Card>
-        <EmptyState icon={<Layers />} title="No designs yet" description="Upload a KiCad or EAGLE board to create the first design in this project." />
+        <EmptyState icon={<Layers />} title="No designs yet" description="Upload a KiCad, EAGLE or IPC-2581 board to create the first design in this project." />
       </Card>
     );
   }

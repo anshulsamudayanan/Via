@@ -187,7 +187,7 @@ export const BoardDropzone = forwardRef<BoardDropzoneHandle>(function BoardDropz
         tabIndex={disabled ? -1 : 0}
         aria-disabled={disabled || undefined}
         aria-describedby="board-dropzone-hint"
-        aria-label="Upload a KiCad or EAGLE board: drop a file or press Enter to browse"
+        aria-label="Upload a KiCad, EAGLE or IPC-2581 board: drop a file or press Enter to browse"
         data-drag={drag}
         onClick={() => !disabled && inputRef.current?.click()}
         onKeyDown={(e) => {
@@ -261,7 +261,7 @@ export const BoardDropzone = forwardRef<BoardDropzoneHandle>(function BoardDropz
           {reject ? <X aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
         </m.span>
         <div className="space-y-0.5">
-          <p className="text-[13px] font-medium text-foreground">{reject ? "One board at a time" : over ? "Release to upload" : "Drop a KiCad or EAGLE board"}</p>
+          <p className="text-[13px] font-medium text-foreground">{reject ? "One board at a time" : over ? "Release to upload" : "Drop a KiCad, EAGLE or IPC-2581 board"}</p>
           <p className="text-xs text-muted">
             <span className="font-medium text-foreground underline decoration-border-strong underline-offset-[3px]">Browse</span> or drag a file here
           </p>

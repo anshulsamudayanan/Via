@@ -5,7 +5,7 @@
 import type { ReactNode } from "react";
 
 import { circleThrough } from "@/lib/pcb/geometry";
-import { type Corner, EDGE, type GraphicNow, type GraphicState, KICAD5_NO_PLACE, type Ring, ringArea, RULES, type TextNow, type TextState, type ZoneNow, type ZoneState } from "@/lib/studio/board-objects";
+import { type Corner, EDGE, type GraphicNow, type GraphicState, KICAD5_NO_PLACE, type Ring, ringArea, RULES, type TextNow, type TextState, type ZoneFacts, type ZoneNow, type ZoneState } from "@/lib/studio/board-objects";
 import { angle, round6 } from "@/lib/studio/component-state";
 import { exactLength, formatArea, parseAngle, parseLength } from "@/lib/studio/grid";
 import { RULES_USED } from "@/lib/studio/messages";
@@ -157,6 +157,12 @@ function CopperOfZone({ items }: { items: readonly number[] }) {
   const spokes = (z: Pick<ZoneNow, "pad_connection">) => z.pad_connection === "thermal" || z.pad_connection === "thru_hole_only";
   const smoothing = has("smoothing");
   const islands = has("islands");
+  const zones = all.map((z) => z as ZoneNow & ZoneFacts);
+  const pattern = zones.some((z) => z.hatched) ? <Prop label="Pattern" value="Hatched, as in the file" mono={false} /> : null;
+  // An IPC-2581 file has the finished copper, and nothing about how it came about.
+  if (!live.isKicad && !zones.some((z) => z.explained)) {
+    return <><SectionTitle>Copper</SectionTitle><CopperState items={items} />{pattern ? <dl className="py-1">{pattern}</dl> : null}</>;
+  }
   const length = (label: string, key: "clearance" | "min_thickness" | "thermal_gap" | "thermal_bridge" | "smoothing_radius", check: (mm: number) => string | null = () => null) => (
     <LengthField label={label} value={has(key)} editable={editable} check={(mm) => lengthProblem(mm) ?? check(mm!)} onSet={(mm) => set({ [key]: mm }, label.toLowerCase())} />
   );
@@ -188,7 +194,7 @@ function CopperOfZone({ items }: { items: readonly number[] }) {
         ) : null}
         {select("Smoothing", "smoothing", SMOOTHING, (v) => ({ smoothing: v }))}
         {smoothing === "chamfer" || smoothing === "fillet" ? length("Radius", "smoothing_radius") : null}
-        {all.some((z) => (z as ReturnType<typeof live.zone>).hatched) ? <Prop label="Pattern" value="Hatched, as in the file" mono={false} /> : null}
+        {pattern}
       </dl>
     </>
   );
@@ -199,7 +205,7 @@ function CopperState({ items }: { items: readonly number[] }) {
   const { controller, sync, state, readOnly } = useStudio();
   const { by, outdated, unfilled, filling, why } = useFilling();
   const without = items.filter((i) => unfilled.includes(i)).length;
-  const text = !controller.live.isKicad ? "The file has the zone's outline, but not its copper."
+  const text = !controller.live.isKicad ? (items.some((i) => !controller.live.zone(i).poured) ? "The file has the zone's outline, but not its copper." : "The copper as it is in the file.")
     : without ? `Not filled${items.length > 1 && without < items.length ? `: ${without} of them` : ""}. KiCad makes the copper.`
     : items.some((i) => controller.live.leftEmpty.has(i)) ? "KiCad filled it, and no copper was left. Either nothing of its net is in it, or it is too narrow."
     : outdated ? "Filled before the last edits: the copper around them may be different now."

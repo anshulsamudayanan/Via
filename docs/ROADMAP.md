@@ -283,7 +283,10 @@ Boards from other PCB tools. Assessment, decisions, formats and what the owner h
 - **C1: foundation and EAGLE ✅** `.brd` files of EAGLE 6 and later: view, search, compare, analyse. VIA can't write the
   format, so drafts, change sets and optimization are refused with the reason. Compared object by object with KiCad 10's
   reading of the same files.
-- **C2: IPC-2581** next. **C3: Altium**, **C4: ODB++** after it.
+- **C2: IPC-2581 ✅** the open format that Altium, Allegro and other tools export (`.xml`, `.cvg`), revisions A to C: view, search,
+  compare, analyse. The real KiCad boards read from KiCad's exports give the same model as from their own files, apart
+  from what the format or the export loses.
+- **C3: Altium** next. **C4: ODB++** after it.
 - Open: whether a board from another tool can be converted into a KiCad board to be edited and optimized.
 
 ## Phase 3: VIA Optimize ✅ (CP1-CP7)

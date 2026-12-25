@@ -274,6 +274,7 @@ def test_upload_limits_endpoint(client, project, settings):
     assert limits["formats"] == [
         {"id": "kicad", "name": "KiCad PCB", "extensions": [".kicad_pcb"], "writable": True},
         {"id": "eagle", "name": "EAGLE board", "extensions": [".brd"], "writable": False},
+        {"id": "ipc2581", "name": "IPC-2581 board", "extensions": [".xml", ".cvg"], "writable": False},
         {"id": "kicad_project", "name": "KiCad project", "extensions": [".zip"], "writable": True},
     ]
 
